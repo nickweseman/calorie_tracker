@@ -267,6 +267,8 @@ export interface TokenBearer {
   displayName: string;
   tokenId: string;
   scope: string;
+  /** The client's registered client_name, which says who is writing. */
+  clientName: string;
 }
 
 /**
@@ -289,9 +291,11 @@ export async function resolveAccessToken(
       id: users.id,
       email: users.email,
       displayName: users.displayName,
+      clientName: oauthClients.clientName,
     })
     .from(oauthTokens)
     .innerJoin(users, eq(users.id, oauthTokens.userId))
+    .innerJoin(oauthClients, eq(oauthClients.id, oauthTokens.clientId))
     .where(eq(oauthTokens.accessTokenHash, hash(presented)))
     .limit(1);
 
@@ -312,6 +316,7 @@ export async function resolveAccessToken(
     displayName: row.displayName,
     tokenId: row.tokenId,
     scope: row.scope,
+    clientName: row.clientName,
   };
 }
 

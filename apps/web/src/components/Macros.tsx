@@ -1,4 +1,12 @@
-import { round } from '@eats/shared';
+import {
+  formatNutrient,
+  goalRemaining,
+  MACRO_KEYS,
+  NUTRIENTS,
+  round,
+  type GoalTargets,
+  type NutrientKey,
+} from '@eats/shared';
 
 /**
  * Which measure the day is currently being read in terms of. Chosen in the
@@ -181,7 +189,11 @@ const MACROS = ['fatG', 'carbsG', 'proteinG'] as const;
 
 /**
  * Calories, fat, carbs (with net carbs) and protein, side by side on one line, each with a bar
- * towards its target; how much is left of the day's calories above them.
+ * towards its goal; how much is left of the day's calories above them, and
+ * of any other nutrient with a goal below them.
+ *
+ * A limit (calories, fat, carbs by default) warns when passed; a target
+ * (protein by default) is a floor, so passing it is fine.
  */
 export function DaySummary({
   totals,
@@ -196,17 +208,25 @@ export function DaySummary({
     carbsG: number;
     proteinG: number;
     netCarbsG: number;
-  };
-  goal: { calories: number; fatG: number; carbsG: number; proteinG: number } | null;
+  } & Partial<Record<NutrientKey, number | null>>;
+  goal: { targets: GoalTargets } | null;
   /** What holds your weight steady; null when it cannot be worked out. */
   maintenance: number | null;
   focus: MacroFocus;
   onFocus: (focus: MacroFocus) => void;
 }) {
   const kcal = Math.round(totals.kcal);
-  const target = goal?.calories ?? null;
+  const targets = goal?.targets ?? {};
+  // Worked out here rather than taken from the server, so it follows the
+  // totals as entries are added or removed before the day is re-read.
+  const left = goalRemaining(targets, totals);
+  const kcalGoal = targets.kcal ?? null;
+  const target = kcalGoal?.amount ?? null;
   const remaining = target === null ? null : Math.round(target - kcal);
-  const overGoal = target !== null && kcal > target;
+  const overGoal = kcalGoal?.kind === 'limit' && target !== null && kcal > target;
+  const others = NUTRIENTS.filter(
+    (n) => targets[n.key] && !MACRO_KEYS.includes(n.key as never),
+  );
   const overMaintenance = maintenance !== null && kcal > maintenance;
 
   // Passing the goal is not the failure; passing maintenance is. A day over
@@ -221,9 +241,13 @@ export function DaySummary({
       {remaining !== null && (
         <p className="figure flex flex-wrap justify-end gap-x-3 text-[12px]">
           <span className={alarmed ? 'text-danger' : 'text-muted'}>
-            {remaining < 0
-              ? `${Math.abs(remaining)} over goal`
-              : `${remaining} kcal left`}
+            {kcalGoal?.kind === 'target'
+              ? remaining > 0
+                ? `${remaining} kcal to go`
+                : 'Calorie target reached'
+              : remaining < 0
+                ? `${Math.abs(remaining)} over goal`
+                : `${remaining} kcal left`}
           </span>
           {overGoal && maintenance !== null && (
             <span className={overMaintenance ? 'text-danger' : 'text-faint'}>
@@ -241,7 +265,7 @@ export function DaySummary({
           target={target}
           scale={target ?? kcal}
           color="var(--color-mark)"
-          warnOver
+          warnOver={kcalGoal?.kind !== 'target'}
           // Over goal but under maintenance is reported above, not flagged.
           over={alarmed}
           unit="kcal"
@@ -253,18 +277,39 @@ export function DaySummary({
             key={key}
             label={MACRO_META[key].label}
             value={totals[key]}
-            target={goal?.[key] ?? null}
+            target={targets[key]?.amount ?? null}
             // Without targets the bars are drawn against each other, so
             // they still say which of the three the day leaned on.
-            scale={goal?.[key] ?? Math.max(...MACROS.map((k) => totals[k]), 1)}
+            scale={targets[key]?.amount ?? Math.max(...MACROS.map((k) => totals[k]), 1)}
             color={MACRO_META[key].color}
-            warnOver={key !== 'proteinG'}
+            warnOver={targets[key]?.kind === 'limit'}
             note={key === 'carbsG' ? `net ${Math.round(totals.netCarbsG)} g` : undefined}
             selected={focus === key}
             onSelect={() => onFocus(key)}
           />
         ))}
       </div>
+      {others.length > 0 && (
+        <p className="figure text-faint flex flex-wrap gap-x-3 text-[11px]">
+          {others.map((n) => {
+            const t = targets[n.key]!;
+            const r = left[n.key] ?? t.amount;
+            const over = t.kind === 'limit' && r < 0;
+            return (
+              <span key={n.key} className={over ? 'text-danger' : undefined}>
+                {n.label}{' '}
+                {t.kind === 'limit'
+                  ? r < 0
+                    ? `${formatNutrient(n.key, -r)} over`
+                    : `${formatNutrient(n.key, r)} left`
+                  : r > 0
+                    ? `${formatNutrient(n.key, r)} to go`
+                    : 'reached'}
+              </span>
+            );
+          })}
+        </p>
+      )}
     </div>
   );
 }

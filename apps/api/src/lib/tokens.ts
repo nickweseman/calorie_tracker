@@ -1,3 +1,4 @@
+import { originFromClientName, type Origin } from '@eats/shared';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { apiTokens, users } from '../db/schema.ts';
@@ -9,6 +10,8 @@ export interface TokenOwner {
   email: string;
   displayName: string;
   tokenId: string;
+  /** Who is writing, from the OAuth client's name or the token's name. */
+  origin: Origin;
 }
 
 /**
@@ -122,6 +125,7 @@ export async function resolveToken(
     .select({
       tokenId: apiTokens.id,
       tokenHash: apiTokens.tokenHash,
+      name: apiTokens.name,
       id: users.id,
       email: users.email,
       displayName: users.displayName,
@@ -146,6 +150,7 @@ export async function resolveToken(
       email: row.email,
       displayName: row.displayName,
       tokenId: row.tokenId,
+      origin: originFromClientName(row.name),
     };
   }
 

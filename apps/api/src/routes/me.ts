@@ -6,6 +6,8 @@ import {
   dateKey,
   errorResponse,
   goalBody,
+  goalsResponse,
+  goalTargetsResponse,
   profileBody,
   rangeQuery,
   sexSchema,
@@ -14,6 +16,7 @@ import {
   tdee,
   toDateKey,
   WEIGHT_GOALS,
+  withDefaultKinds,
 } from '@eats/shared';
 import { and, asc, between, desc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
@@ -21,7 +24,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import { goals, users, weights } from '../db/schema.ts';
-import { goalOn } from '../lib/log.ts';
+import { goalOf, goalOn } from '../lib/log.ts';
 import { listGrants, revokeGrant } from '../lib/oauth.ts';
 import {
   createToken,
@@ -30,14 +33,6 @@ import {
   revokeToken,
   secretProblem,
 } from '../lib/tokens.ts';
-
-const goalShape = z.object({
-  calories: z.number(),
-  fatG: z.number(),
-  carbsG: z.number(),
-  proteinG: z.number(),
-  effectiveFrom: dateKey,
-});
 
 const profileShape = z.object({
   sex: sexSchema.nullable(),
@@ -102,35 +97,26 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
   r.get(
     '/goals',
-    { schema: { response: { 200: goalShape.nullable() } } },
+    { schema: { response: { 200: goalsResponse.nullable() } } },
     async (req) => {
       const user = await requireUser(req);
       const row = await goalOn(db, user.id, toDateKey());
-      return row
-        ? {
-            calories: row.calories,
-            fatG: row.fatG,
-            carbsG: row.carbsG,
-            proteinG: row.proteinG,
-            effectiveFrom: row.effectiveFrom,
-          }
-        : null;
+      return row ? goalOf(row) : null;
     },
   );
 
   r.put(
     '/goals',
-    { schema: { body: goalBody, response: { 200: goalShape } } },
+    { schema: { body: goalBody, response: { 200: goalsResponse } } },
     async (req) => {
       const user = await requireUser(req);
       const effectiveFrom = req.body.effectiveFrom ?? toDateKey();
+      const targets = withDefaultKinds(req.body.targets);
       const values = {
         userId: user.id,
         effectiveFrom,
-        calories: req.body.calories,
-        fatG: req.body.fatG,
-        carbsG: req.body.carbsG,
-        proteinG: req.body.proteinG,
+        targets,
+        origin: 'web' as const,
       };
 
       // Goals are append-only by date, but setting one twice in a day is an
@@ -140,22 +126,11 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .values(values)
         .onConflictDoUpdate({
           target: [goals.userId, goals.effectiveFrom],
-          set: {
-            calories: values.calories,
-            fatG: values.fatG,
-            carbsG: values.carbsG,
-            proteinG: values.proteinG,
-          },
+          set: { targets, origin: values.origin },
         })
         .returning();
       if (!row) throw new Error('goal upsert returned no row');
-      return {
-        calories: row.calories,
-        fatG: row.fatG,
-        carbsG: row.carbsG,
-        proteinG: row.proteinG,
-        effectiveFrom: row.effectiveFrom,
-      };
+      return goalOf(row);
     },
   );
 
@@ -182,11 +157,8 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             dailyDelta: z.number(),
             /** True when the rate was clamped to keep intake above resting. */
             limited: z.boolean(),
-            suggested: z.object({
-              fatG: z.number(),
-              carbsG: z.number(),
-              proteinG: z.number(),
-            }),
+            /** A goal to start from: calories, fat, carbs, protein, default kinds. */
+            suggested: goalTargetsResponse,
           }),
           409: errorResponse,
         },
@@ -247,10 +219,17 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         calories: target.calories,
         dailyDelta: target.dailyDelta,
         limited: target.limited,
-        suggested: suggestMacroSplit({
-          calories: target.calories,
-          weightKg: latestWeight.weightKg,
-          goal,
+        suggested: withDefaultKinds({
+          kcal: { amount: target.calories },
+          ...Object.fromEntries(
+            Object.entries(
+              suggestMacroSplit({
+                calories: target.calories,
+                weightKg: latestWeight.weightKg,
+                goal,
+              }),
+            ).map(([k, amount]) => [k, { amount }]),
+          ),
         }),
       };
     },
@@ -412,10 +391,10 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       // One weight per day: logging again replaces it rather than stacking up.
       const [row] = await db
         .insert(weights)
-        .values({ userId: user.id, ...req.body })
+        .values({ userId: user.id, ...req.body, origin: 'web' })
         .onConflictDoUpdate({
           target: [weights.userId, weights.measuredOn],
-          set: { weightKg: req.body.weightKg },
+          set: { weightKg: req.body.weightKg, origin: 'web' },
         })
         .returning();
       if (!row) throw new Error('weight upsert returned no row');

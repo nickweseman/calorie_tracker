@@ -11,9 +11,10 @@ import { eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { createDb } from '../src/db/client.ts';
-import { foods, users } from '../src/db/schema.ts';
+import { foods, goals, users } from '../src/db/schema.ts';
 import { loadEnv } from '../src/env.ts';
 import { createSession, SESSION_COOKIE } from '../src/lib/auth.ts';
+import { ensureStartingGoal } from '../src/lib/log.ts';
 import { createOffClient } from '../src/lib/off.ts';
 import { callTool } from '../src/routes/mcp.ts';
 
@@ -69,7 +70,11 @@ describe('logging against the database', { skip }, () => {
     await conn.close();
   });
 
-  const call = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) =>
+  const call = (
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT',
+    url: string,
+    payload?: unknown,
+  ) =>
     app.inject({ method, url, headers: { cookie }, ...(payload ? { payload } : {}) });
 
   it('snapshots every nutrient on log, and a later food edit leaves it alone', async () => {
@@ -157,7 +162,13 @@ describe('logging against the database', { skip }, () => {
   });
 
   it('says calories, fat, carbs, protein in that order in MCP get_day', async () => {
-    const owner = { id: userId, email: 'x', displayName: 'x', tokenId: 'x' };
+    const owner = {
+      id: userId,
+      email: 'x',
+      displayName: 'x',
+      tokenId: 'x',
+      origin: 'claude' as const,
+    };
     const dish = await callTool(conn.db, owner, 'log_dish', {
       name: 'Pad thai',
       meal: 'dinner',
@@ -182,5 +193,95 @@ describe('logging against the database', { skip }, () => {
     assert.ok(at('net') < at('protein'), summary);
     assert.match(day.content[0]!.text, /Sodium 1,900 mg, /);
     assert.match(day.content[0]!.text, /Iron 2 mg \(1 entry unknown\)/);
+  });
+
+  it('records where each write came from', async () => {
+    const day = (await call('GET', `/api/log?date=${today}`)).json();
+    const all = Object.values(day.meals).flat() as { origin: string; food: { name: string } }[];
+    assert.equal(all.find((e) => e.food.name === 'Keto bar')?.origin, 'web');
+    assert.equal(all.find((e) => e.food.name === 'Pad thai')?.origin, 'claude');
+    const [dish] = await conn.db
+      .select({ origin: foods.origin })
+      .from(foods)
+      .where(eq(foods.name, 'Pad thai'));
+    assert.equal(dish?.origin, 'claude');
+  });
+
+  it('seeds the starting goal once, effective on the day given', async () => {
+    await ensureStartingGoal(conn.db, userId, today);
+    await ensureStartingGoal(conn.db, userId, today);
+    const rows = await conn.db.select().from(goals).where(eq(goals.userId, userId));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.effectiveFrom, today);
+    const res = (await call('GET', '/api/goals')).json();
+    assert.deepEqual(res.targets, {
+      kcal: { amount: 2415, kind: 'limit' },
+      fatG: { amount: 55, kind: 'limit' },
+      carbsG: { amount: 300, kind: 'limit' },
+      proteinG: { amount: 180, kind: 'target' },
+    });
+  });
+
+  it('sets goals on any nutrient and reports what is left and what was met', async () => {
+    const put = await call('PUT', '/api/goals', {
+      targets: {
+        fiberG: { amount: 30 },
+        proteinG: { amount: 180 },
+        kcal: { amount: 2415 },
+        sodiumMg: { amount: 2300 },
+      },
+    });
+    assert.equal(put.statusCode, 200, put.body);
+    const saved = put.json();
+    assert.deepEqual(Object.keys(saved.targets), ['kcal', 'proteinG', 'sodiumMg', 'fiberG']);
+    assert.equal(saved.targets.sodiumMg.kind, 'limit');
+    assert.equal(saved.targets.fiberG.kind, 'target');
+
+    const day = (await call('GET', `/api/log?date=${today}`)).json();
+    const t = day.totals;
+    assert.deepEqual(Object.keys(day.goal.targets), ['kcal', 'proteinG', 'sodiumMg', 'fiberG']);
+    assert.equal(day.goal.remaining.kcal, Math.round(2415 - t.kcal));
+    assert.equal(day.goal.remaining.proteinG, Math.round((180 - t.proteinG) * 10) / 10);
+
+    const [summary] = (
+      await call('GET', `/api/log/summary?from=${today}&to=${today}`)
+    ).json();
+    assert.equal(summary.goal.hit.kcal, t.kcal <= 2415);
+    assert.equal(summary.goal.hit.proteinG, t.proteinG >= 180);
+    assert.equal(summary.goal.hit.sodiumMg, t.sodiumMg <= 2300);
+
+    // A day before any goal has none.
+    const [before] = (
+      await call('GET', `/api/log/summary?from=2000-01-01&to=2000-01-01`)
+    ).json();
+    assert.equal(before.goal, null);
+  });
+
+  it('lets an assistant read and change goals, recording which one', async () => {
+    const owner = {
+      id: userId,
+      email: 'x',
+      displayName: 'x',
+      tokenId: 'x',
+      origin: 'gemini' as const,
+    };
+    const set = await callTool(conn.db, owner, 'set_goals', {
+      goals: [
+        { nutrient: 'netCarbsG', amount: 100 },
+        { nutrient: 'sodiumMg', remove: true },
+      ],
+    });
+    assert.equal(set.isError, false, set.content[0]?.text ?? '');
+    const read = await callTool(conn.db, owner, 'get_goals', {});
+    assert.match(
+      read.content[0]!.text,
+      /Calories ≤ 2,415 kcal, Protein ≥ 180 g, Fiber ≥ 30 g, Net carbs ≤ 100 g/,
+    );
+    const rows = await conn.db.select().from(goals).where(eq(goals.userId, userId));
+    assert.equal(rows.length, 1, 'same day: the row is edited, not appended');
+    assert.equal(rows[0]!.origin, 'gemini');
+
+    const day = await callTool(conn.db, owner, 'get_day', {});
+    assert.match(day.content[0]!.text, /\nGoals: Calories ≤ 2,415 kcal \(/);
   });
 });

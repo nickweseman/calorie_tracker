@@ -1,3 +1,6 @@
+// Must stay the first import: it sets process.env.TZ before any other module runs.
+import { TZ } from './tz.ts';
+import { DAY_ZONE } from '@eats/shared';
 import { sql } from 'drizzle-orm';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -75,3 +78,4 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 await app.listen({ port: env.PORT, host: env.HOST });
+app.log.info(`days are ${DAY_ZONE}; process time zone ${TZ}`);

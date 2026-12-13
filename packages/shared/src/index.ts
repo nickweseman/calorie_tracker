@@ -7,3 +7,6 @@ export * from './suggest.ts';
 export * from './search.ts';
 export * from './sittings.ts';
 export * from './balance.ts';
+export * from './goals.ts';
+export * from './origin.ts';
+export { DAY_ZONE } from './days.ts';

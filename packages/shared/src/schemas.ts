@@ -3,11 +3,15 @@ import {
   DETAIL_KEYS,
   DETAIL_NUTRIENTS,
   MACRO_NUTRIENTS,
+  NUTRIENT_KEYS,
   NUTRIENTS,
   type DetailKey,
   type NutrientDef,
+  type NutrientKey,
 } from './nutrients.ts';
+import { GOAL_KINDS } from './goals.ts';
 import { ACTIVITY_LEVEL_KEYS, MEALS, SEXES } from './nutrition.ts';
+import { ORIGINS } from './origin.ts';
 
 /** YYYY-MM-DD, the form every date crosses the wire in. */
 export const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM-DD');
@@ -72,12 +76,47 @@ export const profileBody = z.object({
   agentHistory: z.boolean().optional(),
 });
 
+/* --------------------------------------------------------------- goals --- */
+
+export const nutrientKeySchema = z.enum(
+  NUTRIENT_KEYS as unknown as [NutrientKey, ...NutrientKey[]],
+);
+export const goalKindSchema = z.enum(GOAL_KINDS);
+export const originSchema = z.enum(ORIGINS);
+
+/** One goal as stored and returned. */
+export const goalTarget = z.object({ amount: z.number(), kind: goalKindSchema });
+
+/** One goal as set: the kind defaults per nutrient (defaultGoalKind). */
+export const goalTargetInput = z.object({
+  amount: z.number().positive().max(100000),
+  kind: goalKindSchema.optional(),
+});
+
+/** Any nutrient can have a goal; calories are whole and at least 500. */
+const goalTargetsInput = z
+  .partialRecord(nutrientKeySchema, goalTargetInput)
+  .refine((t) => Object.keys(t).length > 0, 'set at least one goal')
+  .refine(
+    (t) => t.kcal === undefined || (t.kcal.amount >= 500 && t.kcal.amount <= 10000),
+    'calories must be between 500 and 10,000',
+  );
+
+/**
+ * The whole goal, replacing the one in force: what Settings saves. A new row
+ * effective today (or effectiveFrom); saving twice in a day edits that row.
+ */
 export const goalBody = z.object({
-  calories: z.number().int().min(500).max(10000),
-  fatG: z.number().min(0).max(600),
-  carbsG: z.number().min(0).max(1500),
-  proteinG: z.number().min(0).max(600),
+  targets: goalTargetsInput,
   effectiveFrom: dateKey.optional(),
+});
+
+export const goalTargetsResponse = z.partialRecord(nutrientKeySchema, goalTarget);
+
+/** The goal in force, as GET /goals returns it. */
+export const goalsResponse = z.object({
+  effectiveFrom: dateKey,
+  targets: goalTargetsResponse,
 });
 
 /* --------------------------------------------------------------- foods --- */
@@ -140,6 +179,8 @@ export const foodResponse = nutrientsPer100gResponse.extend({
   estimated: z.boolean(),
   /** A dish logged once; only offered when nothing kept matches. */
   oneOff: z.boolean().optional(),
+  /** Who created it: the app, Claude, Gemini, Muse, the API. */
+  origin: originSchema,
   servings: z.array(servingInput.extend({ id: z.string() })),
   /**
    * How much of this you usually log: the median of your last few entries.
@@ -299,12 +340,22 @@ export const nutrientsResponse = z.object({
   netCarbsG: z.number(),
 });
 
-/** The day's goal: calories, fat, carbs, protein. */
-const goalResponse = z.object({
-  calories: z.number(),
-  fatG: z.number(),
-  carbsG: z.number(),
-  proteinG: z.number(),
+/**
+ * The goal in force on a day: its targets in canonical order, and how much is
+ * left of each (amount - eaten; negative is over a limit or past a target).
+ */
+const goalResponse = goalsResponse.extend({
+  remaining: z.partialRecord(nutrientKeySchema, z.number()),
+});
+
+/**
+ * The goal in force on a day of a range, and whether each was met: a target
+ * when eaten >= amount, a limit when eaten <= amount. Null where nothing is
+ * known (a day never logged, a nutrient no entry knew).
+ */
+const daySummaryGoalResponse = goalsResponse.extend({
+  remaining: z.partialRecord(nutrientKeySchema, z.number().nullable()),
+  hit: z.partialRecord(nutrientKeySchema, z.boolean().nullable()),
 });
 
 export const logEntryResponse = nutrientsResponse.extend({
@@ -315,6 +366,8 @@ export const logEntryResponse = nutrientsResponse.extend({
   loggedOn: dateKey,
   /** When it was eaten, near enough: when it was logged, unless corrected. */
   eatenAt: z.iso.datetime(),
+  /** Who wrote it: the app, Claude, Gemini, Muse, the API, the scale. */
+  origin: originSchema,
   food: z.object({
     id: z.string(),
     name: z.string(),
@@ -406,7 +459,7 @@ export const rangeQuery = z.object({ from: dateKey, to: dateKey });
 export const daySummaryResponse = z.object({
   date: dateKey,
   ...nutrientFields(NUTRIENTS, (d) => d.key, () => z.number().nullable()),
-  goal: goalResponse.nullable(),
+  goal: daySummaryGoalResponse.nullable(),
 });
 
 /* ------------------------------------------------------------- weights --- */
@@ -423,6 +476,9 @@ export type LoginBody = z.infer<typeof loginBody>;
 export type UserResponse = z.infer<typeof userResponse>;
 export type ProfileBody = z.infer<typeof profileBody>;
 export type GoalBody = z.infer<typeof goalBody>;
+export type GoalsResponse = z.infer<typeof goalsResponse>;
+export type DayGoal = z.infer<typeof goalResponse>;
+export type DaySummaryGoal = z.infer<typeof daySummaryGoalResponse>;
 export type CreateFoodBody = z.infer<typeof createFoodBody>;
 export type UpdateFoodBody = z.infer<typeof updateFoodBody>;
 export type FoodResponse = z.infer<typeof foodResponse>;

@@ -1,5 +1,6 @@
 import {
   NUTRIENTS,
+  orderTargets,
   STORED_NUTRIENTS,
   type NutrientKey,
   type StoredKey,
@@ -65,10 +66,8 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       db
         .select({
           effectiveFrom: goals.effectiveFrom,
-          calories: goals.calories,
-          fatG: goals.fatG,
-          carbsG: goals.carbsG,
-          proteinG: goals.proteinG,
+          targets: goals.targets,
+          origin: goals.origin,
         })
         .from(goals)
         .where(eq(goals.userId, user.id))
@@ -139,10 +138,10 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
     return {
       // Bumped if the shape ever changes, so an old file stays readable.
-      formatVersion: 2,
+      formatVersion: 3,
       exportedAt: new Date().toISOString(),
       profile,
-      goals: goalRows,
+      goals: goalRows.map((g) => ({ ...g, targets: orderTargets(g.targets) })),
       weights: weightRows,
       customFoods: customFoods.map((f) => ({
         ...f,

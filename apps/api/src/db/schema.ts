@@ -1,8 +1,9 @@
+import { ORIGINS, type GoalTargets } from '@eats/shared';
 import {
   boolean,
   date,
   index,
-  integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -16,6 +17,8 @@ import {
 export const mealEnum = pgEnum('meal', ['breakfast', 'lunch', 'dinner', 'snack']);
 export const foodSourceEnum = pgEnum('food_source', ['off', 'custom']);
 export const sexEnum = pgEnum('sex', ['male', 'female']);
+/** Who wrote a row: the app, an assistant, the API, the scale listener. */
+export const originEnum = pgEnum('origin', ORIGINS);
 export const activityLevelEnum = pgEnum('activity_level', [
   'sedentary',
   'light',
@@ -91,10 +94,13 @@ export const goals = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     effectiveFrom: date('effective_from').notNull(),
-    calories: integer('calories').notNull(),
-    fatG: real('fat_g').notNull(),
-    carbsG: real('carbs_g').notNull(),
-    proteinG: real('protein_g').notNull(),
+    /**
+     * Any nutrient: { kcal: { amount: 2415, kind: 'limit' }, proteinG: {
+     * amount: 180, kind: 'target' }, ... }. Read through orderTargets, since
+     * jsonb does not keep key order.
+     */
+    targets: jsonb('targets').$type<GoalTargets>().notNull(),
+    origin: originEnum('origin').notNull().default('web'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique('goals_user_date_uq').on(t.userId, t.effectiveFrom)],
@@ -149,6 +155,7 @@ export const foods = pgTable(
      */
     oneOff: boolean('one_off').notNull().default(false),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    origin: originEnum('origin').notNull().default('web'),
     /** When this was last pulled from Open Food Facts; null for custom foods. */
     offFetchedAt: timestamp('off_fetched_at', { withTimezone: true }),
     /**
@@ -248,6 +255,7 @@ export const logEntries = pgTable(
     potassiumMg: real('potassium_mg'),
     /** Computed at log time with the food's sugar-alcohol factor, then frozen. */
     netCarbsG: real('net_carbs_g').notNull().default(0),
+    origin: originEnum('origin').notNull().default('web'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -319,6 +327,7 @@ export const weights = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     measuredOn: date('measured_on').notNull(),
     weightKg: real('weight_kg').notNull(),
+    origin: originEnum('origin').notNull().default('web'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique('weights_user_date_uq').on(t.userId, t.measuredOn)],

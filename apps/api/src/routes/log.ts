@@ -19,8 +19,8 @@ import { foods, logEntries } from '../db/schema.ts';
 import {
   deleteEntry,
   daySummaries,
+  dayGoalOf,
   entriesForRange,
-  goalOf,
   goalOn,
   groupByMeal,
   MAX_SUMMARY_DAYS,
@@ -50,10 +50,12 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const entries = await entriesForRange(db, user.id, date, date);
       const goal = await goalOn(db, user.id, date);
 
+      const { totals, missing } = totalsOf(entries);
       return {
         date,
-        ...totalsOf(entries),
-        goal: goal ? goalOf(goal) : null,
+        totals,
+        missing,
+        goal: goal ? dayGoalOf(goal, totals) : null,
         meals: groupByMeal(entries),
       };
     },
@@ -118,6 +120,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           gramsEstimated,
           ...(eatenAt ? { eatenAt: new Date(eatenAt) } : {}),
           ...snapshotFor(food, grams),
+          origin: 'web',
         })
         .returning();
       if (!row) throw new Error('log insert returned no row');
@@ -165,6 +168,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               gramsEstimated: e.gramsEstimated ?? false,
               ...(e.eatenAt ? { eatenAt: new Date(e.eatenAt) } : {}),
               ...snapshotFor(food, e.grams),
+              origin: 'web' as const,
             };
           }),
         )

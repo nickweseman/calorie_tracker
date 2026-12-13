@@ -11,6 +11,8 @@ import type {
   FoodResponse,
   FoodSearchResponse,
   GoalBody,
+  GoalsResponse,
+  GoalTargets,
   LogEntryResponse,
   MyFoodResponse,
   Meal,
@@ -166,8 +168,8 @@ export const api = {
 
   profile: () => get<ProfileBody>('/profile'),
   saveProfile: (body: ProfileBody) => send<ProfileBody>('PUT', '/profile', body),
-  goals: () => get<(GoalBody & { effectiveFrom: string }) | null>('/goals'),
-  saveGoals: (body: GoalBody) => send<GoalBody>('PUT', '/goals', body),
+  goals: () => get<GoalsResponse | null>('/goals'),
+  saveGoals: (body: GoalBody) => send<GoalsResponse>('PUT', '/goals', body),
   tdee: (goal = 'maintain', kgPerWeek = 0.5) =>
     get<{
       tdee: number;
@@ -176,7 +178,8 @@ export const api = {
       calories: number;
       dailyDelta: number;
       limited: boolean;
-      suggested: { fatG: number; carbsG: number; proteinG: number };
+      /** Calories, fat, carbs, protein, with their default kinds. */
+      suggested: GoalTargets;
     }>(`/tdee?goal=${goal}&kgPerWeek=${kgPerWeek}`),
 
   tokens: () =>

@@ -4,6 +4,7 @@
  */
 
 import { round, type Macros } from './nutrients.ts';
+import { addDays, toDateKey } from './days.ts';
 
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 export type Meal = (typeof MEALS)[number];
@@ -189,18 +190,8 @@ export function suggestMacroSplit(opts: {
   };
 }
 
-/** Local calendar date as YYYY-MM-DD. Days are user-local, never UTC. */
-export function toDateKey(d: Date = new Date()): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-export function addDays(dateKey: string, days: number): string {
-  const [y, m, d] = dateKey.split('-').map(Number) as [number, number, number];
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + days);
-  return toDateKey(dt);
-}
+// Days are America/Chicago calendar dates; see days.ts.
+export { addDays, toDateKey };
 
 /**
  * The meal the clock says it is: breakfast until 10:00, lunch 12:00-13:30,

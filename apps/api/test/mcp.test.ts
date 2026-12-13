@@ -195,6 +195,8 @@ describe('mcp tool declarations', () => {
         'log_dish',
         'get_day',
         'get_days',
+        'get_goals',
+        'set_goals',
         'move_entry',
         'set_portions',
         'find_duplicates',
@@ -228,6 +230,8 @@ describe('mcp tool declarations', () => {
     // Defaults to today, which is the whole point of the tool.
     assert.deepEqual(required.get_day, []);
     assert.deepEqual(required.get_days, ['from']);
+    assert.deepEqual(required.get_goals, []);
+    assert.deepEqual(required.set_goals, ['goals']);
     // Both editing tools need to be told what to act on, and nothing else.
     assert.deepEqual(required.move_entry, ['entryId']);
     assert.deepEqual(required.delete_entry, ['entryId']);

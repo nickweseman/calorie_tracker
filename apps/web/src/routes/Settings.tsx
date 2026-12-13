@@ -1,11 +1,16 @@
 import {
   ACTIVITY_LEVEL_KEYS,
+  defaultGoalKind,
+  MACRO_KEYS,
+  NUTRIENTS,
   round,
   SEXES,
   WEIGHT_GOALS,
   type WeightGoal,
   type ActivityLevel,
-  type GoalBody,
+  type GoalKind,
+  type GoalTargets,
+  type NutrientKey,
   type Sex,
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -498,23 +503,12 @@ function relativeTime(then: Date): string {
 function GoalsCard() {
   const qc = useQueryClient();
   const goals = useGoals();
-  const [form, setForm] = useState<Record<keyof GoalBody & string, string>>({
-    calories: '',
-    fatG: '',
-    carbsG: '',
-    proteinG: '',
-    effectiveFrom: '',
-  });
+  const [form, setForm] = useState<GoalForm>(() => formOf(null));
+  const [adding, setAdding] = useState<NutrientKey | ''>('');
 
   useEffect(() => {
     if (!goals.data) return;
-    setForm({
-      calories: String(goals.data.calories),
-      fatG: String(goals.data.fatG),
-      carbsG: String(goals.data.carbsG),
-      proteinG: String(goals.data.proteinG),
-      effectiveFrom: '',
-    });
+    setForm(formOf(goals.data.targets));
   }, [goals.data]);
 
   const [weightGoal, setWeightGoal] = useState<WeightGoal>('lose');
@@ -528,33 +522,36 @@ function GoalsCard() {
   });
 
   const save = useMutation({
-    mutationFn: () =>
-      api.saveGoals({
-        calories: Math.round(Number(form.calories)),
-        fatG: Number(form.fatG),
-        carbsG: Number(form.carbsG),
-        proteinG: Number(form.proteinG),
-      }),
+    mutationFn: () => api.saveGoals({ targets: targetsOf(form) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.goals });
       void qc.invalidateQueries({ queryKey: ['day'] });
     },
   });
 
-  const numbers: [keyof typeof form, string, string][] = [
-    ['calories', 'Calories', 'kcal'],
-    ['fatG', 'Fat', 'g'],
-    ['carbsG', 'Carbs', 'g'],
-    ['proteinG', 'Protein', 'g'],
-  ];
-  const complete = numbers.every(
-    ([k]) => Number.isFinite(Number(form[k])) && form[k] !== '',
+  const set = (key: NutrientKey, row: GoalRow | null) => {
+    const next = { ...form };
+    if (row) next[key] = row;
+    else delete next[key];
+    setForm(next);
+  };
+  // Every amount typed must be a number above zero; an empty macro is no goal.
+  const valid = Object.values(form).every(
+    (r) => r.amount.trim() === '' || Number(r.amount) > 0,
   );
+  const complete = valid && Object.keys(targetsOf(form)).length > 0;
+  const extras = NUTRIENTS.filter(
+    (n) => !MACRO_KEYS.includes(n.key as never) && form[n.key],
+  );
+  const addable = NUTRIENTS.filter(
+    (n) => !MACRO_KEYS.includes(n.key as never) && !form[n.key],
+  );
+  const kcalGoal = goals.data?.targets.kcal?.amount;
 
   return (
     <Disclosure
       title="Daily goal"
-      hint={goals.data ? `${Math.round(goals.data.calories)} kcal` : undefined}
+      hint={kcalGoal !== undefined ? `${Math.round(kcalGoal)} kcal` : undefined}
       description="Changing this applies from today onward; past days keep the goal they had."
     >
       <form
@@ -565,17 +562,91 @@ function GoalsCard() {
         }}
       >
         <div className="grid grid-cols-2 gap-3">
-          {numbers.map(([key, label, suffix]) => (
-            <Field
-              key={key}
-              label={label}
-              suffix={suffix}
-              inputMode="decimal"
-              value={form[key]}
-              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-            />
-          ))}
+          {NUTRIENTS.filter((n) => MACRO_KEYS.includes(n.key as never)).map((n) => {
+            const row = form[n.key] ?? { amount: '', kind: defaultGoalKind(n.key) };
+            return (
+              <div key={n.key}>
+                <Field
+                  label={n.label}
+                  suffix={n.unit}
+                  inputMode="decimal"
+                  value={row.amount}
+                  onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                />
+                <KindToggle
+                  label={n.label}
+                  kind={row.kind}
+                  onChange={(kind) => set(n.key, { ...row, kind })}
+                />
+              </div>
+            );
+          })}
         </div>
+
+        {extras.length > 0 && (
+          <div className="space-y-3">
+            {extras.map((n) => {
+              const row = form[n.key]!;
+              return (
+                <div key={n.key} className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Field
+                      label={n.label}
+                      suffix={n.unit}
+                      inputMode="decimal"
+                      value={row.amount}
+                      onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                    />
+                  </div>
+                  <KindToggle
+                    label={n.label}
+                    kind={row.kind}
+                    onChange={(kind) => set(n.key, { ...row, kind })}
+                    className="mb-1.5"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => set(n.key, null)}
+                    aria-label={`Remove the ${n.label.toLowerCase()} goal`}
+                    className="text-muted press min-h-11 rounded-lg px-2 text-[13px]"
+                  >
+                    Remove
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {addable.length > 0 && (
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Nutrient to add a goal for"
+              value={adding}
+              onChange={(e) => setAdding(e.target.value as NutrientKey | '')}
+              className="bg-raised border-line text-ink min-h-11 flex-1 rounded-2xl border px-3 text-[14px]"
+            >
+              <option value="">Add a goal…</option>
+              {addable.map((n) => (
+                <option key={n.key} value={n.key}>
+                  {n.label} ({n.unit})
+                </option>
+              ))}
+            </select>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={!adding}
+              onClick={() => {
+                if (!adding) return;
+                set(adding, { amount: '', kind: defaultGoalKind(adding) });
+                setAdding('');
+              }}
+            >
+              Add
+            </Button>
+          </div>
+        )}
 
         {tdee.data && (
           <div className="border-line space-y-3 rounded-xl border p-3">
@@ -654,15 +725,8 @@ function GoalsCard() {
               type="button"
               variant="ghost"
               className="w-full"
-              onClick={() =>
-                setForm({
-                  calories: String(tdee.data.calories),
-                  fatG: String(tdee.data.suggested.fatG),
-                  carbsG: String(tdee.data.suggested.carbsG),
-                  proteinG: String(tdee.data.suggested.proteinG),
-                  effectiveFrom: '',
-                })
-              }
+              // The four macros from the estimate; any other goals stay.
+              onClick={() => setForm({ ...form, ...formOf(tdee.data.suggested) })}
             >
               Use these numbers
             </Button>
@@ -679,6 +743,74 @@ function GoalsCard() {
         </Button>
       </form>
     </Disclosure>
+  );
+}
+
+type GoalRow = { amount: string; kind: GoalKind };
+type GoalForm = Partial<Record<NutrientKey, GoalRow>>;
+
+/** A goal as form rows; the four macros are always there, perhaps empty. */
+function formOf(targets: GoalTargets | null): GoalForm {
+  const out: GoalForm = {};
+  for (const n of NUTRIENTS) {
+    const t = targets?.[n.key];
+    if (t) out[n.key] = { amount: String(round(t.amount)), kind: t.kind };
+    else if (targets === null && MACRO_KEYS.includes(n.key as never))
+      out[n.key] = { amount: '', kind: defaultGoalKind(n.key) };
+  }
+  return out;
+}
+
+/** The rows with an amount, as the goal to save; calories are whole. */
+function targetsOf(form: GoalForm): GoalTargets {
+  const out: GoalTargets = {};
+  for (const n of NUTRIENTS) {
+    const r = form[n.key];
+    if (!r || r.amount.trim() === '') continue;
+    const amount = Number(r.amount);
+    if (!(amount > 0)) continue;
+    out[n.key] = {
+      amount: n.key === 'kcal' ? Math.round(amount) : amount,
+      kind: r.kind,
+    };
+  }
+  return out;
+}
+
+/** Limit (stay at or under) or target (reach at least). */
+function KindToggle({
+  label,
+  kind,
+  onChange,
+  className = 'mt-1.5',
+}: {
+  label: string;
+  kind: GoalKind;
+  onChange: (kind: GoalKind) => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={`${label}: limit or target`}
+      className={`grid grid-cols-2 gap-1 ${className}`}
+    >
+      {(['limit', 'target'] as const).map((k) => (
+        <button
+          key={k}
+          type="button"
+          onClick={() => onChange(k)}
+          aria-pressed={kind === k}
+          className={`min-h-8 rounded-lg border px-2 text-[11px] ${
+            kind === k
+              ? 'border-accent bg-accent-soft text-accent font-medium'
+              : 'border-line text-muted'
+          }`}
+        >
+          {k === 'limit' ? 'Limit ≤' : 'Target ≥'}
+        </button>
+      ))}
+    </div>
   );
 }
 

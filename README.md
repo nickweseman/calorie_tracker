@@ -10,21 +10,38 @@ Planned beyond VeSync:
 - US fast-food and restaurant coverage (USDA FoodData Central, FatSecret Basic, Open Food Facts).
 - Pre-planned meals and default meals per slot that fill every day automatically.
 
-See [SPEC.md](SPEC.md) for the full spec and build phases. Status: Phase 0 (plan) approved; Phase 1 (Bluetooth feasibility) in progress.
+See [SPEC.md](SPEC.md) for the full spec and build phases, [AGENTS.md](AGENTS.md) for the current status,
+and [docs/data-model.md](docs/data-model.md) for the data rules. Status: Phase 2 (core app) in progress.
 
 ## Layout
 
-- `SPEC.md`: the spec.
-- `listener/`: Python Bluetooth scale work (Phase 1 feasibility, later the scale listener service).
+- `apps/api`: Fastify + Drizzle API, MCP server and OAuth (Node 26, PostgreSQL 17).
+- `apps/web`: React + Vite PWA.
+- `packages/shared`: nutrient list and math, zod schemas.
+- `listener/`: Python Bluetooth scale scripts.
+- `docs/`: the Phase 0 plan, the data model, eats' original README.
 
 ## Setup (Windows 11)
+
+Prerequisites: Node.js 26, PostgreSQL 17 (native Windows service), Python 3.12 for `listener/`.
+
+```powershell
+npm install
+Copy-Item .env.example .env   # then fill in DATABASE_URL, SESSION_SECRET, INVITE_BOOTSTRAP_CODE, API keys
+npm run db:migrate
+npm run dev:api               # API on http://localhost:3000
+npm run dev:web               # app on http://localhost:5173 (in a second terminal)
+```
+
+Checks: `npm test`, `npm run typecheck`, `npm run build`.
+
+Bluetooth scripts:
 
 ```powershell
 C:\programs\Python\Python312\python.exe -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r listener\requirements.txt
+.\.venv\Scripts\python.exe listener\read_body.py
 ```
-
-App setup instructions come once the fork is chosen in Phase 0.
 
 ## Credits
 

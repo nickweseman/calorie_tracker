@@ -1,4 +1,10 @@
-import { errorResponse, loginBody, registerBody, userResponse } from '@eats/shared';
+import {
+  errorResponse,
+  loginBody,
+  registerBody,
+  toDateKey,
+  userResponse,
+} from '@eats/shared';
 import { eq } from 'drizzle-orm';
 import type { FastifyError, FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -15,6 +21,7 @@ import {
   SESSION_COOKIE,
   verifyPassword,
 } from '../lib/auth.ts';
+import { ensureStartingGoal } from '../lib/log.ts';
 
 export const authRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const { db, env } = deps;
@@ -69,6 +76,9 @@ export const authRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           });
         if (!user) throw new Error('user insert returned no row');
         await claimInvite(tx, inviteCode, user.id);
+        // A new account starts with Nick's goal, so Today has something to
+        // count down from; Settings changes it from then on.
+        await ensureStartingGoal(tx, user.id, toDateKey());
         return user;
       });
 

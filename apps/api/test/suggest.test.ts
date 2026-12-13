@@ -21,6 +21,7 @@ const food = (
   brand: null,
   barcode: null,
   estimated: false,
+  origin: 'web',
   ...per100gFields({ kcal100g: 100, fat100g: 1, carbs100g: 1, protein100g: 1 }),
   sugarAlcoholFactor: 0,
   servings: [],

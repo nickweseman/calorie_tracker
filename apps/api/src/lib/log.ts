@@ -1,6 +1,10 @@
 import {
   addDays,
+  goalHits,
+  goalRemaining,
   missingNutrients,
+  orderTargets,
+  SEED_GOAL_TARGETS,
   NUTRIENTS,
   pickNutrients,
   snapshotNutrients,
@@ -9,9 +13,10 @@ import {
   type Meal,
   type NutrientKey,
   type NutrientsWithNet,
+  type Origin,
 } from '@eats/shared';
 import { and, asc, between, desc, eq, lte, sql, type SQL } from 'drizzle-orm';
-import type { Database } from '../db/client.ts';
+import type { Database, Executor } from '../db/client.ts';
 import { foods, goals, logEntries } from '../db/schema.ts';
 
 /**
@@ -68,6 +73,7 @@ export function toEntryResponse(
     gramsEstimated: entry.gramsEstimated,
     loggedOn: entry.loggedOn,
     eatenAt: entry.eatenAt.toISOString(),
+    origin: entry.origin,
     food: {
       id: food.id,
       name: food.name,
@@ -78,18 +84,73 @@ export function toEntryResponse(
   };
 }
 
+type GoalRow = typeof goals.$inferSelect;
+
+/** A goal row as the API shows it: its targets, in canonical order. */
+export const goalOf = (g: GoalRow) => ({
+  effectiveFrom: g.effectiveFrom,
+  targets: orderTargets(g.targets),
+});
+
+/** A day's goal, with how much is left of each: amount - eaten. */
+export const dayGoalOf = (
+  g: GoalRow,
+  eaten: Partial<Record<NutrientKey, number | null>>,
+) => {
+  const goal = goalOf(g);
+  return { ...goal, remaining: goalRemaining(goal.targets, eaten) };
+};
+
+/**
+ * A goal on one day of a range: what is left and whether each was met. Both
+ * are null on a day never logged, where there is nothing to judge.
+ */
+export const summaryGoalOf = (
+  g: GoalRow,
+  eaten: Partial<Record<NutrientKey, number | null>>,
+  logged: boolean,
+) => {
+  const goal = goalOf(g);
+  const remaining: Partial<Record<NutrientKey, number | null>> = goalRemaining(
+    goal.targets,
+    eaten,
+  );
+  const hit = goalHits(goal.targets, eaten);
+  for (const key of Object.keys(goal.targets) as NutrientKey[]) {
+    if (!logged || eaten[key] === null || eaten[key] === undefined) {
+      remaining[key] = null;
+      hit[key] = null;
+    }
+  }
+  return { ...goal, remaining, hit };
+};
+
+/**
+ * Give a new account its starting goal (SEED_GOAL_TARGETS), effective on the
+ * day given, unless it already has a goal. Safe to call more than once.
+ */
+export async function ensureStartingGoal(
+  db: Executor,
+  userId: string,
+  effectiveFrom: string,
+  origin: Origin = 'web',
+): Promise<void> {
+  const [any] = await db
+    .select({ id: goals.id })
+    .from(goals)
+    .where(eq(goals.userId, userId))
+    .limit(1);
+  if (any) return;
+  await db
+    .insert(goals)
+    .values({ userId, effectiveFrom, targets: { ...SEED_GOAL_TARGETS }, origin })
+    .onConflictDoNothing();
+}
+
 /**
  * The goal in force on a given day: the most recent row whose effective_from
  * is on or before it. Returns null before the first goal was ever set.
  */
-/** A goal row as the API shows it: calories, fat, carbs, protein. */
-export const goalOf = (g: typeof goals.$inferSelect) => ({
-  calories: g.calories,
-  fatG: g.fatG,
-  carbsG: g.carbsG,
-  proteinG: g.proteinG,
-});
-
 export async function goalOn(db: Database, userId: string, date: string) {
   const [row] = await db
     .select()
@@ -107,6 +168,7 @@ export type DayEntry = NutrientsWithNet & {
   gramsEstimated: boolean;
   loggedOn: string;
   eatenAt: string;
+  origin: Origin;
   food: {
     id: string;
     name: string;
@@ -220,7 +282,7 @@ export async function daySummaries(
     out.push({
       date,
       ...totals,
-      goal: applicable ? goalOf(applicable) : null,
+      goal: applicable ? summaryGoalOf(applicable, totals, row !== undefined) : null,
     });
   }
   return out;

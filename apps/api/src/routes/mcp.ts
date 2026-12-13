@@ -1,11 +1,19 @@
 import {
   addDays,
   daysBetween,
+  defaultGoalKind,
   DETAIL_NUTRIENTS,
   formatNutrient,
+  GOAL_KINDS,
+  goalRemaining,
   MEALS,
+  NUTRIENT_KEYS,
+  nutrientDef,
+  NUTRIENTS,
+  orderTargets,
   netCarbsPer100g,
   nutrientFields,
+  originFromClientName,
   nutrientsPer100gBody,
   per100gNutrients,
   servingInput,
@@ -13,7 +21,9 @@ import {
   stripEstimateMarker,
   toDateKey,
   type DetailKey,
+  type GoalTargets,
   type Meal,
+  type NutrientKey,
   type Per100gInput,
 } from '@eats/shared';
 import { and, eq } from 'drizzle-orm';
@@ -21,7 +31,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDeps } from '../app.ts';
 import type { Database } from '../db/client.ts';
-import { foods, logEntries, users } from '../db/schema.ts';
+import { foods, goals, logEntries, users } from '../db/schema.ts';
 import {
   foodSources,
   insertCustomFood,
@@ -33,6 +43,7 @@ import {
 import {
   daySummaries,
   entriesForRange,
+  goalOf,
   goalOn,
   deleteEntry,
   snapshotFor,
@@ -208,6 +219,87 @@ export const moveArgs = z.object({
 });
 
 export const deleteArgs = z.object({ entryId: z.uuid() });
+
+export const getGoalsArgs = z.object({ date: dayArg });
+
+const nutrientKeyArg = z.enum(NUTRIENT_KEYS as unknown as [NutrientKey, ...NutrientKey[]]);
+
+export const setGoalsArgs = z.object({
+  goals: z
+    .array(
+      z.object({
+        nutrient: nutrientKeyArg,
+        amount: z.number().positive().max(100000).optional(),
+        kind: z.enum(GOAL_KINDS).optional(),
+        remove: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(NUTRIENT_KEYS.length),
+});
+
+/**
+ * The goal set_goals leaves in force: the current one with these changes
+ * applied. A string is a refusal to hand back to the agent.
+ */
+export function applyGoalChanges(
+  current: GoalTargets,
+  changes: z.infer<typeof setGoalsArgs>['goals'],
+): GoalTargets | string {
+  const next: GoalTargets = { ...current };
+  for (const c of changes) {
+    if (c.remove) {
+      delete next[c.nutrient];
+      continue;
+    }
+    if (c.amount === undefined) {
+      const had = next[c.nutrient];
+      if (!had || !c.kind)
+        return `Give an amount for ${c.nutrient}, or remove: true to drop its goal.`;
+      next[c.nutrient] = { amount: had.amount, kind: c.kind };
+      continue;
+    }
+    next[c.nutrient] = {
+      amount: c.amount,
+      kind: c.kind ?? next[c.nutrient]?.kind ?? defaultGoalKind(c.nutrient),
+    };
+  }
+  const kcal = next.kcal?.amount;
+  if (kcal !== undefined && (kcal < 500 || kcal > 10000))
+    return 'A calorie goal must be between 500 and 10,000 kcal.';
+  if (Object.keys(next).length === 0)
+    return 'That would leave no goals at all; keep at least one.';
+  return orderTargets(next);
+}
+
+/**
+ * "Calories ≤ 2,415 kcal (1,215 left), Protein ≥ 180 g (40 g to go)": every
+ * goal in canonical order, with what is left when `eaten` is given.
+ */
+export function describeGoals(
+  targets: GoalTargets,
+  eaten?: Partial<Record<NutrientKey, number | null>>,
+): string {
+  const left = eaten ? goalRemaining(targets, eaten) : {};
+  return NUTRIENTS.flatMap((n) => {
+    const t = targets[n.key];
+    if (!t) return [];
+    const head =
+      `${n.label} ${t.kind === 'limit' ? '≤' : '≥'} ${formatNutrient(n.key, t.amount)}`;
+    const r = left[n.key];
+    if (r === undefined) return [head];
+    const abs = formatNutrient(n.key, Math.abs(r));
+    const tail =
+      t.kind === 'limit'
+        ? r >= 0
+          ? `${abs} left`
+          : `${abs} over`
+        : r > 0
+          ? `${abs} to go`
+          : 'reached';
+    return [`${head} (${tail})`];
+  }).join(', ');
+}
 
 export const mergeArgs = z.object({
   /** The food that disappears. Must be one you added. */
@@ -485,6 +577,65 @@ export const TOOLS = [
         to: { type: 'string', description: 'Last day, YYYY-MM-DD. Today if omitted.' },
       },
       required: ['from'],
+    },
+  },
+  {
+    name: 'get_goals',
+    title: 'Read the daily goals',
+    description:
+      "The user's daily goals in force on a day: for each nutrient an amount " +
+      'and whether it is a target to reach (protein, fiber) or a limit to stay ' +
+      'under (calories, fat, carbs, sodium), listed calories, fat, carbs, ' +
+      'protein first, and the date they took effect. Defaults to today.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'YYYY-MM-DD. Today if omitted.' },
+      },
+    },
+  },
+  {
+    name: 'set_goals',
+    title: 'Change the daily goals',
+    description:
+      'Change goals from today on; past days keep the goals they had. Each ' +
+      'change names a nutrient and its new amount (kind is optional: calories, ' +
+      'fat, carbs, sodium and sugars default to a limit, the rest to a ' +
+      'target), or remove: true to drop that goal. Goals not mentioned stay as ' +
+      'they are. Only call this when the user asks to change a goal, and ' +
+      'confirm the numbers first. Nutrients: ' +
+      NUTRIENTS.map((n) => `${n.key} (${n.label}, ${n.unit})`).join(', ') +
+      '.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goals: {
+          type: 'array',
+          description: 'The goals to set or remove',
+          items: {
+            type: 'object',
+            properties: {
+              nutrient: {
+                type: 'string',
+                enum: [...NUTRIENT_KEYS],
+                description: 'Which nutrient, e.g. "proteinG" or "kcal"',
+              },
+              amount: {
+                type: 'number',
+                description: "The day's amount, in the nutrient's unit",
+              },
+              kind: {
+                type: 'string',
+                enum: [...GOAL_KINDS],
+                description: 'target: reach at least this; limit: stay at or under it',
+              },
+              remove: { type: 'boolean', description: 'Drop this goal' },
+            },
+            required: ['nutrient'],
+          },
+        },
+      },
+      required: ['goals'],
     },
   },
   {
@@ -787,7 +938,7 @@ export async function callTool(
         sugarAlcoholFactor: a.sugarAlcoholFactor,
         estimated: a.estimated,
         oneOff: true,
-      });
+      }, owner.origin);
       const snapshot = snapshotFor(dish, a.grams);
       await tx.insert(logEntries).values({
         userId: owner.id,
@@ -798,6 +949,7 @@ export async function callTool(
         gramsEstimated: a.gramsEstimated,
         ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
         ...snapshot,
+        origin: owner.origin,
       });
       return snapshot;
     });
@@ -908,7 +1060,7 @@ export async function callTool(
           protein100g: a.protein100g as number,
           estimated: a.estimated ?? false,
           servings: a.portions?.map((p) => ({ label: p.label.trim(), grams: p.grams })),
-        });
+        }, owner.origin);
         await recordFoodView(tx, owner.id, row.id);
         return row;
       });
@@ -929,6 +1081,7 @@ export async function callTool(
       gramsEstimated: a.gramsEstimated ?? false,
       ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
       ...macros,
+      origin: owner.origin,
     });
 
     return text(
@@ -988,9 +1141,7 @@ export async function callTool(
     const summary =
       `${date}: ${describeMacros(totals)}` +
       (goal
-        ? ` (goal ${goal.calories} kcal, ${goal.fatG}g fat, ` +
-          `${goal.carbsG}g carbs, ${goal.proteinG}g protein — ` +
-          `${Math.round(goal.calories - totals.kcal)} kcal left)`
+        ? `\nGoals: ${describeGoals(orderTargets(goal.targets), totals)}`
         : ' (no goal set)') +
       (details ? `\nAlso: ${details}` : '');
 
@@ -1023,7 +1174,18 @@ export async function callTool(
                 netCarbsG: Math.round(d.netCarbsG ?? 0),
                 proteinG: Math.round(d.proteinG ?? 0),
               }) +
-              (d.goal ? ` (goal ${d.goal.calories} kcal)` : ''),
+              (d.goal
+                ? ` (goals ` +
+                  Object.entries(d.goal.hit)
+                    .map(
+                      ([k, hit]) =>
+                        `${nutrientDef(k as NutrientKey).label.toLowerCase()} ${
+                          hit === null ? 'unknown' : hit ? 'met' : 'missed'
+                        }`,
+                    )
+                    .join(', ') +
+                  ')'
+                : ''),
         )
         .join('\n'),
     );
@@ -1093,6 +1255,43 @@ export async function callTool(
       `Merged. ${result.moved} ${result.moved === 1 ? 'entry' : 'entries'} ` +
         'now point at the food you kept, carrying the same numbers they ' +
         'were logged with.',
+    );
+  }
+
+  if (name === 'get_goals') {
+    const parsed = getGoalsArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const date = parsed.data.date ?? toDateKey();
+    const row = await goalOn(db, owner.id, date);
+    if (!row) return text(`No goals were set on ${date}.`);
+    const goal = goalOf(row);
+    return text(
+      `Goals on ${date} (in force since ${goal.effectiveFrom}): ${describeGoals(goal.targets)}.`,
+    );
+  }
+
+  if (name === 'set_goals') {
+    const parsed = setGoalsArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const today = toDateKey();
+    const current = await goalOn(db, owner.id, today);
+    const next = applyGoalChanges(
+      current ? orderTargets(current.targets) : {},
+      parsed.data.goals,
+    );
+    if (typeof next === 'string') return text(`${next} Nothing was changed.`, true);
+    // Append-only: a new row from today, or today's row edited again.
+    await db
+      .insert(goals)
+      .values({ userId: owner.id, effectiveFrom: today, targets: next, origin: owner.origin })
+      .onConflictDoUpdate({
+        target: [goals.userId, goals.effectiveFrom],
+        set: { targets: next, origin: owner.origin },
+      });
+    return text(
+      `Goals from ${today} on: ${describeGoals(next)}. Earlier days keep the goals they had.`,
     );
   }
 
@@ -1208,6 +1407,7 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               email: bearer.email,
               displayName: bearer.displayName,
               tokenId: bearer.tokenId,
+              origin: originFromClientName(bearer.clientName),
             }
           : await resolveToken(db, presented);
       }

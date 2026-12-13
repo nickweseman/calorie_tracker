@@ -2,6 +2,7 @@ import {
   addDays,
   MEALS,
   netCarbsPer100g,
+  originLabel,
   round,
   toDateKey,
   type LogEntryResponse,
@@ -84,6 +85,9 @@ export function EntrySheet({
       onClose={onClose}
     >
       <div className="space-y-4">
+        {entry.origin !== 'web' && (
+          <p className="text-faint -mt-2 text-[12px]">Logged via {originLabel(entry.origin)}</p>
+        )}
         <Field
           label="Amount"
           value={grams}

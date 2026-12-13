@@ -3,6 +3,7 @@ import {
   searchWords,
   type FoodResponse,
   type Meal,
+  type Origin,
   type Per100gInput,
 } from '@eats/shared';
 import {
@@ -40,6 +41,7 @@ export function toFoodResponse(
     barcode: food.barcode,
     estimated: food.estimated,
     oneOff: food.oneOff,
+    origin: food.origin,
     ...per100gFields(food),
     sugarAlcoholFactor: food.sugarAlcoholFactor,
     servings: servings.map((s) => ({ id: s.id, label: s.label, grams: s.grams })),
@@ -437,11 +439,14 @@ export async function findByBarcode(
 export async function upsertOffFood(
   db: Database,
   product: Extract<OffProduct, { status: 'ok' }>,
+  origin: Origin = 'web',
 ): Promise<FoodResponse> {
   const [row] = await db
     .insert(foods)
     .values({
       source: 'off',
+      // Who first cached it; a refresh later does not change it.
+      origin,
       barcode: product.barcode,
       name: product.name,
       brand: product.brand,
@@ -758,6 +763,7 @@ export async function insertCustomFood(
     estimated?: boolean | undefined;
     oneOff?: boolean | undefined;
   },
+  origin: Origin = 'web',
 ): Promise<FoodRow> {
   const [row] = await tx
     .insert(foods)
@@ -771,6 +777,7 @@ export async function insertCustomFood(
       estimated: input.estimated ?? false,
       oneOff: input.oneOff ?? false,
       createdBy: userId,
+      origin,
     })
     .returning();
   if (!row) throw new Error('food insert returned no row');

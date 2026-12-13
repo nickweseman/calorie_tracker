@@ -1,4 +1,10 @@
-import { addDays, daysBetween, round, type DaySummaryResponse } from '@eats/shared';
+import {
+  addDays,
+  daysBetween,
+  NUTRIENTS,
+  round,
+  type DaySummaryResponse,
+} from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import {
@@ -181,7 +187,12 @@ export function Trends() {
               Grams a day. Averages: {stats.avgFat} fat, {stats.avgCarbs} carbs (net{' '}
               {stats.avgNetCarbs}), {stats.avgProtein} protein
               {stats.goal &&
-                ` — targets ${round(stats.goal.fatG)}, ${round(stats.goal.carbsG)} and ${round(stats.goal.proteinG)}`}
+                ` — goals ${MACRO_KEYS.map((k) => {
+                  const t = stats.goal?.targets[k];
+                  return t
+                    ? `${t.kind === 'limit' ? '≤' : '≥'} ${round(t.amount)}`
+                    : '–';
+                }).join(', ')}`}
               .
             </p>
             <div className="-ml-2 h-52 lg:h-64">
@@ -201,6 +212,30 @@ export function Trends() {
               ]}
             />
           </Card>
+
+          {stats.hits.length > 0 && (
+            <Card>
+              <h2 className="text-ink mb-1 text-[15px]">Goals met</h2>
+              <p className="text-muted mb-3 text-[13px]">
+                Days a limit was kept or a target reached, out of the days logged.
+              </p>
+              <dl className="nums space-y-1 text-[13px]">
+                {stats.hits.map((h) => (
+                  <div key={h.key} className="flex justify-between">
+                    <dt className="text-muted">
+                      {h.label}{' '}
+                      <span className="text-faint">
+                        {h.kind === 'limit' ? 'limit' : 'target'}
+                      </span>
+                    </dt>
+                    <dd className="text-ink">
+                      {h.met} of {h.judged} {h.judged === 1 ? 'day' : 'days'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </Card>
+          )}
         </div>
       )}
     </>
@@ -237,7 +272,8 @@ function IntakeChart({
   rows: DaySummaryResponse[];
   asBars: boolean;
 }) {
-  const goal = rows.find((r) => r.goal)?.goal?.calories ?? null;
+  const goal =
+    rows.find((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null;
   const maintenance = useMaintenance();
 
   const marks = (
@@ -319,9 +355,9 @@ const targetKey = (k: MacroKey) => `${k.slice(0, -1)}Target` as const;
 function MacroChart({ rows, asBars }: { rows: DaySummaryResponse[]; asBars: boolean }) {
   const data = rows.map((r) => ({
     ...r,
-    fatTarget: r.goal?.fatG ?? null,
-    carbsTarget: r.goal?.carbsG ?? null,
-    proteinTarget: r.goal?.proteinG ?? null,
+    fatTarget: r.goal?.targets.fatG?.amount ?? null,
+    carbsTarget: r.goal?.targets.carbsG?.amount ?? null,
+    proteinTarget: r.goal?.targets.proteinG?.amount ?? null,
   }));
 
   const nameOf = (key: string) => {
@@ -452,10 +488,35 @@ function summarise(rows: DaySummaryResponse[]) {
     avgCarbs: round(mean((r) => r.carbsG)),
     avgNetCarbs: round(mean((r) => r.netCarbsG)),
     avgProtein: round(mean((r) => r.proteinG)),
-    goalKcal: rows.find((r) => r.goal)?.goal?.calories ?? null,
+    goalKcal:
+      rows.find((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null,
     /** The most recent goal in the range: the one the averages answer to. */
     goal: rows.findLast((r) => r.goal)?.goal ?? null,
+    hits: goalHitCounts(rows),
   };
+}
+
+/**
+ * For each nutrient with a goal on some day of the range, on how many days
+ * it was met out of the days it could be judged (logged, and the nutrient
+ * known), in canonical order.
+ */
+function goalHitCounts(rows: DaySummaryResponse[]) {
+  return NUTRIENTS.flatMap((n) => {
+    let met = 0;
+    let judged = 0;
+    let kind: 'target' | 'limit' | null = null;
+    for (const r of rows) {
+      const hit = r.goal?.hit[n.key];
+      if (r.goal?.targets[n.key]) kind = r.goal.targets[n.key]!.kind;
+      if (hit === null || hit === undefined) continue;
+      judged++;
+      if (hit) met++;
+    }
+    return judged > 0 && kind
+      ? [{ key: n.key, label: n.label, kind, met, judged }]
+      : [];
+  });
 }
 
 function shortDate(date: string): string {
