@@ -13,9 +13,11 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
 - **Phase 0 (Plan): DONE, approved 2026-12-13.** Fork eats, port pieces of nutrition-mcp, native
   PostgreSQL 17, home PC + Cloudflare Tunnel. Decisions: SPEC.md → "Approved decisions"; reasoning:
   `docs/phase-0-plan.md`. Label reading moved to Phase 3.
-- **Phase 1 (Bluetooth feasibility): IN PROGRESS.** Standalone bleak script(s) in `listener/` that find
-  both Etekcity scales, identify their models, and print stable weights; confirm range from the PC.
-  Does not depend on the fork. The PC has a Realtek Bluetooth adapter (status OK).
+- **Phase 1 (Bluetooth feasibility): body scale DONE; food scale ON HOLD (user's decision, 2026-12-13).**
+  The body scale reads stable weigh-ins on the PC; only the range check from its usual spot is left.
+  The food scale can't be read from Windows and needs a Pi Zero 2 W or ESP32, which the user is NOT
+  buying for now: don't propose it again or build toward Phase 8 until they bring it up. Grams are typed
+  in. Details below; the PC has a Realtek Bluetooth adapter (status OK).
   - 2026-12-13 scan (`listener/scan.py`): both scales seen from the PC.
     - Body scale: advertises "Etekcity Smart Fitness Scale", manufacturer ID 1744 with a registered model
       code, so the library identifies it as **ESF-551** (fully supported). Best signal -38 dBm.
@@ -25,7 +27,7 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
       unconfirmed.
   - Readers written: `listener/read_body.py` (library, ESF-551) and `listener/read_food.py` (raw GATT,
     ESN00 protocol from hertzg/metekcity: service 0x1910, notify 0x2C12; parser checked against that
-    repo's known samples). Not yet run against the real scales.
+    repo's known samples).
   - Food scale live test (2026-12-13): found and the BLE link connects (MTU 131), but WinRT GATT service
     discovery never completes ("services changed", then 30 s timeout), also with uncached mode and with
     discovery limited to 0x1910. Advertisements never change (weight is not broadcast). No Windows
@@ -39,14 +41,14 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
     - `listener/winrt_probe.py` (direct WinRT, service 1910 only, retries in CACHED/UNCACHED on
       GattServicesChanged per Microsoft's guidance): the services-changed event fires 0.3 s after
       connecting, then every lookup times out (12 s each); the scale drops the link after ~30 s.
-      Conclusion: this PC (Windows BLE stack) can't read the food scale. Phase 1 fallback per SPEC:
-      a separate device near the scale (decision pending with the user).
+      Conclusion: this PC (Windows BLE stack) can't read the food scale. A USB Bluetooth adapter won't
+      help (same Windows stack). On Linux (Pi) `read_food.py` should work nearly unchanged.
     - While a phone is connected (nRF Connect or VeSync), the scale stops advertising entirely.
   - **Body scale: WORKS (2026-12-13).** `read_body.py` found the ESF-551, connected over GATT in ~3 s
     (HW 1.0.00, SW R0010V1004), streamed live frames at ~15/s while settling, and delivered one final
     reading (weight in kg + impedance) about 15 s after connecting. Range from its usual spot still to
     confirm.
-- **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
+- **Next: Phase 2 (core app).** Starts by merging eats' history into `master` and installing PostgreSQL 17.
 - **API keys (2026-12-13):** USDA FDC and FatSecret Basic keys are in `.env` (git-ignored; `.env.example`
   lists the names). The FatSecret secret can't be retrieved again, so `.env` is its only copy. Both
   verified: USDA search returns 200; FatSecret issues tokens, but API calls fail with error 21 "Invalid
