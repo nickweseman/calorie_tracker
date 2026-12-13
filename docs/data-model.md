@@ -97,10 +97,15 @@ is stored normally (per-serving values scaled to per 100 g) with that serving ad
 ## Goals
 
 Append-only by `effective_from` (unchanged from eats: the row in force on a day is the latest one on or
-before it). Phase 2 replaces the four fixed columns with `targets jsonb`: `{ [nutrientKey]: { amount,
-kind } }` where `kind` is `target` (reach it: protein, fiber) or `limit` (stay under: calories, fat,
-carbs, sodium, added sugars). Any nutrient, including net carbs, can have a goal. Seed:
-**2,415 kcal, 55 g fat, 300 g carbs, 180 g protein** (calories/fat/carbs as limits, protein a target).
+before it). Phase 2 replaces the four fixed columns with `targets jsonb`:
+`{ [nutrientKey]: { amount, min?, kind } }` where `kind` is:
+- `target` — reach it (`eaten >= amount`, e.g. protein, fiber)
+- `limit` — stay under (`eaten <= amount`, e.g. calories, fat, carbs, sodium, added sugars)
+- `range` — stay inside `[min, amount]` (`min < amount`, e.g. 45–85 g fat, 250–350 g net carbs)
+
+Any nutrient, including `netCarbsG`, can have a goal. The UI leads with **Net Carbs** as the primary
+Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 g fat, 300 g carbs,
+180 g protein** (calories/fat/carbs as limits, protein a target).
 
 ## Days and units
 

@@ -43,32 +43,50 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     7. Body weight shown and entered in lb (still stored in kg; `kgToLb`/`lbToKg` in
        `packages/shared/src/nutrition.ts`; `WeightCard`, `Settings` goal weight and TDEE rate);
        user-facing branding renamed from "Eats" to **Body Tracker** (`4fc2cb5`).
-- **Phase 3 (Barcode + vision nutrition-label reader): IN PROGRESS.** Exit: a week of groceries scans
-  and logs without problems.
-  - Built:
+- **Phase 3 (Barcode + vision nutrition-label reader): DONE, approved 2026-12-13.**
+  - Completed and pushed:
     1. Multi-barcode (`food_barcodes`, per-user overrides + shared source barcodes) and scan history
        (`barcode_scans`) tables (migration `0019_barcodes_and_scans`), `PUT /api/foods/barcode/:code`
-       reassignment, `GET /api/foods/scans`, MCP `lookup_barcode` records scan history.
+       reassignment, `GET /api/foods/scans`, MCP `lookup_barcode` records scan history (`a47dd7e`).
     2. Vision nutrition-label reader (`apps/api/src/lib/label.ts`, `POST /api/foods/label`,
        `GET /api/foods/label/status`): auto-selects `GEMINI_API_KEY` (`gemini-3.5-flash` on
        `generativelanguage.googleapis.com`) or `ANTHROPIC_API_KEY`, converts US per-serving labels to
        per-100 g deterministically, preserves unknown nutrients as null, checks Atwater balance,
-       offers an inline serving-weight converter if a label lacks gram weight.
+       offers an inline serving-weight converter if a label lacks gram weight (`a47dd7e`).
     3. Upgraded scanner UX (`apps/web/src/lib/scanner.ts`, `BarcodeScanner.tsx`, `FoodPicker.tsx`,
-       `NewFood.tsx`): self-hosted `zxing_reader.wasm` (no jsDelivr CDN dependency, cached by PWA),
-       720p rear camera stream, flashlight toggle, continuous multi-item scan mode, still-photo
-       barcode fallback, manual barcode digit entry (in scanner AND from main Search box), recent
-       scan history, unknown-barcode (404) route to New Food + one-flow return into logging,
-       "Wrong food?" barcode reassignment sheet, and multi-barcode editor on New/Edit Food.
+       `NewFood.tsx`): self-hosted `zxing_reader.wasm` (bundled via `?url` and precached by Workbox,
+       no jsDelivr CDN dependency), 720p rear camera stream, flashlight toggle, continuous multi-item
+       scan mode (queues items into the plate bar), still-photo barcode fallback, manual barcode digit
+       entry (in scanner AND from main Search box), recent scan history, unknown-barcode (404) route
+       to New Food + one-flow return into logging (`?picked=<id>`), "Wrong food?" barcode reassignment
+       sheet, and multi-barcode editor on New/Edit Food (`a47dd7e`).
     4. Phone-test polish: copy-to-edit shared foods with per-serving / per-100 g toggle (`1a7b193`),
-       SPA static-asset 404 guard (`6c0260e`), iOS PWA top safe-area inset + status-bar shield
-       (`1183715`), FatSecret ranked ahead of USDA in search, range goals (`min–max`) + Net Carbs
-       as primary Carbs metric/goal, full-width Search bar on Add screen (continuous scan still uses
-       the plate queue).
-  - **Next:** finish iPhone testing over Tailscale HTTPS (`https://nickpc-24.tail930f4f.ts.net:3000/`)
-    and wait for Nick's sign-off before Phase 4 (planning & default meals).
-- **API keys:** USDA FDC and FatSecret Basic are in `.env` and both work (a missing key just disables
-  that source, logged at startup). The FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
+       SPA static-asset 404 guard in `apps/api/src/app.ts` preventing SW cache poisoning (`6c0260e`),
+       iOS PWA top safe-area inset + status-bar shield (`1183715`), FatSecret ranked ahead of USDA in
+       search, range goals (`min–max`) + Net Carbs as primary Carbs metric/goal, and full-width Search
+       bar on Add screen (weigh-first input removed; continuous scan still uses the plate queue)
+       (`114da6e`).
+- **Next — Phase 4 (Planning and default meals): NOT STARTED.**
+  - Scope from `SPEC.md` (Meal planning + Default meals + Customizable meal slots):
+    1. **Planned vs. eaten entries:** every entry is `planned` or `eaten`. Planned entries count toward
+       the day's planned totals immediately, including on future dates.
+    2. **Today / Day view:** show planned, eaten, and remaining side by side (in order: calories, fat,
+       net carbs/carbs, protein), with one-tap mark planned → eaten (optionally editing grams first).
+    3. **Week view:** show each day's planned/eaten totals against goals (supporting target/limit/range).
+    4. **Default meals per meal slot:** customizable meal slots (Nick often eats one meal around 4 PM —
+       don't lock to fixed breakfast/lunch/dinner); set a default for any slot that fills every day
+       automatically with no date limit; changing a default applies from an effective date forward
+       (past days keep what they had); single-day override or skip without changing the default;
+       user setting for whether defaults count as eaten automatically (on by default) or stay planned
+       until confirmed; copy a meal or day to any date range for one-offs.
+  - **Exit criterion:** defaults fill a month of days automatically and planned totals show on future days.
+  - **Current baseline:** latest migration is `0019_barcodes_and_scans.sql` (next is `0020_...`),
+    280 tests passing (`npm test` connects to local Postgres 17), `npm run typecheck` and `npm run build`
+    clean.
+- **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
+  `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
+  and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
+  has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
   console). **FatSecret Basic covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell found with
   full labels); some items have no gram weight (see data-model.md).
 - Open questions are at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
@@ -80,14 +98,18 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   the schema, nutrition math, sources or goals.** `docs/eats-upstream-README.md`: eats' original README.
 - npm workspaces (package names still `@eats/*`):
   - `packages/shared/src/`: `nutrients.ts` (THE nutrient list + math; order is the macro order),
-    `nutrition.ts` (TDEE, dates), `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`.
+    `goals.ts` (target/limit/range goal math & canonical ordering), `nutrition.ts` (TDEE, lb/kg, dates),
+    `days.ts` (America/Chicago date keys), `origin.ts`, `schemas.ts` (zod request/response schemas),
+    `search.ts`, `suggest.ts`.
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle), `lib/` (foods, log, off = Open Food
-    Facts, oauth, tokens, dedupe), `routes/` (REST under `/api`, `mcp.ts` at `/mcp`, `oauth.ts`).
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0019_barcodes_and_scans`),
+    `lib/` (foods, log, sources, usda, fatsecret, off, label, oauth, tokens, dedupe),
+    `routes/` (REST under `/api`, `mcp.ts` at `/mcp`, `oauth.ts`).
   - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Add, NewFood, Foods, Trends,
-    Settings, Login; `components/`; `lib/scanner.ts` barcode camera via ZXing-WASM ponyfill).
-  - `apps/api/test/`: node:test. `logging.db.test.ts` uses the dev database from `.env` (creates and
-    deletes a throwaway user; skips if no DB).
+    Settings, Login; `components/` including `BarcodeScanner.tsx`, `FoodPicker.tsx`, `Macros.tsx`,
+    `DayTimeline.tsx`; `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill).
+  - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
+    against the local Postgres dev DB with throwaway users).
 - `listener/`: Python Bluetooth scripts (Phase 1; the Phase 7 scale service later). Own `requirements.txt`.
 
 ## Rules from the spec (do not regress)
@@ -133,8 +155,14 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 - **Run locally:** `npm run dev:api` (port 3000; reads root `.env`, applies migrations on start) and
   `npm run dev:web` (Vite on 5173, proxies `/api` to 3000). `.claude/launch.json` has both ("api",
   "web") for the browser preview. The root `npm run dev` uses `&` and doesn't work in cmd: run the two
-  separately. Production-style: `npm run build`, then the API with `WEB_DIST` pointing at
-  `apps/web/dist` serves everything on 3000.
+  separately. Production-style: `npm run build`, then run `node --env-file-if-exists=.env apps/api/src/index.ts`
+  with `WEB_DIST` pointing at `apps/web/dist` (serves everything on port 3000).
+  **Important:** `@fastify/static` registers `apps/web/dist` files once at startup (`wildcard: false`),
+  so **always restart the port-3000 server after every `npm run build`** or new hashed JS/CSS chunks 404.
+- **Phone testing over Tailscale HTTPS (temporary until Phase 5 Cloudflare Tunnel):** Tailscale Serve
+  proxies `https://nickpc-24.tail930f4f.ts.net:3000/` → `http://127.0.0.1:3000`. Note: Tailscale port 443
+  proxies a separate app on `127.0.0.1:8000` — **do NOT modify or reset Tailscale port 443**.
+  Nick uses the app installed as an iPhone Home Screen PWA (added via Edge; iOS runs it in Safari WebKit).
 - **Accounts:** registration needs an invite code; the first is `INVITE_BOOTSTRAP_CODE` in `.env`.
 - Python: native 3.12 at `C:\programs\Python\Python312\python.exe`. The WindowsApps `python.exe` stub
   shadows `python` in PATH, so always call `.\.venv\Scripts\python.exe` (repo-root venv; bleak and

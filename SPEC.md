@@ -69,8 +69,8 @@ Logging is search or scan, then weight in grams, then save. Every food source fe
 | Rank | Source | Covers | Cost and terms |
 | --- | --- | --- | --- |
 | 1 | Nick's own foods | Custom foods, scanned items, saved meals, recipes | Local |
-| 2 | [USDA FoodData Central](https://fdc.nal.usda.gov/) | Generic foods; branded grocery items with UPCs | Free API key |
-| 3 | [FatSecret Platform API](https://platform.fatsecret.com/platform-api), Basic tier | Fast food and restaurant chains, branded and generic foods | Free, 5,000 calls/day; attribution required |
+| 2 | [FatSecret Platform API](https://platform.fatsecret.com/platform-api), Basic tier | Fast food and restaurant chains, branded and generic foods | Free, 5,000 calls/day; attribution required |
+| 3 | [USDA FoodData Central](https://fdc.nal.usda.gov/) | Generic foods; branded grocery items with UPCs | Free API key |
 | 4 | [Open Food Facts](https://world.openfoodfacts.org/) | Barcode fallback for packaged products | Free; crowdsourced; ODbL |
 
 - Cache every external result locally; anything logged becomes one of Nick's foods so repeats never hit the network.
@@ -304,8 +304,8 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 
 0. **Plan.** Inspect both repos, choose the fork (or hybrid), propose the architecture and hosting. Exit: Nick approves the plan. **Done 2026-12-13:** see Approved decisions below and `docs/phase-0-plan.md`.
 1. **Bluetooth feasibility on the always-on PC.** A standalone Python script (bleak) that scans for both Etekcity scales, identifies their models, and reads weights. Try the etekcity-esf551-ble library on the body scale and the published protocol on the food scale. If either fails, capture its traffic (nRF Connect, or an Android Bluetooth HCI log while VeSync is in use) and decode it. Exit: stable weights from both scales print on the PC, and the range from the PC to each scale is confirmed. If the PC can't reach a scale, decide on an ESP32 or Pi Zero 2 W near it. **Outcome 2026-12-13:** body scale (ESF-551) reads stable weigh-ins on the PC; the food scale can't be read from Windows (see Approved decisions), and its integration is on hold.
-2. **Core app.** Fork set up with US data sources, foods per 100 g, logging by grams, custom foods, goals, Today screen, net carbs. Exit: Nick logs a full day by hand on his phone.
-3. **Barcode.** Everything in the barcode section, plus nutrition-label reading by a vision API (moved here from phase 10; approved 2026-12-13). Exit: a week of groceries scans and logs without problems.
+2. **Core app.** Fork set up with US data sources, foods per 100 g, logging by grams, custom foods, goals, Today screen, net carbs. Exit: Nick logs a full day by hand on his phone. **Done 2026-12-13:** approved; body weight shown in lb, app branded **Body Tracker**.
+3. **Barcode.** Everything in the barcode section, plus nutrition-label reading by a vision API (moved here from phase 10; approved 2026-12-13). Exit: a week of groceries scans and logs without problems. **Done 2026-12-13:** approved; live ZXing-WASM scanner, multi-barcode + reassignment + scan history, Gemini vision label reader, copy-to-edit shared foods, iOS PWA safe-area polish, FatSecret-first search, range goals, Net Carbs primary, full-width Search bar.
 4. **Planning and default meals.** Planned vs eaten, week view, default meals per slot. Exit: defaults fill a month of days automatically and planned totals show on future days.
 5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home.
 6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day.
@@ -327,7 +327,12 @@ Full reasoning in `docs/phase-0-plan.md`.
 - **Body weight** stored in kg, displayed in lb. **Days** computed in America/Chicago explicitly.
 - **Second profile:** eats is multi-user, so it stays possible; nothing is built until asked.
 - **Food scale on hold (2026-12-13):** Windows' Bluetooth stack never completes GATT discovery with the food scale (a TI CC254x chip), though the iPhone reads it fine; no USB adapter would help, since the Windows stack is the problem. Reading it needs a Pi Zero 2 W or ESP32 near it, which Nick isn't buying now. Phase 8 and the "Use scale" button wait until then; grams are typed in. `listener/read_food.py` already decodes the protocol for that day. The body scale is unaffected.
-- **Search ranking & goals updates (2026-12-13):** Search ranks **Your foods → FatSecret → USDA → Open Food Facts** (FatSecret moved ahead of USDA per Nick's feedback; barcode lookup stays Own → USDA Branded GTIN → Open Food Facts). Goals support **ranges** (`min–max`) in addition to targets (`≥`) and limits (`≤`), and **Net Carbs** is the primary Carbs metric/goal (with Total Carbs shown alongside it).
+- **Search ranking, goals, UI & vision updates (2026-12-13):**
+  - Search ranks **Your foods → FatSecret → USDA → Open Food Facts** (FatSecret moved ahead of USDA per Nick's feedback; barcode lookup stays Own → USDA Branded GTIN → Open Food Facts).
+  - Goals support **ranges** (`min–max`) in addition to targets (`≥`) and limits (`≤`), and **Net Carbs** is the primary Carbs metric/goal in the UI (with Total Carbs shown alongside it).
+  - App is branded **Body Tracker** in the UI, PWA manifest, OAuth, MCP, and exports.
+  - Removed eats' `"45 13 12"` weigh-first box beside Search on the Add screen so Search is full-width (continuous barcode scan still queues multi-item scans into the plate bar).
+  - Vision nutrition-label reader uses `GEMINI_API_KEY` (`gemini-3.5-flash`) or `ANTHROPIC_API_KEY` (whichever is set in `.env`; Nick configured free-tier `GEMINI_API_KEY`).
 
 ## Open questions
 
