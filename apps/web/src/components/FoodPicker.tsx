@@ -974,15 +974,30 @@ function QuantitySheet({
           }
         />
 
-        {/* Only your own foods are editable: the other sources are shared
-            reference data, and this is where you notice a value is wrong. */}
-        {food.source === 'custom' && (
+        {/* Custom foods can be edited directly; shared USDA/FatSecret/OFF
+            foods can be forked into a personal copy with updated numbers. */}
+        {food.source === 'custom' ? (
           <button
             type="button"
             onClick={() => navigate(`/foods/${food.id}/edit?date=${date}`)}
             className="text-muted min-h-11 w-full text-center text-[13px] underline underline-offset-4"
           >
             Edit this food
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              const code = scannedBarcode ?? food.barcode;
+              navigate(
+                `/foods/new?copyFrom=${encodeURIComponent(food.id)}` +
+                  (code ? `&barcode=${encodeURIComponent(code)}` : '') +
+                  `&meal=${initialMeal}&date=${date}`,
+              );
+            }}
+            className="text-muted min-h-11 w-full text-center text-[13px] underline underline-offset-4"
+          >
+            Edit a copy (fix nutrition)
           </button>
         )}
       </div>
@@ -1052,20 +1067,34 @@ function ReassignBarcodeSheet({
       <div className="space-y-4">
         <p className="text-muted text-[13px]">
           Currently linked to <span className="text-ink">{currentFood.name}</span>.
-          Search for the right food, or create a new one for this barcode.
+          Right product with outdated nutrition? Edit a prefilled copy. Wrong product?
+          Search below or start blank.
         </p>
 
-        <Button
-          variant="ghost"
-          className="w-full"
-          onClick={() =>
-            navigate(
-              `/foods/new?barcode=${encodeURIComponent(barcode)}&meal=${meal}&date=${date}`,
-            )
-          }
-        >
-          Create new food for this barcode
-        </Button>
+        <div className="space-y-2">
+          <Button
+            className="w-full"
+            onClick={() =>
+              navigate(
+                `/foods/new?copyFrom=${encodeURIComponent(currentFood.id)}` +
+                  `&barcode=${encodeURIComponent(barcode)}&meal=${meal}&date=${date}`,
+              )
+            }
+          >
+            Edit a copy of this food (fix nutrition)
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full"
+            onClick={() =>
+              navigate(
+                `/foods/new?barcode=${encodeURIComponent(barcode)}&meal=${meal}&date=${date}`,
+              )
+            }
+          >
+            Create blank food for this barcode
+          </Button>
+        </div>
 
         <input
           value={query}

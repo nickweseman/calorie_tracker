@@ -41,6 +41,8 @@ function listed(items: string[]): string {
 export function NewFood() {
   const [params] = useSearchParams();
   const { id: editingId } = useParams<{ id?: string }>();
+  const copyFromId = !editingId ? params.get('copyFrom') : null;
+  const sourceFoodId = editingId ?? copyFromId;
   const navigate = useNavigate();
   const qc = useQueryClient();
   const date = params.get('date') ?? toDateKey();
@@ -65,6 +67,10 @@ export function NewFood() {
     return initial ? [initial] : [];
   });
   const [typedBarcode, setTypedBarcode] = useState('');
+  /** Whether the form inputs currently hold per-100 g or per-serving values. */
+  const [entryMode, setEntryMode] = useState<'100g' | 'serving'>('100g');
+  /** Serving weight (g) used when entering values per serving; synced with servings[0]. */
+  const [basisServingG, setBasisServingG] = useState(params.get('serving') ?? '');
   /** The numbers are a guess rather than read off a label. */
   const [estimated, setEstimated] = useState(false);
   const [scanningBarcode, setScanningBarcode] = useState(false);
@@ -88,11 +94,55 @@ export function NewFood() {
     );
   };
 
+  /** Scale every filled macro and detail input by `mult` (used when toggling 100 g <-> serving). */
+  const scaleInputs = (mult: number, toServing: boolean) => {
+    setValues((prev) => ({
+      kcal100g: prev.kcal100g.trim()
+        ? String(round(num(prev.kcal100g) * mult, toServing ? 0 : 1))
+        : '',
+      fat100g: prev.fat100g.trim()
+        ? String(round(num(prev.fat100g) * mult, toServing ? 1 : 2))
+        : '',
+      carbs100g: prev.carbs100g.trim()
+        ? String(round(num(prev.carbs100g) * mult, toServing ? 1 : 2))
+        : '',
+      protein100g: prev.protein100g.trim()
+        ? String(round(num(prev.protein100g) * mult, toServing ? 1 : 2))
+        : '',
+    }));
+    setDetails((prev) => {
+      const next = { ...prev };
+      for (const d of DETAIL_NUTRIENTS) {
+        const raw = prev[d.per100g];
+        if (raw.trim()) {
+          const v = num(raw);
+          if (Number.isFinite(v)) {
+            next[d.per100g] = String(round(v * mult, toServing ? 1 : 2));
+          }
+        }
+      }
+      return next;
+    });
+  };
+
+  const switchEntryMode = (nextMode: '100g' | 'serving') => {
+    if (nextMode === entryMode) return;
+    const g = num(basisServingG || servings[0]?.grams || '');
+    if (nextMode === 'serving') {
+      if (!basisServingG && servings[0]?.grams) setBasisServingG(servings[0].grams);
+      if (Number.isFinite(g) && g > 0) scaleInputs(g / 100, true);
+    } else if (Number.isFinite(g) && g > 0) {
+      scaleInputs(100 / g, false);
+    }
+    setEntryMode(nextMode);
+  };
+
   /** Apply per-100 g numbers read from a label (either directly or scaled from servingGrams). */
   const applyPer100g = (
     p: NonNullable<LabelScanResponse['per100g']>,
     serving?: { label: string; grams: number },
   ) => {
+    setEntryMode('100g');
     setValues((prev) => ({
       kcal100g: p.kcal100g !== null ? String(p.kcal100g) : prev.kcal100g,
       fat100g: p.fat100g !== null ? String(p.fat100g) : prev.fat100g,
@@ -116,6 +166,7 @@ export function NewFood() {
       setDetailsOpenKey((k) => k + 1);
     }
     if (serving && serving.grams > 0) {
+      setBasisServingG(String(serving.grams));
       setServings((prev) => {
         const exists = prev.some(
           (s) => s.label.trim().toLowerCase() === serving.label.toLowerCase(),
@@ -198,48 +249,97 @@ export function NewFood() {
   const [factor, setFactor] = useState('');
   const brands = useBrands();
 
-  // Editing loads the food and fills the same form; there is no second screen.
+  // Editing or copying a shared food loads it into the same form.
   const existing = useQuery({
-    queryKey: ['food', editingId],
-    queryFn: () => api.food(editingId as string),
-    enabled: Boolean(editingId),
+    queryKey: ['food', sourceFoodId],
+    queryFn: () => api.food(sourceFoodId as string),
+    enabled: Boolean(sourceFoodId),
   });
 
+  const hydratedId = useRef<string | null>(null);
   useEffect(() => {
     const food = existing.data;
-    if (!food) return;
+    if (!food || hydratedId.current === food.id) return;
+    hydratedId.current = food.id;
+
     setName(food.name);
     setBrand(food.brand ?? '');
-    setBarcodes(
+    const fromFood =
       food.barcodes && food.barcodes.length > 0
         ? food.barcodes
         : food.barcode
           ? [food.barcode]
-          : [],
-    );
+          : [];
+    const fromParam = params.get('barcode')?.trim();
+    const mergedCodes: string[] = [];
+    for (const c of [fromParam, ...fromFood]) {
+      if (!c) continue;
+      if (!mergedCodes.some((x) => barcodeKey(x) === barcodeKey(c))) mergedCodes.push(c);
+    }
+    setBarcodes(mergedCodes);
+
+    const firstServing = !food.gramsUnknown ? food.servings[0] : undefined;
+    // When copying a shared USDA/OFF food that has a serving weight, open in
+    // "Per serving" mode so the numbers match the bottle/box in your hand
+    // (e.g. change 140 -> 130 kcal without doing per-100 g math).
+    const startPerServing = Boolean(copyFromId && firstServing && firstServing.grams > 0);
+    const mult = startPerServing && firstServing ? firstServing.grams / 100 : 1;
+    setEntryMode(startPerServing ? 'serving' : '100g');
+    if (firstServing) setBasisServingG(String(round(firstServing.grams)));
+
     setValues({
-      kcal100g: String(food.kcal100g),
-      fat100g: String(food.fat100g),
-      carbs100g: String(food.carbs100g),
-      protein100g: String(food.protein100g),
+      kcal100g: String(
+        startPerServing ? round(food.kcal100g * mult, 0) : food.kcal100g,
+      ),
+      fat100g: String(
+        startPerServing ? round(food.fat100g * mult, 1) : food.fat100g,
+      ),
+      carbs100g: String(
+        startPerServing ? round(food.carbs100g * mult, 1) : food.carbs100g,
+      ),
+      protein100g: String(
+        startPerServing ? round(food.protein100g * mult, 1) : food.protein100g,
+      ),
     });
     setDetails(
       Object.fromEntries(
-        DETAIL_NUTRIENTS.map((d) => [d.per100g, food[d.per100g]?.toString() ?? '']),
+        DETAIL_NUTRIENTS.map((d) => {
+          const v = food[d.per100g];
+          return [
+            d.per100g,
+            v === null
+              ? ''
+              : String(startPerServing ? round(v * mult, 1) : v),
+          ];
+        }),
       ) as Record<DetailPer100gKey, string>,
     );
     setFactor(food.sugarAlcoholFactor ? String(food.sugarAlcoholFactor) : '');
     setServings(food.servings.map((s) => ({ label: s.label, grams: String(s.grams) })));
     setEstimated(food.estimated);
-  }, [existing.data]);
+  }, [existing.data, copyFromId, params]);
+
+  const servingGNum = num(basisServingG);
+  const servingGValid = Number.isFinite(servingGNum) && servingGNum > 0 && servingGNum <= 5000;
+  const toPer100g = entryMode === 'serving' ? (servingGValid ? 100 / servingGNum : NaN) : 1;
 
   const parsed = Object.fromEntries(
-    NUMERIC.map(({ name: k }) => [k, num(values[k])]),
+    NUMERIC.map(({ name: k }) => {
+      const raw = num(values[k]);
+      return [k, Number.isFinite(raw) && Number.isFinite(toPer100g) ? round(raw * toPer100g, 2) : NaN];
+    }),
   ) as Record<FieldName, number>;
 
-  // Blank is unknown (null); anything typed has to be a sensible amount.
+  // Blank is unknown (null); anything typed has to be a sensible amount per 100 g.
   const parsedDetails = Object.fromEntries(
-    DETAIL_NUTRIENTS.map((d) => [d.per100g, details[d.per100g].trim() ? num(details[d.per100g]) : null]),
+    DETAIL_NUTRIENTS.map((d) => {
+      if (!details[d.per100g].trim()) return [d.per100g, null];
+      const raw = num(details[d.per100g]);
+      return [
+        d.per100g,
+        Number.isFinite(raw) && Number.isFinite(toPer100g) ? round(raw * toPer100g, 2) : NaN,
+      ];
+    }),
   ) as Record<DetailPer100gKey, number | null>;
   const badDetail = DETAIL_NUTRIENTS.find((d) => {
     const v = parsedDetails[d.per100g];
@@ -251,6 +351,7 @@ export function NewFood() {
 
   const complete =
     name.trim().length > 0 &&
+    (entryMode === '100g' || servingGValid) &&
     NUMERIC.every(({ name: k }) => Number.isFinite(parsed[k]) && parsed[k] >= 0) &&
     !badDetail &&
     !badFactor;
@@ -280,6 +381,20 @@ export function NewFood() {
 
   const save = useMutation({
     mutationFn: () => {
+      const cleanedServings = servings.flatMap((s) => {
+        const grams = Number.parseFloat(s.grams.replace(',', '.'));
+        return s.label.trim() && Number.isFinite(grams) && grams > 0
+          ? [{ label: s.label.trim(), grams }]
+          : [];
+      });
+      // If values were entered per serving and no portion row yet carries that weight, keep it.
+      if (
+        entryMode === 'serving' &&
+        servingGValid &&
+        !cleanedServings.some((s) => Math.abs(s.grams - servingGNum) < 0.05)
+      ) {
+        cleanedServings.unshift({ label: '1 serving', grams: round(servingGNum, 1) });
+      }
       const body = {
         name: name.trim(),
         brand: brand.trim() || null,
@@ -292,14 +407,7 @@ export function NewFood() {
         ...parsedDetails,
         sugarAlcoholFactor: parsedFactor,
         estimated,
-        servings: [
-          ...servings.flatMap((s) => {
-            const grams = Number.parseFloat(s.grams.replace(',', '.'));
-            return s.label.trim() && Number.isFinite(grams) && grams > 0
-              ? [{ label: s.label.trim(), grams }]
-              : [];
-          }),
-        ],
+        servings: cleanedServings,
       };
       return editingId ? api.updateFood(editingId, body) : api.createFood(body);
     },
@@ -339,10 +447,12 @@ export function NewFood() {
   return (
     <>
       <h1 className="text-ink mb-1 text-lg font-medium">
-        {editingId ? 'Edit food' : 'New food'}
+        {editingId ? 'Edit food' : copyFromId ? 'Edit your copy' : 'New food'}
       </h1>
       <p className="text-muted mb-4 text-[13px]">
-        Values are per 100 g, the way labels state them.
+        {copyFromId
+          ? 'Prefilled from the database. Change whatever the label updated and save — scanning this barcode will use your copy from now on.'
+          : 'Enter numbers per serving (like a US label) or per 100 g. Stored per 100 g automatically.'}
       </p>
 
       {notFound && barcodes[0] && (
@@ -491,30 +601,97 @@ export function NewFood() {
           ))}
         </datalist>
 
-        <div className="grid grid-cols-2 gap-3">
-          {NUMERIC.map(({ name: key, label, suffix }) => (
+        <div className="space-y-3">
+          <div
+            role="group"
+            aria-label="Enter nutrition values per"
+            className="bg-card grid grid-cols-2 gap-1 rounded-2xl p-1"
+          >
+            {(
+              [
+                ['serving', servings[0]?.label ? `Per ${servings[0].label}` : 'Per serving'],
+                ['100g', 'Per 100 g'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={entryMode === mode}
+                onClick={() => switchEntryMode(mode)}
+                className={`min-h-10 truncate rounded-xl px-3 text-[13px] font-medium ${
+                  entryMode === mode
+                    ? 'bg-accent-soft text-accent'
+                    : 'text-muted'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {entryMode === 'serving' && (
             <Field
-              key={key}
-              label={label}
-              suffix={suffix}
+              label={
+                servings[0]?.label
+                  ? `Serving weight (${servings[0].label})`
+                  : 'Serving weight'
+              }
+              suffix="g"
               inputMode="decimal"
-              value={values[key]}
-              onChange={(e) => setValues({ ...values, [key]: e.target.value })}
-              required
+              placeholder="e.g. 30"
+              value={basisServingG}
+              invalid={basisServingG !== '' && !servingGValid}
+              onChange={(e) => {
+                const nextG = e.target.value;
+                setBasisServingG(nextG);
+                if (servings.length > 0) {
+                  setServings((prev) =>
+                    prev.map((s, idx) => (idx === 0 ? { ...s, grams: nextG } : s)),
+                  );
+                }
+              }}
+              hint="From the Nutrition Facts serving size line, e.g. 2 tbsp (30 g)."
             />
-          ))}
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            {NUMERIC.map(({ name: key, label, suffix }) => (
+              <Field
+                key={key}
+                label={label}
+                suffix={suffix}
+                inputMode="decimal"
+                value={values[key]}
+                onChange={(e) => setValues({ ...values, [key]: e.target.value })}
+                required
+              />
+            ))}
+          </div>
         </div>
-        {net !== null && (
+        {entryMode === 'serving' && complete ? (
           <p className="text-faint nums -mt-2 text-xs">
-            Net carbs {round(net)} g per 100 g
+            Per 100 g: {Math.round(parsed.kcal100g)} kcal · {round(parsed.fat100g)} g fat ·{' '}
+            {round(parsed.carbs100g)} g carbs
+            {net !== null ? ` (net ${round(net)} g)` : ''} · {round(parsed.protein100g)} g
+            protein
           </p>
+        ) : (
+          net !== null && (
+            <p className="text-faint nums -mt-2 text-xs">
+              Net carbs {round(net)} g per 100 g
+            </p>
+          )
         )}
 
         <Disclosure
           key={detailsOpenKey}
           title="More nutrients"
           hint={knownDetails > 0 ? `${knownDetails} filled in` : undefined}
-          description="Optional, per 100 g. Leave blank what the label doesn't say: blank means unknown, not zero."
+          description={
+            entryMode === 'serving'
+              ? "Optional, per serving. Leave blank what the label doesn't say: blank means unknown, not zero."
+              : "Optional, per 100 g. Leave blank what the label doesn't say: blank means unknown, not zero."
+          }
           defaultOpen={
             detailsExpanded ||
             Boolean(
