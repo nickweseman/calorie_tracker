@@ -10,7 +10,7 @@ Planned beyond VeSync:
 - US fast-food and restaurant coverage (USDA FoodData Central, FatSecret Basic, Open Food Facts).
 - Pre-planned meals and default meals per slot that fill every day automatically.
 
-See [SPEC.md](SPEC.md) for the full spec and build phases. Status: repo set up; Phase 0 (plan) next.
+See [SPEC.md](SPEC.md) for the full spec and build phases. Status: Phase 0 (plan) approved; Phase 1 (Bluetooth feasibility) in progress.
 
 ## Layout
 

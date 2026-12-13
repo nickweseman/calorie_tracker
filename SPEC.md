@@ -302,23 +302,36 @@ The app is done when every item is ticked.
 
 Each phase ends with its exit criteria met and Nick's sign-off before the next starts.
 
-0. **Plan.** Inspect both repos, choose the fork (or hybrid), propose the architecture and hosting. Exit: Nick approves the plan.
+0. **Plan.** Inspect both repos, choose the fork (or hybrid), propose the architecture and hosting. Exit: Nick approves the plan. **Done 2026-12-13:** see Approved decisions below and `docs/phase-0-plan.md`.
 1. **Bluetooth feasibility on the always-on PC.** A standalone Python script (bleak) that scans for both Etekcity scales, identifies their models, and reads weights. Try the etekcity-esf551-ble library on the body scale and the published protocol on the food scale. If either fails, capture its traffic (nRF Connect, or an Android Bluetooth HCI log while VeSync is in use) and decode it. Exit: stable weights from both scales print on the PC, and the range from the PC to each scale is confirmed. If the PC can't reach a scale, decide on an ESP32 or Pi Zero 2 W near it.
 2. **Core app.** Fork set up with US data sources, foods per 100 g, logging by grams, custom foods, goals, Today screen, net carbs. Exit: Nick logs a full day by hand on his phone.
-3. **Barcode.** Everything in the barcode section. Exit: a week of groceries scans and logs without problems.
+3. **Barcode.** Everything in the barcode section, plus nutrition-label reading by a vision API (moved here from phase 10; approved 2026-12-13). Exit: a week of groceries scans and logs without problems.
 4. **Planning and default meals.** Planned vs eaten, week view, default meals per slot. Exit: defaults fill a month of days automatically and planned totals show on future days.
 5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home.
 6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day.
 7. **Live body weight.** The phase 1 script becomes a service that posts stable weigh-ins to the app; weight trends. Exit: stepping on the scale shows the weight in the app within seconds, with no phone involved.
 8. **Live food scale.** Grams stream to the logging screen. Exit: "Use scale" fills the weight while food is on the scale.
 9. **Depth.** Recipes with scaling, saved meals, reports, notes, export. Exit: every VeSync parity item is ticked.
-10. **Extras.** Label and photo scanning in the app, Apple Health, second profile, as decided in Open questions.
+10. **Extras.** Whole-meal photo scanning in the app (label reading moved to phase 3), Apple Health, second profile, as decided in Open questions.
+
+## Approved decisions (phase 0, 2026-12-13)
+
+Full reasoning in `docs/phase-0-plan.md`.
+
+- **Fork eats**; port selected modules from nutrition-mcp (USDA client extended to Branded foods, provenance, timezone helpers, planned and saved meal logic, weight trend, insights, CSV import, export, Apple Health Shortcut) with its MIT notice. eats' history is merged into `master` at the start of phase 2; upstream is not tracked after that.
+- **Stack:** Node 26 + Fastify + Drizzle API serving the React PWA, one process. **PostgreSQL 17** installed natively on Windows (no Docker, no Bun).
+- **Removed from eats:** the Swedish Livsmedelsverket source and Tesseract OCR.
+- **Hosting:** the always-on Windows PC with a Cloudflare Tunnel on a nickweseman.com subdomain; nightly `pg_dump`, 14+ days kept.
+- **Scale listener:** Python + bleak in `listener/`, a Windows scheduled task on the same PC, posting to the REST API on localhost.
+- **FatSecret Basic:** US dataset only; token requests must come from allowlisted IPs (the home IP). Restaurant-chain coverage in Basic is verified at the start of phase 2.
+- **Body weight** stored in kg, displayed in lb. **Days** computed in America/Chicago explicitly.
+- **Second profile:** eats is multi-user, so it stays possible; nothing is built until asked.
 
 ## Open questions
 
 - [ ] Exact model numbers of both Etekcity scales (on the label underneath).
 - [ ] Add a second profile for Erica, or single user only?
-- [ ] Hosting: home PC with Cloudflare Tunnel, or a cloud host?
+- [x] Hosting: home PC with Cloudflare Tunnel (decided in phase 0; Fly.io is the fallback).
 - [ ] Import history from VeSync, and does VeSync offer an export?
 - [ ] Is writing to Apple Health needed? Nick's bodyweight dashboard currently reads from Apple Health.
 - [ ] Final nutrient list, checked against VeSync's 19.

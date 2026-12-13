@@ -10,12 +10,13 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
 ## Status
 - **Repo set up (2026-12-13):** `SPEC.md`, this file, `CLAUDE.md`, `README.md`, `.gitignore`, and an empty
   `listener/` (Python, for the Bluetooth scale work) with a venv. No app code yet.
-- **Next: Phase 0 (Plan).** Clone and inspect both candidate repos (eats, nutrition-mcp), verify the
-  comparison table in SPEC.md against them, pick the fork (or hybrid) against the decision criteria,
-  propose architecture and hosting, and say which runtimes must be installed (Node is present; Bun and
-  Docker are not). **Present the plan and wait for approval before writing code.**
-- **Then Phase 1 (Bluetooth feasibility):** standalone bleak script(s) in `listener/` that find both
-  Etekcity scales, identify their models, and print stable weights. Does not depend on the fork choice.
+- **Phase 0 (Plan): DONE, approved 2026-12-13.** Fork eats, port pieces of nutrition-mcp, native
+  PostgreSQL 17, home PC + Cloudflare Tunnel. Decisions: SPEC.md → "Approved decisions"; reasoning:
+  `docs/phase-0-plan.md`. Label reading moved to Phase 3.
+- **Phase 1 (Bluetooth feasibility): IN PROGRESS.** Standalone bleak script(s) in `listener/` that find
+  both Etekcity scales, identify their models, and print stable weights; confirm range from the PC.
+  Does not depend on the fork. The PC has a Realtek Bluetooth adapter (status OK).
+- **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
 - Open questions are listed at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
   sensible default and note it here.
 
@@ -24,7 +25,9 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
 - `listener/`: Python Bluetooth work. Phase 1 feasibility scripts now; the scale listener service
   (Phases 7-8) later. Its own `requirements.txt`. Kept apart from the app so the app's root can hold the
   forked TypeScript project.
-- App code: not created yet; its layout comes from the Phase 0 fork decision. Update this section then.
+- `docs/phase-0-plan.md`: the approved fork/architecture/hosting plan and why.
+- App code: arrives with the eats merge in Phase 2 (npm workspaces: `apps/api`, `apps/web`,
+  `packages/shared`). Update this section then.
 
 ## Rules from the spec (do not regress)
 - **Macro order is always calories, fat, carbs, protein** — UI, REST, MCP responses, CSV, everything.
