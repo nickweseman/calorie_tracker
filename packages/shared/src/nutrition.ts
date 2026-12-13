@@ -58,6 +58,12 @@ export function hasNutrition(f: {
 export const kjToKcal = (kj: number): number => kj / KJ_PER_KCAL;
 export const kcalToKj = (kcal: number): number => kcal * KJ_PER_KCAL;
 
+/** International avoirdupois pound, exact: 1 lb = 0.45359237 kg. */
+export const KG_PER_LB = 0.45359237;
+/** Body weight is stored in kg (what the scale reports) and shown in lb. */
+export const kgToLb = (kg: number): number => kg / KG_PER_LB;
+export const lbToKg = (lb: number): number => lb * KG_PER_LB;
+
 /** Calories implied by the macros, per the Atwater factors. */
 export function kcalFromMacros(
   m: Pick<Macros, 'fatG' | 'carbsG' | 'proteinG'>,

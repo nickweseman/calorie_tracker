@@ -137,7 +137,7 @@ export function App() {
     return (
       <div className="grid min-h-dvh place-items-center px-6">
         <div className="max-w-sm text-center">
-          <h1 className="text-ink text-lg font-semibold">Can't reach Eats</h1>
+          <h1 className="text-ink text-lg font-semibold">Can't reach Body Tracker</h1>
           <p className="text-muted mt-1 mb-5 text-[13px]">
             {me.error instanceof ApiError
               ? me.error.message

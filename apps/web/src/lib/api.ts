@@ -166,7 +166,7 @@ export const api = {
     const match = disposition.match(/filename="([^"]+)"/);
     return {
       blob: await res.blob(),
-      filename: match?.[1] ?? 'eats-export.json',
+      filename: match?.[1] ?? 'body-tracker-export.json',
     };
   },
 

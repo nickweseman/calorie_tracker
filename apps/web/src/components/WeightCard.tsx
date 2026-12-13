@@ -1,4 +1,4 @@
-import { addDays, projectWeight, round } from '@eats/shared';
+import { addDays, kgToLb, lbToKg, projectWeight, round } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import {
@@ -46,7 +46,8 @@ export function WeightCard({
   });
 
   const profile = useProfile();
-  const target = profile.data?.targetWeightKg ?? null;
+  const targetKg = profile.data?.targetWeightKg ?? null;
+  const targetLb = targetKg === null ? null : kgToLb(targetKg);
 
   const all = useMemo(() => withTrend(weights.data ?? []), [weights.data]);
   const shown = all.filter((r) => r.measuredOn >= from && r.measuredOn <= to);
@@ -54,41 +55,41 @@ export function WeightCard({
   // Straight off the readings rather than the plan: what the scale is
   // actually doing is the only thing that can date a goal.
   const projection = useMemo(() => {
-    if (target === null) return null;
+    if (targetKg === null) return null;
     const recent = (weights.data ?? []).filter(
       (r) => r.measuredOn >= addDays(today, -WEIGHT_WINDOW_DAYS),
     );
-    return projectWeight(recent, target, today);
-  }, [weights.data, target, today]);
+    return projectWeight(recent, targetKg, today);
+  }, [weights.data, targetKg, today]);
 
   const latest = all.at(-1);
   const first = shown[0];
   const last = shown.at(-1);
-  const change =
-    first && last && shown.length > 1 ? last.weightKg - first.weightKg : null;
-  const loggedToday = latest?.measuredOn === today ? latest.weightKg : null;
+  const changeLb =
+    first && last && shown.length > 1 ? last.weightLb - first.weightLb : null;
+  const loggedTodayLb = latest?.measuredOn === today ? latest.weightLb : null;
 
   return (
     <Card>
       <div className="mb-3 flex items-baseline justify-between gap-3">
         <div>
           <p className="figure text-ink text-2xl font-medium">
-            {latest ? round(latest.weightKg) : '–'}
-            <span className="text-muted ml-1 text-sm font-normal">kg</span>
+            {latest ? round(latest.weightLb) : '–'}
+            <span className="text-muted ml-1 text-sm font-normal">lb</span>
           </p>
           <p className="text-faint text-xs">
             {latest ? 'Latest weight' : 'No weight logged yet'}
           </p>
         </div>
-        {change !== null && (
+        {changeLb !== null && (
           <div className="text-right">
             <p
               className={`figure text-sm font-medium ${
-                change > 0 ? 'text-fat' : 'text-accent'
+                changeLb > 0 ? 'text-fat' : 'text-accent'
               }`}
             >
-              {change > 0 ? '+' : ''}
-              {round(change)} kg
+              {changeLb > 0 ? '+' : ''}
+              {round(changeLb)} lb
             </p>
             <p className="text-faint text-xs">over this range</p>
           </div>
@@ -117,11 +118,11 @@ export function WeightCard({
                   // Widened to include the goal, so its line is never drawn
                   // off the top or bottom of the plot.
                   domain={
-                    target === null
-                      ? ['dataMin - 0.5', 'dataMax + 0.5']
+                    targetLb === null
+                      ? ['dataMin - 1', 'dataMax + 1']
                       : [
-                          (min: number) => Math.min(min, target) - 0.5,
-                          (max: number) => Math.max(max, target) + 0.5,
+                          (min: number) => Math.min(min, targetLb) - 1,
+                          (max: number) => Math.max(max, targetLb) + 1,
                         ]
                   }
                   tick={{ fill: 'var(--color-faint)', fontSize: 11 }}
@@ -140,13 +141,13 @@ export function WeightCard({
                   }}
                   labelFormatter={(label) => shortDate(String(label))}
                   formatter={(value, name) => [
-                    `${round(Number(value))} kg`,
-                    name === 'trend' ? '7-day average' : 'Measured',
+                    `${round(Number(value))} lb`,
+                    name === 'trendLb' ? '7-day average' : 'Measured',
                   ]}
                 />
-                {target !== null && (
+                {targetLb !== null && (
                   <ReferenceLine
-                    y={target}
+                    y={targetLb}
                     stroke="var(--color-accent)"
                     strokeDasharray="5 4"
                     strokeWidth={2}
@@ -154,7 +155,7 @@ export function WeightCard({
                 )}
                 <Line
                   type="monotone"
-                  dataKey="weightKg"
+                  dataKey="weightLb"
                   stroke="var(--color-faint)"
                   strokeWidth={1}
                   dot={false}
@@ -162,7 +163,7 @@ export function WeightCard({
                 />
                 <Line
                   type="monotone"
-                  dataKey="trend"
+                  dataKey="trendLb"
                   stroke="var(--color-accent)"
                   strokeWidth={2}
                   dot={false}
@@ -182,7 +183,7 @@ export function WeightCard({
               <span className="bg-faint inline-block h-px w-4" aria-hidden />
               Measured
             </span>
-            {target !== null && (
+            {targetLb !== null && (
               <span className="flex items-center gap-1.5">
                 <span
                   className="border-accent inline-block w-4 border-t-2 border-dashed"
@@ -195,17 +196,17 @@ export function WeightCard({
         </>
       )}
 
-      {target !== null && weights.data && (
+      {targetLb !== null && weights.data && (
         <p className="text-muted mt-3 text-[13px]">
           <span className="text-ink font-medium">
-            Goal <span className="figure">{round(target)}</span> kg:
+            Goal <span className="figure">{round(targetLb)}</span> lb:
           </span>{' '}
-          {projectionSentence(projection, target, weights.data.length)}
+          {projectionSentence(projection, weights.data.length)}
         </p>
       )}
 
       <TodayWeight
-        loggedToday={loggedToday}
+        loggedTodayLb={loggedTodayLb}
         onSaved={() => {
           void qc.invalidateQueries({ queryKey: ['weights'] });
           void qc.invalidateQueries({ queryKey: ['tdee'] });
@@ -223,16 +224,17 @@ export function WeightCard({
  */
 function TodayWeight({
   today,
-  loggedToday,
+  loggedTodayLb,
   onSaved,
 }: {
   today: string;
-  loggedToday: number | null;
+  loggedTodayLb: number | null;
   onSaved: () => void;
 }) {
   const [value, setValue] = useState('');
   const save = useMutation({
-    mutationFn: (weightKg: number) => api.addWeight({ measuredOn: today, weightKg }),
+    mutationFn: (weightLb: number) =>
+      api.addWeight({ measuredOn: today, weightKg: round(lbToKg(weightLb), 4) }),
     onSuccess: () => {
       setValue('');
       onSaved();
@@ -240,7 +242,8 @@ function TodayWeight({
   });
 
   const parsed = Number.parseFloat(value.replace(',', '.'));
-  const valid = Number.isFinite(parsed) && parsed >= 20 && parsed <= 400;
+  const kg = lbToKg(parsed);
+  const valid = Number.isFinite(parsed) && kg >= 20 && kg <= 400;
 
   return (
     <>
@@ -264,7 +267,9 @@ function TodayWeight({
             onFocus={(e) => e.target.select()}
             inputMode="decimal"
             autoComplete="off"
-            placeholder={loggedToday === null ? 'kg' : `${round(loggedToday)} logged`}
+            placeholder={
+              loggedTodayLb === null ? 'lb' : `${round(loggedTodayLb)} lb logged`
+            }
             aria-invalid={(value !== '' && !valid) || undefined}
             className={`bg-raised text-ink nums placeholder:text-faint focus:border-accent min-h-11 w-full rounded-full border px-4 focus:outline-none ${
               value !== '' && !valid ? 'border-danger' : 'border-line'
@@ -272,7 +277,7 @@ function TodayWeight({
           />
         </div>
         <Button type="submit" disabled={!valid || save.isPending} className="shrink-0">
-          {save.isPending ? 'Saving…' : loggedToday === null ? 'Save' : 'Update'}
+          {save.isPending ? 'Saving…' : loggedTodayLb === null ? 'Save' : 'Update'}
         </Button>
       </form>
       {save.error instanceof ApiError && (
@@ -286,19 +291,19 @@ function TodayWeight({
 
 function projectionSentence(
   p: ReturnType<typeof projectWeight> | null,
-  target: number,
   entries: number,
 ): string {
   if (!p || p.status === 'insufficient') {
     return entries === 0 ? 'log a few weights.' : 'need more data.';
   }
 
-  const rate = `${Math.abs(round(p.kgPerWeek, 2))} kg/week`;
+  const lbPerWeek = kgToLb(p.kgPerWeek);
+  const rate = `${Math.abs(round(lbPerWeek, 2))} lb/week`;
 
   if (p.status === 'reached') return 'reached.';
   if (p.status === 'flat') return 'holding steady, no date yet.';
   if (p.status === 'wrong-way') {
-    return `${p.kgPerWeek > 0 ? 'gaining' : 'losing'} ${rate}, heading away from it.`;
+    return `${lbPerWeek > 0 ? 'gaining' : 'losing'} ${rate}, heading away from it.`;
   }
 
   const days = p.daysToTarget ?? 0;
@@ -316,12 +321,14 @@ function humanSpan(days: number): string {
 function withTrend(rows: { measuredOn: string; weightKg: number }[]) {
   return rows.map((row, i) => {
     const window = rows.slice(Math.max(0, i - AVERAGE_DAYS + 1), i + 1);
+    const trendKg =
+      window.length >= Math.min(AVERAGE_DAYS, 3)
+        ? window.reduce((a, r) => a + r.weightKg, 0) / window.length
+        : null;
     return {
       ...row,
-      trend:
-        window.length >= Math.min(AVERAGE_DAYS, 3)
-          ? window.reduce((a, r) => a + r.weightKg, 0) / window.length
-          : null,
+      weightLb: kgToLb(row.weightKg),
+      trendLb: trendKg === null ? null : kgToLb(trendKg),
     };
   });
 }

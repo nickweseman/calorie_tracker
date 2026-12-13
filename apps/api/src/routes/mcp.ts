@@ -1682,7 +1682,7 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               protocolVersion:
                 asked && SUPPORTED_VERSIONS.has(asked) ? asked : PROTOCOL_VERSION,
               capabilities: { tools: { listChanged: false } },
-              serverInfo: { name: 'eats', title: 'Eats', version: '1.0.0' },
+              serverInfo: { name: 'body-tracker', title: 'Body Tracker', version: '1.0.0' },
               instructions:
                 `Food and macro tracking for ${owner.displayName}. Amounts ` +
                 'are always grams.\n\n' +

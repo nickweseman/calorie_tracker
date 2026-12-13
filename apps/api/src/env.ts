@@ -13,7 +13,7 @@ const optionalKey = z.preprocess(
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   SESSION_SECRET: z.string().min(32, 'SESSION_SECRET must be at least 32 characters'),
-  OFF_USER_AGENT: z.string().min(1).default('Eats/1.0'),
+  OFF_USER_AGENT: z.string().min(1).default('BodyTracker/1.0'),
   INVITE_BOOTSTRAP_CODE: z.string().min(1).optional(),
   /** USDA FoodData Central. Unset leaves USDA out of search and barcode lookups. */
   USDA_API_KEY: optionalKey,

@@ -103,7 +103,7 @@ export function UpdatePrompt() {
       onAction={() => window.location.reload()}
       onDismiss={() => setUpdated(false)}
     >
-      A new version of Eats is ready.
+      A new version of Body Tracker is ready.
     </Toast>
   );
 }

@@ -1,6 +1,8 @@
 import {
   ACTIVITY_LEVEL_KEYS,
   defaultGoalKind,
+  kgToLb,
+  lbToKg,
   MACRO_KEYS,
   NUTRIENTS,
   round,
@@ -378,7 +380,7 @@ function FoodSourcesCard() {
     <Disclosure
       title="Food sources"
       hint={on === 4 ? undefined : `${on} of 4 on`}
-      description="Where Eats looks besides your own foods. Food you have already logged is unaffected."
+      description="Where Body Tracker looks besides your own foods. Food you have already logged is unaffected."
     >
       <p className="text-muted mb-1 text-[13px] font-medium">In search</p>
       <div className="mb-4 space-y-1">
@@ -535,7 +537,8 @@ function GoalsCard() {
   }, [goals.data]);
 
   const [weightGoal, setWeightGoal] = useState<WeightGoal>('lose');
-  const [kgPerWeek, setKgPerWeek] = useState(0.5);
+  const [lbPerWeek, setLbPerWeek] = useState(1);
+  const kgPerWeek = round(lbToKg(lbPerWeek), 4);
 
   // Advisory only: it prefills the form, it doesn't set the goal.
   const tdee = useQuery({
@@ -702,19 +705,19 @@ function GoalsCard() {
                   Rate
                 </span>
                 <div className="grid grid-cols-4 gap-1.5">
-                  {[0.25, 0.5, 0.75, 1].map((rate) => (
+                  {[0.5, 1, 1.5, 2].map((rate) => (
                     <button
                       key={rate}
                       type="button"
-                      onClick={() => setKgPerWeek(rate)}
-                      aria-pressed={kgPerWeek === rate}
+                      onClick={() => setLbPerWeek(rate)}
+                      aria-pressed={lbPerWeek === rate}
                       className={`nums min-h-11 rounded-lg border text-xs ${
-                        kgPerWeek === rate
+                        lbPerWeek === rate
                           ? 'border-accent bg-accent-soft text-accent font-medium'
                           : 'border-line text-muted'
                       }`}
                     >
-                      {rate} kg
+                      {rate} lb
                     </button>
                   ))}
                 </div>
@@ -853,7 +856,9 @@ function ProfileCard() {
     setHeightCm(profile.data.heightCm === null ? '' : String(profile.data.heightCm));
     setActivityLevel(profile.data.activityLevel ?? '');
     setTargetWeight(
-      profile.data.targetWeightKg === null ? '' : String(profile.data.targetWeightKg),
+      profile.data.targetWeightKg === null
+        ? ''
+        : String(round(kgToLb(profile.data.targetWeightKg))),
     );
   }, [profile.data]);
 
@@ -866,7 +871,9 @@ function ProfileCard() {
         activityLevel: activityLevel === '' ? null : activityLevel,
         // Empty clears the goal, which is how you turn the projection off.
         targetWeightKg:
-          targetWeight.trim() === '' ? null : Number(targetWeight.replace(',', '.')),
+          targetWeight.trim() === ''
+            ? null
+            : round(lbToKg(Number(targetWeight.replace(',', '.'))), 4),
         // Carried through untouched: they belong to Food sources, and a PUT of
         // the whole profile would otherwise reset them whenever this is saved.
         useOff: profile.data?.useOff ?? true,
@@ -885,7 +892,7 @@ function ProfileCard() {
       title="About you"
       hint={
         profile.data?.targetWeightKg
-          ? `${round(profile.data.targetWeightKg)} kg goal`
+          ? `${round(kgToLb(profile.data.targetWeightKg))} lb goal`
           : undefined
       }
       description="Used to estimate your daily energy use, and to work out when your weight goal is in reach."
@@ -924,7 +931,7 @@ function ProfileCard() {
         />
         <Field
           label="Goal weight"
-          suffix="kg"
+          suffix="lb"
           inputMode="decimal"
           value={targetWeight}
           onChange={(e) => setTargetWeight(e.target.value)}

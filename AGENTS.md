@@ -40,16 +40,17 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        Known gaps: FatSecret "oz" servings treated as weight oz (liquids ~4% off); search hits in the
        web list show name/brand only (no per-100 g line); some OFF products can get duplicate portions on
        refresh; grams-unknown foods skip the weigh-first plate flow.
-  - **Next (fresh session): the Phase 2 exit test.** Make the app reachable from the phone on the LAN
-    (build the web app, run the API with `WEB_DIST=apps/web/dist`, `--host 0.0.0.0` / bind all
-    interfaces, Windows firewall rule for port 3000 on the Private profile only, `http://<PC-IP>:3000`;
-    HTTPS and the barcode camera come with Phase 5), have the user register with
-    `INVITE_BOOTSTRAP_CODE`, then the user logs a full day by hand. Fix what that turns up. Nothing in the
-    web UI has been checked on a phone yet; the Phase 2 screens were only checked in the desktop browser
-    pane (Settings goals, Today remaining) or not at all (source search sections, servings input).
-  - Deferred by the user to save usage (do later, small): body weight shown in lb (still kg in the UI);
-    app name ("Eats" in the UI and `@eats/*` package names; default "Calorie Tracker" unless the user
-    picks one).
+    7. Body weight shown and entered in lb (still stored in kg; `kgToLb`/`lbToKg` in
+       `packages/shared/src/nutrition.ts`; `WeightCard`, `Settings` goal weight and TDEE rate);
+       user-facing branding renamed from "Eats" to **Body Tracker** (HTML title, PWA manifest,
+       UI strings, OAuth consent page, MCP serverInfo, export filename; internal `@eats/*` workspace
+       package names kept).
+  - **Next: the Phase 2 exit test.** Make the app reachable from the phone over Tailscale HTTPS
+    (build the web app, run the API with `WEB_DIST=apps/web/dist`, expose port 3000 via
+    `tailscale serve`), have the user register with `INVITE_BOOTSTRAP_CODE`, then the user logs a
+    full day by hand. Fix what that turns up. Nothing in the web UI has been checked on a phone yet;
+    the Phase 2 screens were only checked in the desktop browser pane (Settings goals, Today
+    remaining) or not at all (source search sections, servings input).
 - **API keys:** USDA FDC and FatSecret Basic are in `.env` and both work (a missing key just disables
   that source, logged at startup). The FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
   console). **FatSecret Basic covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell found with

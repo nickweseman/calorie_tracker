@@ -9,7 +9,9 @@ import {
   daysBetween,
   guessMeal,
   hasNutrition,
+  kgToLb,
   kjToKcal,
+  lbToKg,
   MEALS,
   projectWeight,
   scaleNutrients,
@@ -70,6 +72,15 @@ describe('atwaterAgrees', () => {
 describe('kjToKcal', () => {
   it('converts at 4.184 kJ per kcal', () => {
     assert.equal(Math.round(kjToKcal(1554)), 371);
+  });
+});
+
+describe('kgToLb and lbToKg', () => {
+  it('converts at 0.45359237 kg per lb and round-trips to 0.1 lb', () => {
+    assert.equal(Math.round(kgToLb(100) * 10) / 10, 220.5);
+    assert.equal(Math.round(lbToKg(185) * 100) / 100, 83.91);
+    const kg = Math.round(lbToKg(185.4) * 10_000) / 10_000;
+    assert.equal(Math.round(kgToLb(kg) * 10) / 10, 185.4);
   });
 });
 

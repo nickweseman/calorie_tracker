@@ -47,8 +47,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.png', 'apple-touch-icon.png'],
       manifest: {
-        name: 'Eats',
-        short_name: 'Eats',
+        name: 'Body Tracker',
+        short_name: 'Body Tracker',
         description: 'Calorie and macro tracker',
         start_url: '/',
         scope: '/',

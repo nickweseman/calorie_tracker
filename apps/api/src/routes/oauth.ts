@@ -37,7 +37,7 @@ function page(title: string, body: string): string {
   return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Eats</title>
+<title>${esc(title)} · Body Tracker</title>
 <style>
   :root{color-scheme:light dark;--bg:#f7f8f8;--card:#fff;--ink:#1d2125;--muted:#5d6570;
         --line:#e4e7e9;--accent:#1f9d61;--accent-soft:#e6f5ed;--danger:#c0392b}
@@ -114,7 +114,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     authorization_servers: [issuer],
     scopes_supported: [SCOPE],
     bearer_methods_supported: ['header'],
-    resource_name: 'Eats',
+    resource_name: 'Body Tracker',
     resource_documentation: `${issuer}/settings`,
   };
 
@@ -243,7 +243,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         reply,
         400,
         'Unknown client',
-        'This application is not registered with Eats. It may have been removed.',
+        'This application is not registered with Body Tracker. It may have been removed.',
       );
       return null;
     }
@@ -349,7 +349,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         `<h1>Connect ${esc(params.client.clientName)}?</h1>
          <p>Signed in as ${esc(req.user.email)}. This will let it:</p>
          <ul>
-           <li>Search foods you and Eats already know about</li>
+           <li>Search foods you and Body Tracker already know about</li>
            <li>Add food to a meal on your log</li>
            <li>Read back today and yesterday</li>
            <li>Move or remove entries on those two days</li>
@@ -383,7 +383,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       if (!params) return reply;
 
       if (!req.user) {
-        return errorPage(reply, 401, 'Signed out', 'Sign in to Eats and try again.');
+        return errorPage(reply, 401, 'Signed out', 'Sign in to Body Tracker and try again.');
       }
 
       const expected = csrfFor(

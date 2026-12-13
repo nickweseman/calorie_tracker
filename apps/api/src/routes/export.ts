@@ -133,7 +133,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     const stamp = new Date().toISOString().slice(0, 10);
     reply.header(
       'content-disposition',
-      `attachment; filename="eats-export-${stamp}.json"`,
+      `attachment; filename="body-tracker-export-${stamp}.json"`,
     );
 
     return {
