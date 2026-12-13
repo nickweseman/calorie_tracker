@@ -1,5 +1,6 @@
 import type {
   BarcodeLookupResponse,
+  BarcodeScanItem,
   BulkFoodsBody,
   BulkFoodsResponse,
   CreateFoodBody,
@@ -13,6 +14,7 @@ import type {
   GoalBody,
   GoalsResponse,
   GoalTargets,
+  LabelScanResponse,
   LogEntryResponse,
   MyFoodResponse,
   Meal,
@@ -137,6 +139,22 @@ export const api = {
         (withIds.length ? `&with=${withIds.join(',')}` : ''),
     ),
   barcode: (code: string) => get<BarcodeLookupResponse>(`/foods/barcode/${code}`),
+  assignBarcode: (code: string, foodId: string) =>
+    send<FoodResponse>('PUT', `/foods/barcode/${code}`, { foodId }),
+  barcodeScans: () => get<BarcodeScanItem[]>('/foods/scans'),
+  labelStatus: () =>
+    get<{ enabled: boolean; provider: 'gemini' | 'anthropic' | null }>(
+      '/foods/label/status',
+    ),
+  scanLabel: (body: {
+    imageBase64: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/heic';
+  }) =>
+    request<LabelScanResponse>(
+      '/foods/label',
+      { method: 'POST', body: JSON.stringify(body) },
+      35_000,
+    ),
   food: (id: string) => get<FoodResponse>(`/foods/${id}`),
   /** A USDA or FatSecret search hit, stored as a food and returned. */
   openExternal: (source: ExternalSource, sourceId: string) =>

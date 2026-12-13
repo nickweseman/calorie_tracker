@@ -134,6 +134,13 @@
       "when": 1797191522969,
       "tag": "0018_usda_fatsecret",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797193578804,
+      "tag": "0019_barcodes_and_scans",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,7 @@
 import {
+  assignBarcodeBody,
   barcodeLookupResponse,
+  barcodeScanItem,
   companionsQuery,
   myFoodResponse,
   createFoodBody,
@@ -8,6 +10,8 @@ import {
   foodSearchQuery,
   duplicateGroupResponse,
   foodSearchResponse,
+  labelScanBody,
+  labelScanResponse,
   mealSchema,
   mergeFoodsBody,
   openExternalBody,
@@ -42,28 +46,35 @@ const MERGE_ERRORS: Record<MergeFailure, [400 | 404, string]> = {
 };
 import { foods, foodServings, logEntries } from '../db/schema.ts';
 import {
+  assignBarcodeToFood,
+  barcodesOf,
   companionFoods,
   foodSources,
   forPicking,
   myFoods,
   insertCustomFood,
   knownBrands,
+  recentBarcodeScans,
   recentFoods,
+  recordBarcodeScan,
   recordFoodView,
   searchLocal,
+  setFoodBarcodes,
   suggestionStats,
   toFoodResponse,
+  uniqueBarcodes,
   withServings,
   visibleTo,
 } from '../lib/foods.ts';
 import { ExternalUnavailableError } from '../lib/external.ts';
+import { LabelReadError, LabelUnavailableError } from '../lib/label.ts';
 import { lookupBarcode, openExternal, searchExternal } from '../lib/sources.ts';
 
 const barcodeParam = z.object({ code: z.string().regex(/^\d{6,14}$/) });
 const idParam = z.object({ id: z.uuid() });
 
 export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
-  const { db, off, usda, fatsecret } = deps;
+  const { db, off, usda, fatsecret, labelReader } = deps;
   const r = app.withTypeProvider<ZodTypeProvider>();
 
   r.get(
@@ -327,6 +338,75 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
   );
 
+  /** Whether a vision API key is configured for nutrition-label photo scanning. */
+  r.get(
+    '/label/status',
+    {
+      schema: {
+        response: {
+          200: z.object({
+            enabled: z.boolean(),
+            provider: z.enum(['gemini', 'anthropic']).nullable(),
+          }),
+        },
+      },
+    },
+    async (req) => {
+      await requireUser(req);
+      return {
+        enabled: Boolean(labelReader),
+        provider: labelReader?.provider ?? null,
+      };
+    },
+  );
+
+  /** Read a US Nutrition Facts panel from a photo and scale it to per 100 g. */
+  r.post(
+    '/label',
+    {
+      bodyLimit: 6 * 1024 * 1024,
+      config: { rateLimit: { max: 20, timeWindow: '15 minutes' } },
+      schema: {
+        body: labelScanBody,
+        response: {
+          200: labelScanResponse,
+          422: errorResponse,
+          503: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await requireUser(req);
+      if (!labelReader) {
+        return reply.status(503).send({
+          error:
+            'Nutrition label scanning is not configured on this server (add GEMINI_API_KEY or ANTHROPIC_API_KEY to .env).',
+        });
+      }
+      try {
+        return await labelReader.readLabel(req.body.imageBase64, req.body.mimeType);
+      } catch (err) {
+        if (err instanceof LabelReadError) {
+          return reply.status(422).send({ error: err.message });
+        }
+        if (err instanceof LabelUnavailableError) {
+          return reply.status(503).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  /** Recent barcode scans for one-tap re-logging. */
+  r.get(
+    '/scans',
+    { schema: { response: { 200: z.array(barcodeScanItem) } } },
+    async (req) => {
+      const user = await requireUser(req);
+      return recentBarcodeScans(db, user.id, 25);
+    },
+  );
+
   r.get(
     '/barcode/:code',
     {
@@ -341,7 +421,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      // Your own foods, then USDA Branded by GTIN, then Open Food Facts.
+      // Your own foods (and reassignments), then USDA Branded by GTIN, then Open Food Facts.
       const result = await lookupBarcode(
         db,
         user.id,
@@ -349,15 +429,46 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         { off, usda, fatsecret },
         await foodSources(db, user.id),
       );
-      if (result.status === 'not_found')
+      if (result.status === 'not_found') {
+        await recordBarcodeScan(db, user.id, req.params.code, 'not_found', null);
         return reply.status(404).send({ error: 'No product with that barcode.' });
+      }
       if (result.status === 'unavailable')
         return reply.status(503).send({ error: result.message });
       if (result.status === 'ok') {
-        await recordFoodView(db, user.id, result.food.id);
-        return { status: 'ok' as const, food: result.food };
+        const [codes] = await Promise.all([
+          barcodesOf(db, user.id, result.food.id, result.food.barcode),
+          recordFoodView(db, user.id, result.food.id),
+          recordBarcodeScan(db, user.id, req.params.code, 'ok', result.food.id),
+        ]);
+        return { status: 'ok' as const, food: { ...result.food, barcodes: codes } };
       }
+      await recordBarcodeScan(db, user.id, req.params.code, 'incomplete', null);
       return { status: 'incomplete' as const, prefill: result.prefill };
+    },
+  );
+
+  /** Reassign or bind a barcode to a specific food for this user. */
+  r.put(
+    '/barcode/:code',
+    {
+      schema: {
+        params: barcodeParam,
+        body: assignBarcodeBody,
+        response: { 200: foodResponse, 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const food = await assignBarcodeToFood(
+        db,
+        user.id,
+        req.params.code,
+        req.body.foodId,
+      );
+      if (!food) return reply.status(404).send({ error: 'No such food.' });
+      await recordFoodView(db, user.id, food.id);
+      return food;
     },
   );
 
@@ -370,7 +481,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       },
     },
     async (req, reply) => {
-      await requireUser(req);
+      const user = await requireUser(req);
       const [row] = await db
         .select()
         .from(foods)
@@ -378,11 +489,11 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .limit(1);
       if (!row) return reply.status(404).send({ error: 'No such food.' });
 
-      const servings = await db
-        .select()
-        .from(foodServings)
-        .where(eq(foodServings.foodId, row.id));
-      return toFoodResponse(row, servings);
+      const [servings, codes] = await Promise.all([
+        db.select().from(foodServings).where(eq(foodServings.foodId, row.id)),
+        barcodesOf(db, user.id, row.id, row.barcode),
+      ]);
+      return toFoodResponse(row, servings, codes);
     },
   );
 
@@ -395,15 +506,13 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return db.transaction(async (tx) => {
         const row = await insertCustomFood(tx, user.id, body);
         await recordFoodView(tx, user.id, row.id);
-        return toFoodResponse(
-          row,
+        const [servings, codes] = await Promise.all([
           body.servings
-            ? await tx
-                .select()
-                .from(foodServings)
-                .where(eq(foodServings.foodId, row.id))
-            : [],
-        );
+            ? tx.select().from(foodServings).where(eq(foodServings.foodId, row.id))
+            : Promise.resolve([]),
+          barcodesOf(tx, user.id, row.id, row.barcode),
+        ]);
+        return toFoodResponse(row, servings, codes);
       });
     },
   );
@@ -432,20 +541,42 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         return reply.status(403).send({ error: 'That food cannot be edited.' });
       }
 
-      const { servings, ...fields } = req.body;
+      const { servings, barcodes, ...fields } = req.body;
       const updates = Object.fromEntries(
-        Object.entries(fields).filter(([, v]) => v !== undefined),
+        Object.entries(fields).filter(([k, v]) => v !== undefined && k !== 'barcode'),
       );
+      const updatingBarcodes = barcodes !== undefined || fields.barcode !== undefined;
 
       return db.transaction(async (tx) => {
-        const [row] = Object.keys(updates).length
-          ? await tx
-              .update(foods)
-              .set(updates)
-              .where(and(eq(foods.id, existing.id), eq(foods.createdBy, user.id)))
-              .returning()
-          : [existing];
+        let row = Object.keys(updates).length
+          ? (
+              await tx
+                .update(foods)
+                .set(updates)
+                .where(and(eq(foods.id, existing.id), eq(foods.createdBy, user.id)))
+                .returning()
+            )[0]
+          : existing;
         if (!row) throw new Error('food update returned no row');
+
+        let codes: string[];
+        if (updatingBarcodes) {
+          const nextCodes =
+            barcodes !== undefined
+              ? uniqueBarcodes(barcodes)
+              : fields.barcode
+                ? [fields.barcode]
+                : [];
+          codes = await setFoodBarcodes(tx, user.id, row.id, nextCodes);
+          const [refreshed] = await tx
+            .select()
+            .from(foods)
+            .where(eq(foods.id, row.id))
+            .limit(1);
+          if (refreshed) row = refreshed;
+        } else {
+          codes = await barcodesOf(tx, user.id, row.id, row.barcode);
+        }
 
         if (servings) {
           await tx.delete(foodServings).where(eq(foodServings.foodId, row.id));
@@ -459,7 +590,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .select()
           .from(foodServings)
           .where(eq(foodServings.foodId, row.id));
-        return toFoodResponse(row, current);
+        return toFoodResponse(row, current, codes);
       });
     },
   );

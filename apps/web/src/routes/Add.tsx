@@ -24,6 +24,7 @@ export function Add() {
   const meal = MEALS.includes(named as Meal) ? (named as Meal) : guessMeal();
   const [scanning, setScanning] = useState(false);
   const focusToken = params.get('focus');
+  const initialFoodId = params.get('picked') ?? undefined;
   // "15:00" from a snack line's +, when now is not in that gap.
   const at = params.get('at');
   const eatenAt =
@@ -103,6 +104,17 @@ export function Add() {
         date={date}
         meal={meal}
         autoFocusToken={focusToken ?? undefined}
+        initialFoodId={initialFoodId}
+        onInitialFoodHandled={() =>
+          setParams(
+            (prev) => {
+              const p = new URLSearchParams(prev);
+              p.delete('picked');
+              return p;
+            },
+            { replace: true },
+          )
+        }
         scanning={scanning}
         onScanClose={() => setScanning(false)}
         eatenAt={meal === 'snack' ? eatenAt : undefined}

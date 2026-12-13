@@ -71,7 +71,7 @@ export default defineConfig({
         // Precache the shell only. The API is deliberately untouched: a cached
         // food log that silently disagrees with the database is worse than an
         // honest "you're offline", and writes need the network regardless.
-        globPatterns: ['**/*.{js,css,html,png,woff2}'],
+        globPatterns: ['**/*.{js,css,html,png,woff2,wasm}'],
         navigateFallback: '/index.html',
         // Everything the server, not the SPA, is responsible for. The OAuth
         // consent screen is the one that bites: it is a real navigation to a

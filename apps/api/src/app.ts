@@ -17,6 +17,7 @@ import type { Database } from './db/client.ts';
 import type { Env } from './env.ts';
 import { resolveSession, SESSION_COOKIE, type SessionUser } from './lib/auth.ts';
 import type { FatSecretClient } from './lib/fatsecret.ts';
+import type { LabelReader } from './lib/label.ts';
 import type { OffClient } from './lib/off.ts';
 import type { UsdaClient } from './lib/usda.ts';
 import { authRoutes } from './routes/auth.ts';
@@ -42,6 +43,8 @@ export interface AppDeps {
   usda?: UsdaClient | null;
   /** FatSecret Platform; null or absent when its keys are not set. */
   fatsecret?: FatSecretClient | null;
+  /** Vision API label reader; null or absent when neither Gemini nor Anthropic key is set. */
+  labelReader?: LabelReader | null;
 }
 
 /** 401 unless a valid session cookie resolved to a user. */

@@ -1,6 +1,8 @@
 import {
+  barcodeKey,
   per100gFields,
   searchWords,
+  type BarcodeScanItem,
   type FoodResponse,
   type Meal,
   type Origin,
@@ -8,19 +10,29 @@ import {
 } from '@eats/shared';
 import {
   and,
+  asc,
   desc,
   eq,
   gt,
   ilike,
   inArray,
   isNull,
+  ne,
   notInArray,
   or,
   sql,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Database, Executor } from '../db/client.ts';
-import { foods, foodServings, foodViews, logEntries, users } from '../db/schema.ts';
+import {
+  barcodeScans,
+  foodBarcodes,
+  foods,
+  foodServings,
+  foodViews,
+  logEntries,
+  users,
+} from '../db/schema.ts';
 import type { ExternalFood } from './external.ts';
 import type { OffProduct } from './off.ts';
 
@@ -37,7 +49,10 @@ type ServingRow = typeof foodServings.$inferSelect;
 export function toFoodResponse(
   food: FoodRow,
   servings: ServingRow[] = [],
+  barcodes?: string[],
 ): FoodResponse {
+  const list =
+    barcodes ?? (food.barcode ? [food.barcode] : []);
   return {
     id: food.id,
     source: food.source,
@@ -45,6 +60,7 @@ export function toFoodResponse(
     name: food.name,
     brand: food.brand,
     barcode: food.barcode,
+    barcodes: list,
     estimated: food.estimated,
     oneOff: food.oneOff,
     gramsUnknown: food.gramsUnknown,
@@ -53,6 +69,240 @@ export function toFoodResponse(
     sugarAlcoholFactor: food.sugarAlcoholFactor,
     servings: servings.map((s) => ({ id: s.id, label: s.label, grams: s.grams })),
   };
+}
+
+/** Deduplicate barcodes by their leading-zero-stripped key, preserving first spelling. */
+export function uniqueBarcodes(codes: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of codes) {
+    const code = raw?.trim();
+    if (!code) continue;
+    const key = barcodeKey(code);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(code);
+  }
+  return out;
+}
+
+/** Every barcode attached to this food for `userId` (user's own + shared). */
+export async function barcodesOf(
+  tx: Executor,
+  userId: string,
+  foodId: string,
+  fallbackBarcode?: string | null,
+): Promise<string[]> {
+  const rows = await tx
+    .select({ barcode: foodBarcodes.barcode, userId: foodBarcodes.userId })
+    .from(foodBarcodes)
+    .where(
+      and(
+        eq(foodBarcodes.foodId, foodId),
+        or(eq(foodBarcodes.userId, userId), isNull(foodBarcodes.userId)),
+      ),
+    )
+    .orderBy(asc(foodBarcodes.createdAt));
+  // User-owned bindings first, then shared source barcodes, then legacy column.
+  const ordered = [
+    ...rows.filter((r) => r.userId === userId).map((r) => r.barcode),
+    ...rows.filter((r) => r.userId === null).map((r) => r.barcode),
+    fallbackBarcode,
+  ];
+  return uniqueBarcodes(ordered);
+}
+
+/**
+ * Replace a custom food's barcodes for its owner. Any barcode previously bound
+ * to another of this user's foods is smoothly moved over, and `foods.barcode`
+ * stays synced to the first barcode (or null).
+ */
+export async function setFoodBarcodes(
+  tx: Executor,
+  userId: string,
+  foodId: string,
+  codes: string[],
+): Promise<string[]> {
+  const unique = uniqueBarcodes(codes);
+  const keys = unique.map((c) => barcodeKey(c));
+
+  // Clear this food's old user-owned bindings that are no longer listed.
+  await tx
+    .delete(foodBarcodes)
+    .where(
+      and(
+        eq(foodBarcodes.foodId, foodId),
+        eq(foodBarcodes.userId, userId),
+        ...(keys.length > 0 ? [notInArray(foodBarcodes.barcodeKey, keys)] : []),
+      ),
+    );
+
+  // Upsert each barcode for this user, moving it if it belonged to another food.
+  for (const code of unique) {
+    const key = barcodeKey(code);
+    await tx
+      .insert(foodBarcodes)
+      .values({ foodId, userId, barcode: code, barcodeKey: key })
+      .onConflictDoUpdate({
+        target: [foodBarcodes.userId, foodBarcodes.barcodeKey],
+        set: { foodId, barcode: code },
+      });
+    // Keep scan history pointing at the newly bound food.
+    await tx
+      .update(barcodeScans)
+      .set({ foodId, status: 'ok' })
+      .where(and(eq(barcodeScans.userId, userId), eq(barcodeScans.barcodeKey, key)));
+  }
+
+  // Keep `foods.barcode` synced to the first barcode (avoiding a unique clash
+  // if another custom food held the same exact barcode string).
+  const primary = unique[0] ?? null;
+  if (primary) {
+    await tx
+      .update(foods)
+      .set({ barcode: null })
+      .where(
+        and(
+          eq(foods.source, 'custom'),
+          eq(foods.createdBy, userId),
+          eq(foods.barcode, primary),
+          ne(foods.id, foodId),
+        ),
+      );
+  }
+  await tx.update(foods).set({ barcode: primary }).where(eq(foods.id, foodId));
+
+  return unique;
+}
+
+/**
+ * Bind or reassign a barcode to any food (custom or shared) for this user.
+ * Because user-scoped rows in `food_barcodes` win before shared rows or live
+ * lookups, this overrides a wrong USDA or Open Food Facts match cleanly.
+ */
+export async function assignBarcodeToFood(
+  db: Database,
+  userId: string,
+  code: string,
+  foodId: string,
+): Promise<FoodResponse | null> {
+  const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
+  if (!food) return null;
+
+  const key = barcodeKey(code);
+  await db.transaction(async (tx) => {
+    // Drop any stale duplicate row for (foodId, key) that might collide on update.
+    await tx
+      .delete(foodBarcodes)
+      .where(
+        and(
+          eq(foodBarcodes.foodId, foodId),
+          eq(foodBarcodes.userId, userId),
+          eq(foodBarcodes.barcodeKey, key),
+        ),
+      );
+    // Remove an existing shared row on this same food only if needed; otherwise
+    // (foodId, key) unique constraint already has it, so check first.
+    const [existingOnFood] = await tx
+      .select({ id: foodBarcodes.id, userId: foodBarcodes.userId })
+      .from(foodBarcodes)
+      .where(and(eq(foodBarcodes.foodId, foodId), eq(foodBarcodes.barcodeKey, key)))
+      .limit(1);
+
+    if (existingOnFood && existingOnFood.userId === null) {
+      // Remove any previous user override pointing elsewhere so this food wins.
+      await tx
+        .delete(foodBarcodes)
+        .where(and(eq(foodBarcodes.userId, userId), eq(foodBarcodes.barcodeKey, key)));
+    } else {
+      await tx
+        .insert(foodBarcodes)
+        .values({ foodId, userId, barcode: code, barcodeKey: key })
+        .onConflictDoUpdate({
+          target: [foodBarcodes.userId, foodBarcodes.barcodeKey],
+          set: { foodId, barcode: code },
+        });
+    }
+
+    // If the user assigned it to their own custom food that had no primary barcode, set it.
+    if (food.source === 'custom' && food.createdBy === userId && !food.barcode) {
+      await tx
+        .update(foods)
+        .set({ barcode: null })
+        .where(
+          and(
+            eq(foods.source, 'custom'),
+            eq(foods.createdBy, userId),
+            eq(foods.barcode, code),
+            ne(foods.id, foodId),
+          ),
+        );
+      await tx.update(foods).set({ barcode: code }).where(eq(foods.id, foodId));
+    }
+
+    await tx
+      .insert(barcodeScans)
+      .values({ userId, barcode: code, barcodeKey: key, foodId, status: 'ok' })
+      .onConflictDoUpdate({
+        target: [barcodeScans.userId, barcodeScans.barcodeKey],
+        set: { barcode: code, foodId, status: 'ok', scannedAt: new Date() },
+      });
+  });
+
+  const [updated] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
+  const [servings, codes] = await Promise.all([
+    db.select().from(foodServings).where(eq(foodServings.foodId, foodId)),
+    barcodesOf(db, userId, foodId, updated?.barcode),
+  ]);
+  return toFoodResponse(updated ?? food, servings, codes);
+}
+
+/** Record a barcode scan in this user's scan history (latest scan wins per code). */
+export async function recordBarcodeScan(
+  db: Database,
+  userId: string,
+  code: string,
+  status: 'ok' | 'incomplete' | 'not_found',
+  foodId: string | null,
+): Promise<void> {
+  const key = barcodeKey(code);
+  await db
+    .insert(barcodeScans)
+    .values({ userId, barcode: code, barcodeKey: key, foodId, status })
+    .onConflictDoUpdate({
+      target: [barcodeScans.userId, barcodeScans.barcodeKey],
+      set: { barcode: code, foodId, status, scannedAt: new Date() },
+    });
+}
+
+/** Recent barcode scans for one-tap re-logging. */
+export async function recentBarcodeScans(
+  db: Database,
+  userId: string,
+  limit = 25,
+): Promise<BarcodeScanItem[]> {
+  const rows = await db
+    .select()
+    .from(barcodeScans)
+    .where(eq(barcodeScans.userId, userId))
+    .orderBy(desc(barcodeScans.scannedAt))
+    .limit(limit);
+  if (rows.length === 0) return [];
+
+  const foodIds = [...new Set(rows.flatMap((r) => (r.foodId ? [r.foodId] : [])))];
+  const foodRows = foodIds.length
+    ? await db.select().from(foods).where(inArray(foods.id, foodIds))
+    : [];
+  const hydrated = await forPicking(db, userId, foodRows);
+  const byId = new Map(hydrated.map((f) => [f.id, f]));
+
+  return rows.map((r) => ({
+    barcode: r.barcode,
+    status:
+      r.status === 'incomplete' || r.status === 'not_found' ? r.status : 'ok',
+    scannedAt: r.scannedAt.toISOString(),
+    food: r.foodId ? (byId.get(r.foodId) ?? null) : null,
+  }));
 }
 
 /** Attach servings to a set of foods in one query rather than N. */
@@ -445,12 +695,32 @@ export async function findByBarcode(
   return row ?? null;
 }
 
-/** One of this user's own foods with this barcode, if any: what a scan finds first. */
+/**
+ * A food this user bound this barcode to (custom foods with one or more
+ * barcodes, or a user reassignment of an external barcode), checked before
+ * USDA or Open Food Facts.
+ */
 export async function findOwnByBarcode(
   db: Database,
   userId: string,
   barcode: string,
 ): Promise<FoodRow | null> {
+  const key = barcodeKey(barcode);
+  const [bound] = await db
+    .select({ food: foods })
+    .from(foodBarcodes)
+    .innerJoin(foods, eq(foods.id, foodBarcodes.foodId))
+    .where(
+      and(
+        eq(foodBarcodes.userId, userId),
+        eq(foodBarcodes.barcodeKey, key),
+        eq(foods.oneOff, false),
+        isNull(foods.hiddenAt),
+      ),
+    )
+    .limit(1);
+  if (bound) return bound.food;
+
   const [row] = await db
     .select()
     .from(foods)
@@ -521,6 +791,13 @@ export async function upsertExternalFood(
     .returning();
   if (!row) throw new Error('food upsert returned no row');
 
+  if (barcode) {
+    await db
+      .insert(foodBarcodes)
+      .values({ foodId: row.id, userId: null, barcode, barcodeKey: barcodeKey(barcode) })
+      .onConflictDoNothing();
+  }
+
   const servings = food.servings.length
     ? await setPortions(db, row.id, food.servings)
     : await db.select().from(foodServings).where(eq(foodServings.foodId, row.id));
@@ -564,6 +841,16 @@ export async function upsertOffFood(
     .returning();
 
   if (!row) throw new Error('food upsert returned no row');
+
+  await db
+    .insert(foodBarcodes)
+    .values({
+      foodId: row.id,
+      userId: null,
+      barcode: product.barcode,
+      barcodeKey: barcodeKey(product.barcode),
+    })
+    .onConflictDoNothing();
 
   // OFF declares at most one serving size, and it is only a suggestion.
   if (product.servingG !== null) {
@@ -877,6 +1164,7 @@ export async function insertCustomFood(
     name: string;
     brand?: string | null | undefined;
     barcode?: string | null | undefined;
+    barcodes?: string[] | undefined;
     sugarAlcoholFactor?: number | undefined;
     servings?: { label: string; grams: number }[] | undefined;
     estimated?: boolean | undefined;
@@ -884,13 +1172,27 @@ export async function insertCustomFood(
   },
   origin: Origin = 'web',
 ): Promise<FoodRow> {
+  const codes = uniqueBarcodes([input.barcode, ...(input.barcodes ?? [])]);
+  const primary = codes[0] ?? null;
+  if (primary) {
+    await tx
+      .update(foods)
+      .set({ barcode: null })
+      .where(
+        and(
+          eq(foods.source, 'custom'),
+          eq(foods.createdBy, userId),
+          eq(foods.barcode, primary),
+        ),
+      );
+  }
   const [row] = await tx
     .insert(foods)
     .values({
       source: 'custom',
       name: input.name,
       brand: input.brand ?? null,
-      barcode: input.barcode ?? null,
+      barcode: primary,
       ...per100gFields(input),
       sugarAlcoholFactor: input.sugarAlcoholFactor ?? 0,
       estimated: input.estimated ?? false,
@@ -900,6 +1202,10 @@ export async function insertCustomFood(
     })
     .returning();
   if (!row) throw new Error('food insert returned no row');
+
+  if (codes.length > 0) {
+    await setFoodBarcodes(tx, userId, row.id, codes);
+  }
 
   if (input.servings && input.servings.length > 0) {
     await tx

@@ -1,11 +1,14 @@
 /**
- * Barcode scanning via the native BarcodeDetector where it exists, and a
- * WASM ponyfill where it doesn't -- which notably includes Safari on iOS.
+ * Barcode scanning via the ZXing-WASM BarcodeDetector ponyfill (iPhone Safari
+ * lacks native BarcodeDetector). The WASM binary is bundled and served locally
+ * by Vite rather than fetched from a third-party CDN, so scanning works fast
+ * and offline.
  *
- * Camera access needs a secure context. Coolify terminates TLS so production
- * is fine; in development only localhost counts as secure, so scanning from a
- * phone pointed at a dev server over the LAN will not work.
+ * Also holds the client-side photo helpers: decoding a barcode from a still
+ * photo, and resizing/compressing a nutrition-label photo before upload.
  */
+
+import zxingWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 
 export type ScanFailure =
   | 'insecure-context'
@@ -24,6 +27,29 @@ export class ScanError extends Error {
 
 const FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] as const;
 
+type Detector = {
+  detect(source: ImageBitmapSource): Promise<{ rawValue?: string }[]>;
+};
+
+let detectorPromise: Promise<Detector> | null = null;
+
+/** Load the ZXing-WASM BarcodeDetector once, pointing at our self-hosted WASM. */
+function getDetector(): Promise<Detector> {
+  detectorPromise ??= import('barcode-detector/ponyfill')
+    .then((m) => {
+      m.setZXingModuleOverrides({
+        locateFile: (path: string) =>
+          path.endsWith('.wasm') ? zxingWasmUrl : path,
+      });
+      return new m.BarcodeDetector({ formats: [...FORMATS] });
+    })
+    .catch((err) => {
+      detectorPromise = null;
+      throw err;
+    });
+  return detectorPromise;
+}
+
 export async function startCamera(video: HTMLVideoElement): Promise<MediaStream> {
   if (!window.isSecureContext) {
     throw new ScanError(
@@ -37,11 +63,22 @@ export async function startCamera(video: HTMLVideoElement): Promise<MediaStream>
 
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      // The rear camera is the one pointed at the packet.
-      video: { facingMode: { ideal: 'environment' } },
-      audio: false,
-    });
+    // Request 720p+ on the rear camera so thin 1D UPC/EAN bars stay sharp on iOS.
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+    }
   } catch (err) {
     const name = (err as DOMException).name;
     if (name === 'NotAllowedError' || name === 'SecurityError') {
@@ -65,37 +102,96 @@ export function stopCamera(stream: MediaStream | null): void {
   for (const track of stream?.getTracks() ?? []) track.stop();
 }
 
+/** Whether the active video track exposes a controllable camera torch/flashlight. */
+export function supportsTorch(stream: MediaStream | null): boolean {
+  const track = stream?.getVideoTracks()[0];
+  if (!track || typeof track.getCapabilities !== 'function') return false;
+  try {
+    const caps = track.getCapabilities() as MediaTrackCapabilities & {
+      torch?: boolean;
+    };
+    return Boolean(caps.torch);
+  } catch {
+    return false;
+  }
+}
+
+/** Toggle the rear camera flashlight; returns true if the constraint succeeded. */
+export async function setTorch(
+  stream: MediaStream | null,
+  on: boolean,
+): Promise<boolean> {
+  const track = stream?.getVideoTracks()[0];
+  if (!track) return false;
+  try {
+    await track.applyConstraints({
+      advanced: [{ torch: on } as MediaTrackConstraintSet],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface DetectLoopOptions {
+  /** Keep scanning after each hit instead of stopping on the first barcode. */
+  continuous?: boolean;
+  /** Ignore repeats of the same barcode for this long in continuous mode. */
+  cooldownMs?: number;
+  /** Called if the detector fails to initialize (e.g. WASM load failure). */
+  onError?: (message: string) => void;
+}
+
 /**
- * Poll the video for a barcode. Returns a stop function; the callback fires
- * once and detection halts, so a single packet can't enqueue ten lookups.
+ * Poll the video for barcodes. In single-scan mode the callback fires once and
+ * detection halts; in continuous mode it keeps running with a per-code cooldown.
  */
 export function detectLoop(
   video: HTMLVideoElement,
   onFound: (barcode: string) => void,
+  opts: DetectLoopOptions = {},
 ): () => void {
+  const { continuous = false, cooldownMs = 2500, onError } = opts;
   let active = true;
   let timer: number | undefined;
-  // The ponyfill carries a WebAssembly build of ZXing. Importing it here, at
-  // the moment the camera opens, keeps it out of every other screen's payload.
-  const detector = import('barcode-detector/ponyfill').then(
-    (m) => new m.BarcodeDetector({ formats: [...FORMATS] }),
-  );
+  const recent = new Map<string, number>();
+
+  const detector = getDetector();
+  let initFailed = false;
+  void detector.catch(() => {
+    if (!active) return;
+    initFailed = true;
+    onError?.("Couldn't start the barcode scanner engine. Try typing the digits below.");
+  });
 
   const tick = async () => {
-    if (!active) return;
+    if (!active || initFailed) return;
     try {
-      if (video.readyState >= 2) {
-        const [hit] = await (await detector).detect(video);
-        if (hit?.rawValue && active) {
-          active = false;
-          onFound(hit.rawValue);
-          return;
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        const hits = await (await detector).detect(video);
+        const code = hits
+          .map((h) => h.rawValue?.replace(/\D/g, '') ?? '')
+          .find((c) => /^\d{6,14}$/.test(c));
+        if (code && active) {
+          const now = Date.now();
+          const last = recent.get(code) ?? 0;
+          if (!continuous || now - last >= cooldownMs) {
+            recent.set(code, now);
+            if (!continuous) {
+              active = false;
+              onFound(code);
+              return;
+            }
+            onFound(code);
+          }
         }
       }
     } catch {
       // A single failed frame is normal while focusing; keep going.
     }
-    timer = window.setTimeout(() => void tick(), 250);
+    if (active) {
+      timer = window.setTimeout(() => void tick(), 200);
+    }
   };
 
   void tick();
@@ -103,4 +199,55 @@ export function detectLoop(
     active = false;
     if (timer !== undefined) window.clearTimeout(timer);
   };
+}
+
+/** Decode a barcode from a still photo (fallback when live autofocus struggles). */
+export async function detectBarcodeFromFile(file: File): Promise<string | null> {
+  const detector = await getDetector();
+  const bitmap = await createImageBitmap(file);
+  try {
+    const hits = await detector.detect(bitmap);
+    const code = hits
+      .map((h) => h.rawValue?.replace(/\D/g, '') ?? '')
+      .find((c) => /^\d{6,14}$/.test(c));
+    return code ?? null;
+  } finally {
+    bitmap.close();
+  }
+}
+
+/**
+ * Resize and compress a photo of a nutrition label to JPEG base64 (max 1600 px
+ * on the long edge) so uploading from a phone is fast and text stays crisp.
+ */
+export async function prepareLabelPhoto(
+  file: File,
+  maxDim = 1600,
+): Promise<{ imageBase64: string; mimeType: 'image/jpeg' }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Couldn't read that photo."));
+      el.src = url;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight, 1));
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error("Couldn't prepare that photo.");
+    ctx.drawImage(img, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const comma = dataUrl.indexOf(',');
+    return {
+      imageBase64: comma === -1 ? dataUrl : dataUrl.slice(comma + 1),
+      mimeType: 'image/jpeg',
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }

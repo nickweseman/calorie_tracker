@@ -15,8 +15,8 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   "Bluetooth findings" below. Only open item: confirm the PC reaches the body scale from its usual spot.
   The food scale needs a Pi Zero 2 W or ESP32, which the user is NOT buying: don't propose it again or
   build toward Phase 8 until they bring it up. Grams are typed in.
-- **Phase 2 (Core app): IN PROGRESS.** Exit: Nick logs a full day by hand on his phone.
-  - Done and pushed:
+- **Phase 2 (Core app): DONE, approved 2026-12-13.**
+  - Completed and pushed:
     1. eats merged into `master` (`8b3b3c1`); two Windows fixes (`c5d5494`: `migrate.ts` never ran on
        Windows; the test glob was single-quoted).
     2. PostgreSQL 17.12 installed natively (service `postgresql-17`, automatic, port 5432); database and
@@ -42,15 +42,26 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        refresh; grams-unknown foods skip the weigh-first plate flow.
     7. Body weight shown and entered in lb (still stored in kg; `kgToLb`/`lbToKg` in
        `packages/shared/src/nutrition.ts`; `WeightCard`, `Settings` goal weight and TDEE rate);
-       user-facing branding renamed from "Eats" to **Body Tracker** (HTML title, PWA manifest,
-       UI strings, OAuth consent page, MCP serverInfo, export filename; internal `@eats/*` workspace
-       package names kept).
-  - **Next: the Phase 2 exit test.** Make the app reachable from the phone over Tailscale HTTPS
-    (build the web app, run the API with `WEB_DIST=apps/web/dist`, expose port 3000 via
-    `tailscale serve`), have the user register with `INVITE_BOOTSTRAP_CODE`, then the user logs a
-    full day by hand. Fix what that turns up. Nothing in the web UI has been checked on a phone yet;
-    the Phase 2 screens were only checked in the desktop browser pane (Settings goals, Today
-    remaining) or not at all (source search sections, servings input).
+       user-facing branding renamed from "Eats" to **Body Tracker** (`4fc2cb5`).
+- **Phase 3 (Barcode + vision nutrition-label reader): IN PROGRESS.** Exit: a week of groceries scans
+  and logs without problems.
+  - Built:
+    1. Multi-barcode (`food_barcodes`, per-user overrides + shared source barcodes) and scan history
+       (`barcode_scans`) tables (migration `0019_barcodes_and_scans`), `PUT /api/foods/barcode/:code`
+       reassignment, `GET /api/foods/scans`, MCP `lookup_barcode` records scan history.
+    2. Vision nutrition-label reader (`apps/api/src/lib/label.ts`, `POST /api/foods/label`,
+       `GET /api/foods/label/status`): auto-selects `GEMINI_API_KEY` (`gemini-3.5-flash` on
+       `generativelanguage.googleapis.com`) or `ANTHROPIC_API_KEY`, converts US per-serving labels to
+       per-100 g deterministically, preserves unknown nutrients as null, checks Atwater balance,
+       offers an inline serving-weight converter if a label lacks gram weight.
+    3. Upgraded scanner UX (`apps/web/src/lib/scanner.ts`, `BarcodeScanner.tsx`, `FoodPicker.tsx`,
+       `NewFood.tsx`): self-hosted `zxing_reader.wasm` (no jsDelivr CDN dependency, cached by PWA),
+       720p rear camera stream, flashlight toggle, continuous multi-item scan mode, still-photo
+       barcode fallback, manual barcode digit entry (in scanner AND from main Search box), recent
+       scan history, unknown-barcode (404) route to New Food + one-flow return into logging,
+       "Wrong food?" barcode reassignment sheet, and multi-barcode editor on New/Edit Food.
+  - **Next:** test live barcode scanning + nutrition label photo capture on Nick's iPhone over
+    Tailscale HTTPS (`https://nickpc-24.tail930f4f.ts.net:3000/`).
 - **API keys:** USDA FDC and FatSecret Basic are in `.env` and both work (a missing key just disables
   that source, logged at startup). The FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
   console). **FatSecret Basic covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell found with

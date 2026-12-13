@@ -228,6 +228,59 @@ export const foodServings = pgTable(
 );
 
 /**
+ * Barcodes linked to a food: pack sizes, regional codes, and user
+ * reassignments of wrong external matches.
+ *
+ * Rows with `userId` set belong to that user and win before shared source rows
+ * (`userId` null) or live external lookups, so reassigning a wrong USDA/OFF
+ * match overrides it cleanly without mutating shared data.
+ */
+export const foodBarcodes = pgTable(
+  'food_barcodes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    foodId: uuid('food_id')
+      .notNull()
+      .references(() => foods.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    /** Digits as scanned or typed. */
+    barcode: text('barcode').notNull(),
+    /** Leading zeros stripped (barcodeKey), so UPC-A and EAN-13 match. */
+    barcodeKey: text('barcode_key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('food_barcodes_user_key_uq').on(t.userId, t.barcodeKey),
+    unique('food_barcodes_food_key_uq').on(t.foodId, t.barcodeKey),
+    index('food_barcodes_key_idx').on(t.barcodeKey),
+    index('food_barcodes_food_idx').on(t.foodId),
+  ],
+);
+
+/**
+ * Recent barcode scans per user, for one-tap re-logging from scan history.
+ * One row per (user, normalized barcode), updated on each scan.
+ */
+export const barcodeScans = pgTable(
+  'barcode_scans',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    barcode: text('barcode').notNull(),
+    barcodeKey: text('barcode_key').notNull(),
+    foodId: uuid('food_id').references(() => foods.id, { onDelete: 'set null' }),
+    status: text('status').notNull().default('ok'),
+    scannedAt: timestamp('scanned_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('barcode_scans_user_key_uq').on(t.userId, t.barcodeKey),
+    index('barcode_scans_user_time_idx').on(t.userId, t.scannedAt),
+  ],
+);
+
+/**
  * Nutrients are snapshotted at log time. If an Open Food Facts product is later
  * corrected, or you fix a typo in a custom food, history stays what it was --
  * this is the single most important decision in the schema.

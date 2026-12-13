@@ -11,6 +11,7 @@ import { invites, users } from './db/schema.ts';
 import { runMigrations } from './db/migrate.ts';
 import { loadEnv } from './env.ts';
 import { createFatSecretClient } from './lib/fatsecret.ts';
+import { createLabelReader } from './lib/label.ts';
 import { createOffClient } from './lib/off.ts';
 import { createUsdaClient } from './lib/usda.ts';
 import { purgeExpiredSessions } from './lib/auth.ts';
@@ -69,11 +70,30 @@ const fatsecret =
       })
     : null;
 
-const app = await buildApp({ db, off, usda, fatsecret, env: { ...env, WEB_DIST: webDist } });
+const labelReader = createLabelReader({
+  geminiApiKey: env.GEMINI_API_KEY,
+  geminiModel: env.GEMINI_MODEL,
+  anthropicApiKey: env.ANTHROPIC_API_KEY,
+  anthropicModel: env.ANTHROPIC_MODEL,
+});
+
+const app = await buildApp({
+  db,
+  off,
+  usda,
+  fatsecret,
+  labelReader,
+  env: { ...env, WEB_DIST: webDist },
+});
 
 if (!usda) app.log.info('USDA_API_KEY not set: USDA FoodData Central is left out of search');
 if (!fatsecret)
   app.log.info('FATSECRET_CLIENT_ID/SECRET not set: FatSecret is left out of search');
+if (labelReader) {
+  app.log.info(`Nutrition label reader enabled (${labelReader.provider})`);
+} else {
+  app.log.info('GEMINI_API_KEY / ANTHROPIC_API_KEY not set: nutrition label scanning disabled');
+}
 
 const oauthSweep = setInterval(
   () =>

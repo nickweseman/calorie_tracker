@@ -54,6 +54,14 @@ removed. Search ranks in that order (SPEC → Food logging). Each food records `
 (source, source_id). External results are cached as foods when logged or opened, so repeats never hit
 the network.
 
+### Barcodes and scan history (Phase 3)
+`food_barcodes` holds one or more barcodes per food (pack sizes, regional codes), normalized by
+`barcode_key` (leading zeros stripped so UPC-A and EAN-13 match). Rows with `user_id` set belong to
+that user and win before shared source rows (`user_id` null) or live USDA/OFF lookups, so reassigning
+a wrong match (`PUT /api/foods/barcode/:code`) overrides it cleanly without mutating shared data.
+`foods.barcode` stays synced to the primary barcode. `barcode_scans` keeps one row per
+`(user_id, barcode_key)` for recent scan history.
+
 How the code does it (2026-12-13): clients in `apps/api/src/lib/usda.ts` and `fatsecret.ts`, joined
 up in `lib/sources.ts` (search, opening a hit, barcode order) for both REST and MCP.
 - `foods.source_id` with a unique (source, source_id) constraint (nulls are distinct, so custom foods

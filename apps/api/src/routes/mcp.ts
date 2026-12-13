@@ -37,6 +37,7 @@ import { foods, goals, logEntries, users } from '../db/schema.ts';
 import {
   foodSources,
   insertCustomFood,
+  recordBarcodeScan,
   recordFoodView,
   searchLocal,
   setPortions,
@@ -1082,18 +1083,24 @@ export async function callTool(
       owner.origin,
     );
     if (result.status === 'ok') {
-      await recordFoodView(db, owner.id, result.food.id);
+      await Promise.all([
+        recordFoodView(db, owner.id, result.food.id),
+        recordBarcodeScan(db, owner.id, code, 'ok', result.food.id),
+      ]);
       return text(describeFood(result.food) + attribution(result.food));
     }
     if (result.status === 'unavailable')
       return text(`Could not look ${code} up right now: ${result.message}`, true);
-    if (result.status === 'incomplete')
+    if (result.status === 'incomplete') {
+      await recordBarcodeScan(db, owner.id, code, 'incomplete', null);
       return text(
         `Barcode ${code} is ${result.prefill.name || 'a product'}` +
           `${result.prefill.brand ? ` (${result.prefill.brand})` : ''}, but its nutrition ` +
           `data is missing (${result.prefill.missing.join(', ')}). Read the label, or ask ` +
           'the user for it, and use log_food with per-100g values.',
       );
+    }
+    await recordBarcodeScan(db, owner.id, code, 'not_found', null);
     return text(
       `No food with barcode ${code} in the user's foods, USDA or Open Food Facts. ` +
         'Read the nutrition label, or ask the user for it, and use log_food.',

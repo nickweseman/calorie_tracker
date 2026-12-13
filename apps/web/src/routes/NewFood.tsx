@@ -1,18 +1,21 @@
 import {
   atwaterAgrees,
+  barcodeKey,
   DETAIL_NUTRIENTS,
   netCarbs,
   round,
   toDateKey,
   type DetailPer100gKey,
+  type LabelScanResponse,
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { BarcodeScanner } from '../components/BarcodeScanner.tsx';
 import { Button, Disclosure, ErrorNote, Field, Toggle } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useBrands } from '../lib/queries.ts';
+import { prepareLabelPhoto } from '../lib/scanner.ts';
 
 type FieldName = 'kcal100g' | 'fat100g' | 'carbs100g' | 'protein100g';
 
@@ -41,21 +44,140 @@ export function NewFood() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const date = params.get('date') ?? toDateKey();
+  const meal = params.get('meal');
+  const fromFoods = params.get('from') === 'foods';
   // Back where you came from: the Foods tab, or the Add page you left.
-  const back = params.get('from') === 'foods' ? '/foods' : `/add?date=${date}`;
+  const back = fromFoods
+    ? '/foods'
+    : `/add?date=${date}${meal ? `&meal=${encodeURIComponent(meal)}` : ''}`;
 
   /** What the barcode lookup came back without, if it came back short. */
   const missing = (params.get('missing') ?? '')
     .split(',')
     .map((m) => m.trim())
     .filter(Boolean);
+  const notFound = params.get('notFound') === '1';
 
   const [name, setName] = useState(params.get('name') ?? '');
   const [brand, setBrand] = useState(params.get('brand') ?? '');
-  const [barcode, setBarcode] = useState(params.get('barcode') ?? '');
+  const [barcodes, setBarcodes] = useState<string[]>(() => {
+    const initial = params.get('barcode')?.trim();
+    return initial ? [initial] : [];
+  });
+  const [typedBarcode, setTypedBarcode] = useState('');
   /** The numbers are a guess rather than read off a label. */
   const [estimated, setEstimated] = useState(false);
   const [scanningBarcode, setScanningBarcode] = useState(false);
+  const labelInputRef = useRef<HTMLInputElement>(null);
+  const [labelScan, setLabelScan] = useState<LabelScanResponse | null>(null);
+  const [manualServingG, setManualServingG] = useState('');
+  const [detailsOpenKey, setDetailsOpenKey] = useState(0);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+
+  const labelStatus = useQuery({
+    queryKey: keys.labelStatus,
+    queryFn: api.labelStatus,
+    staleTime: 5 * 60_000,
+  });
+
+  const addBarcode = (raw: string) => {
+    const clean = raw.replace(/[\s-]/g, '');
+    if (!/^\d{6,14}$/.test(clean)) return;
+    setBarcodes((prev) =>
+      prev.some((b) => barcodeKey(b) === barcodeKey(clean)) ? prev : [...prev, clean],
+    );
+  };
+
+  /** Apply per-100 g numbers read from a label (either directly or scaled from servingGrams). */
+  const applyPer100g = (
+    p: NonNullable<LabelScanResponse['per100g']>,
+    serving?: { label: string; grams: number },
+  ) => {
+    setValues((prev) => ({
+      kcal100g: p.kcal100g !== null ? String(p.kcal100g) : prev.kcal100g,
+      fat100g: p.fat100g !== null ? String(p.fat100g) : prev.fat100g,
+      carbs100g: p.carbs100g !== null ? String(p.carbs100g) : prev.carbs100g,
+      protein100g: p.protein100g !== null ? String(p.protein100g) : prev.protein100g,
+    }));
+    let filledAnyDetail = false;
+    setDetails((prev) => {
+      const next = { ...prev };
+      for (const d of DETAIL_NUTRIENTS) {
+        const v = p[d.per100g];
+        if (v !== null) {
+          next[d.per100g] = String(v);
+          filledAnyDetail = true;
+        }
+      }
+      return next;
+    });
+    if (filledAnyDetail) {
+      setDetailsExpanded(true);
+      setDetailsOpenKey((k) => k + 1);
+    }
+    if (serving && serving.grams > 0) {
+      setServings((prev) => {
+        const exists = prev.some(
+          (s) => s.label.trim().toLowerCase() === serving.label.toLowerCase(),
+        );
+        return exists
+          ? prev
+          : [...prev, { label: serving.label, grams: String(serving.grams) }];
+      });
+    }
+  };
+
+  const scanLabel = useMutation({
+    mutationFn: async (file: File) => {
+      const prepared = await prepareLabelPhoto(file);
+      return api.scanLabel(prepared);
+    },
+    onSuccess: (res) => {
+      setLabelScan(res);
+      setManualServingG('');
+      if (res.name && !name.trim()) setName(res.name);
+      if (res.brand && !brand.trim()) setBrand(res.brand);
+      if (res.per100g) {
+        applyPer100g(
+          res.per100g,
+          res.servingGrams
+            ? { label: res.servingLabel || '1 serving', grams: res.servingGrams }
+            : undefined,
+        );
+      }
+    },
+  });
+
+  const scalePendingServing = () => {
+    if (!labelScan) return;
+    const g = num(manualServingG);
+    if (!Number.isFinite(g) || g <= 0 || g > 5000) return;
+    const factor = 100 / g;
+    const s = labelScan.perServing;
+    const scaled = {
+      kcal100g: s.kcal !== null ? round(s.kcal * factor, 0) : null,
+      fat100g: s.fatG !== null ? round(s.fatG * factor, 2) : null,
+      carbs100g: s.carbsG !== null ? round(s.carbsG * factor, 2) : null,
+      protein100g: s.proteinG !== null ? round(s.proteinG * factor, 2) : null,
+      satFat100g: s.satFatG !== null ? round(s.satFatG * factor, 2) : null,
+      transFat100g: s.transFatG !== null ? round(s.transFatG * factor, 2) : null,
+      cholesterolMg100g:
+        s.cholesterolMg !== null ? round(s.cholesterolMg * factor, 2) : null,
+      sodiumMg100g: s.sodiumMg !== null ? round(s.sodiumMg * factor, 2) : null,
+      fiber100g: s.fiberG !== null ? round(s.fiberG * factor, 2) : null,
+      sugars100g: s.sugarsG !== null ? round(s.sugarsG * factor, 2) : null,
+      addedSugars100g: s.addedSugarsG !== null ? round(s.addedSugarsG * factor, 2) : null,
+      sugarAlcohols100g:
+        s.sugarAlcoholsG !== null ? round(s.sugarAlcoholsG * factor, 2) : null,
+      allulose100g: s.alluloseG !== null ? round(s.alluloseG * factor, 2) : null,
+      vitaminDMcg100g: s.vitaminDMcg !== null ? round(s.vitaminDMcg * factor, 2) : null,
+      calciumMg100g: s.calciumMg !== null ? round(s.calciumMg * factor, 2) : null,
+      ironMg100g: s.ironMg !== null ? round(s.ironMg * factor, 2) : null,
+      potassiumMg100g: s.potassiumMg !== null ? round(s.potassiumMg * factor, 2) : null,
+    };
+    applyPer100g(scaled, { label: labelScan.servingLabel || '1 serving', grams: round(g, 1) });
+    setLabelScan({ ...labelScan, servingGrams: round(g, 1), per100g: scaled, warnings: [] });
+  };
   /** label + grams pairs, e.g. "1 egg" -> 60. */
   const [servings, setServings] = useState<{ label: string; grams: string }[]>(() => {
     // A portion Open Food Facts declared for a barcode it had nothing else
@@ -88,7 +210,13 @@ export function NewFood() {
     if (!food) return;
     setName(food.name);
     setBrand(food.brand ?? '');
-    setBarcode(food.barcode ?? '');
+    setBarcodes(
+      food.barcodes && food.barcodes.length > 0
+        ? food.barcodes
+        : food.barcode
+          ? [food.barcode]
+          : [],
+    );
     setValues({
       kcal100g: String(food.kcal100g),
       fat100g: String(food.fat100g),
@@ -155,7 +283,8 @@ export function NewFood() {
       const body = {
         name: name.trim(),
         brand: brand.trim() || null,
-        barcode: barcode || null,
+        barcode: barcodes[0] ?? null,
+        barcodes,
         kcal100g: parsed.kcal100g,
         fat100g: parsed.fat100g,
         carbs100g: parsed.carbs100g,
@@ -174,13 +303,22 @@ export function NewFood() {
       };
       return editingId ? api.updateFood(editingId, body) : api.createFood(body);
     },
-    onSuccess: () => {
+    onSuccess: (savedFood) => {
       // The edited food may be sitting in a search result or the recent list.
       void qc.invalidateQueries({ queryKey: ['food', editingId] });
       void qc.invalidateQueries({ queryKey: ['recent'] });
       void qc.invalidateQueries({ queryKey: ['search'] });
       void qc.invalidateQueries({ queryKey: keys.myFoods });
-      navigate(back);
+      void qc.invalidateQueries({ queryKey: keys.barcodeScans });
+      // Creating a food from Add (e.g. after scanning an unknown barcode) lands
+      // straight back into amount entry for that food: scan-to-log in one flow.
+      if (!editingId && !fromFoods) {
+        navigate(
+          `/add?date=${date}${meal ? `&meal=${encodeURIComponent(meal)}` : ''}&picked=${savedFood.id}`,
+        );
+      } else {
+        navigate(back);
+      }
     },
   });
 
@@ -207,6 +345,14 @@ export function NewFood() {
         Values are per 100 g, the way labels state them.
       </p>
 
+      {notFound && barcodes[0] && (
+        <p className="text-muted bg-surface mb-4 rounded-xl p-3 text-[13px]">
+          Barcode <span className="nums text-ink">{barcodes[0]}</span> wasn&apos;t found in
+          USDA or Open Food Facts. Snap a photo of the Nutrition Facts label or type the
+          numbers below — next time it will scan right away.
+        </p>
+      )}
+
       {missing.length > 0 && (
         <p className="text-muted bg-surface mb-4 rounded-xl p-3 text-[13px]">
           {missing.includes('lookup switched off')
@@ -214,7 +360,8 @@ export function NewFood() {
             : missing.some((m) => m.startsWith('plausible'))
               ? "Open Food Facts has numbers for this barcode, but they don't look like per-100 g values."
               : `Open Food Facts knows this barcode but not its ${listed(missing)}.`}{' '}
-          Type the numbers in yourself — they are saved against the barcode, so the next scan will find them.
+          Snap the nutrition label or type the numbers in yourself — they are saved against
+          the barcode, so the next scan will find them.
         </p>
       )}
 
@@ -231,8 +378,82 @@ export function NewFood() {
         </p>
       )}
 
-      {/* The "Scan nutrition label" button sat here. A vision-API label
-          reader replaces it in Phase 3. */}
+      {/* Vision-API nutrition-label photo scanner (Gemini or Claude). */}
+      {labelStatus.data?.enabled !== false && (
+        <div className="mb-5 space-y-2">
+          <input
+            ref={labelInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) scanLabel.mutate(file);
+            }}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            disabled={scanLabel.isPending}
+            onClick={() => labelInputRef.current?.click()}
+          >
+            {scanLabel.isPending
+              ? 'Reading nutrition label…'
+              : labelScan
+                ? 'Retake nutrition label photo'
+                : 'Scan nutrition label'}
+          </Button>
+          {scanLabel.error && (
+            <ErrorNote>
+              {scanLabel.error instanceof ApiError
+                ? scanLabel.error.message
+                : scanLabel.error instanceof Error
+                  ? scanLabel.error.message
+                  : "Couldn't read that nutrition label."}
+            </ErrorNote>
+          )}
+          {labelScan && (
+            <div className="bg-surface border-line space-y-2 rounded-xl border p-3 text-[13px]">
+              <p className="text-ink font-medium">
+                {labelScan.per100g
+                  ? labelScan.basis === 'per_100g'
+                    ? 'Filled from per-100 g label — check the numbers before saving.'
+                    : `Filled from ${labelScan.servingLabel ?? '1 serving'} (${labelScan.servingGrams} g), scaled to 100 g — check before saving.`
+                  : 'Label numbers read, but no serving weight in grams was found.'}
+              </p>
+              {labelScan.warnings.map((w, i) => (
+                <p key={i} className="text-muted text-xs">
+                  {w}
+                </p>
+              ))}
+              {!labelScan.per100g && (
+                <div className="flex items-end gap-2 pt-1">
+                  <div className="flex-1">
+                    <Field
+                      label="Serving weight"
+                      suffix="g"
+                      inputMode="decimal"
+                      placeholder="e.g. 28"
+                      value={manualServingG}
+                      onChange={(e) => setManualServingG(e.target.value)}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    disabled={!(num(manualServingG) > 0)}
+                    onClick={scalePendingServing}
+                  >
+                    Convert to 100 g
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <form
         className="space-y-4"
@@ -245,7 +466,7 @@ export function NewFood() {
           label="Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Havregryn"
+          placeholder="Cottage cheese"
           required
         />
         {/* A datalist rather than a custom dropdown: it autocompletes as you
@@ -290,13 +511,17 @@ export function NewFood() {
         )}
 
         <Disclosure
+          key={detailsOpenKey}
           title="More nutrients"
           hint={knownDetails > 0 ? `${knownDetails} filled in` : undefined}
           description="Optional, per 100 g. Leave blank what the label doesn't say: blank means unknown, not zero."
-          defaultOpen={Boolean(
-            existing.data &&
-              DETAIL_NUTRIENTS.some((d) => existing.data[d.per100g] !== null),
-          )}
+          defaultOpen={
+            detailsExpanded ||
+            Boolean(
+              existing.data &&
+                DETAIL_NUTRIENTS.some((d) => existing.data[d.per100g] !== null),
+            )
+          }
         >
           <div className="grid grid-cols-2 gap-3">
             {DETAIL_NUTRIENTS.map((d) => (
@@ -340,31 +565,71 @@ export function NewFood() {
 
         <div>
           <span className="text-muted mb-1.5 block text-[13px] font-medium">
-            Barcode
+            {barcodes.length > 1 ? 'Barcodes' : 'Barcode'}
           </span>
-          {barcode ? (
-            <div className="border-line flex items-center justify-between gap-3 rounded-xl border px-3 py-2">
-              <span className="nums text-ink text-[13px]">{barcode}</span>
-              <button
+          {barcodes.length > 0 && (
+            <ul className="mb-2 space-y-1.5">
+              {barcodes.map((code) => (
+                <li
+                  key={code}
+                  className="border-line flex items-center justify-between gap-3 rounded-xl border px-3 py-1.5"
+                >
+                  <span className="nums text-ink text-[13px]">{code}</span>
+                  <button
+                    type="button"
+                    onClick={() => setBarcodes((prev) => prev.filter((c) => c !== code))}
+                    className="text-muted min-h-11 px-1 text-[13px] underline underline-offset-4"
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={typedBarcode}
+              onChange={(e) => setTypedBarcode(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const clean = typedBarcode.replace(/[\s-]/g, '');
+                  if (/^\d{6,14}$/.test(clean)) {
+                    addBarcode(clean);
+                    setTypedBarcode('');
+                  }
+                }
+              }}
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="Type barcode digits…"
+              aria-label="Type barcode digits"
+              className="bg-surface border-line text-ink placeholder:text-faint nums focus:border-accent min-h-11 min-w-0 flex-1 rounded-xl border px-3 text-[14px] focus:outline-none"
+            />
+            {typedBarcode.replace(/[\s-]/g, '').length >= 6 && (
+              <Button
                 type="button"
-                onClick={() => setBarcode('')}
-                className="text-muted min-h-11 px-1 text-[13px] underline underline-offset-4"
+                variant="ghost"
+                disabled={!/^\d{6,14}$/.test(typedBarcode.replace(/[\s-]/g, ''))}
+                onClick={() => {
+                  addBarcode(typedBarcode);
+                  setTypedBarcode('');
+                }}
               >
-                Remove
-              </button>
-            </div>
-          ) : (
+                Add
+              </Button>
+            )}
             <Button
               type="button"
               variant="ghost"
-              className="w-full"
               onClick={() => setScanningBarcode(true)}
             >
-              Scan a barcode
+              Scan
             </Button>
-          )}
+          </div>
           <span className="text-faint mt-1 block text-xs">
-            Optional. Attaching one means scanning this packet finds it next time.
+            Optional. Attach one or more pack sizes or regional codes so scanning any of
+            them finds this food.
           </span>
         </div>
 
@@ -484,7 +749,7 @@ export function NewFood() {
           onClose={() => setScanningBarcode(false)}
           onFound={(code) => {
             setScanningBarcode(false);
-            setBarcode(code);
+            addBarcode(code);
           }}
         />
       )}

@@ -7,12 +7,18 @@ import {
   round,
   usualAmount,
   formatAmount,
+  type BarcodeScanItem,
   type ExternalCandidate,
   type FoodResponse,
   type FoodSearchResponse,
   type Meal,
 } from '@eats/shared';
-import { useMutation, useQuery, type UseQueryResult } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { BarcodeScanner } from './BarcodeScanner.tsx';
@@ -44,6 +50,8 @@ export function FoodPicker({
   date,
   meal,
   autoFocusToken,
+  initialFoodId,
+  onInitialFoodHandled,
   scanning,
   onScanClose,
   onDone,
@@ -55,17 +63,36 @@ export function FoodPicker({
   eatenAt?: string;
   /** Changing this refocuses the search field; undefined never focuses. */
   autoFocusToken?: string | number;
+  /** Food ID just created from an unknown barcode: open it straight into amount entry. */
+  initialFoodId?: string;
+  onInitialFoodHandled?: () => void;
   /** The barcode scanner is open; the page has the button for it. */
   scanning: boolean;
   onScanClose: () => void;
   onDone: () => void;
 }) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
   const weightsRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [picked, setPicked] = useState<FoodResponse | null>(null);
+  const [picked, setPicked] = useState<{ food: FoodResponse; barcode?: string } | null>(
+    null,
+  );
   const weighIn = useWeighIn(date);
+
+  // One-flow scan-to-log: after saving a newly created food from an unknown
+  // barcode, open it straight into the amount sheet ready to log.
+  const initialFood = useQuery({
+    queryKey: ['food', initialFoodId],
+    queryFn: () => api.food(initialFoodId as string),
+    enabled: Boolean(initialFoodId),
+  });
+  useEffect(() => {
+    if (!initialFood.data) return;
+    setPicked({ food: initialFood.data, barcode: initialFood.data.barcode ?? undefined });
+    onInitialFoodHandled?.();
+  }, [initialFood.data, onInitialFoodHandled]);
 
   /** Back to search, empty, ready for the next thing on the plate. */
   const toSearch = () => {
@@ -83,10 +110,10 @@ export function FoodPicker({
    * yet -- and you are put straight back in an empty search: tapping a row
    * takes focus away from it, and the next food is the next thing you type.
    */
-  const choose = (food: FoodResponse) => {
+  const choose = (food: FoodResponse, barcode?: string) => {
     // A food with no known weight cannot go on a weighed amount.
     if (food.gramsUnknown || !weighIn.take(food, guesses)) {
-      setPicked(food);
+      setPicked({ food, barcode });
       return;
     }
     setLast(null);
@@ -210,27 +237,71 @@ export function FoodPicker({
     window.scrollTo({ top: 0 });
   }, [typed]);
 
-  // Resolving an Open Food Facts candidate is a second request: the search
-  // index has names and barcodes but no nutrition data.
+  // Resolve a scanned or typed barcode. Both incomplete products AND completely
+  // unknown barcodes (404) route straight to New Food bound to that barcode so
+  // you can snap its nutrition label and log in one flow.
   const resolve = useMutation({
     mutationFn: async (barcode: string) => {
-      const res = await api.barcode(barcode);
-      if (res.status === 'ok') return res.food;
-      // Everything Open Food Facts did have is worth carrying over, including
-      // what it was missing: landing on a blank form with no explanation is
-      // the part that makes a dud scan feel like a dead end.
-      navigate(
-        `/foods/new?barcode=${res.prefill.barcode}` +
-          `&name=${encodeURIComponent(res.prefill.name)}` +
-          `&brand=${encodeURIComponent(res.prefill.brand ?? '')}` +
-          `&missing=${encodeURIComponent(res.prefill.missing.join(','))}` +
-          (res.prefill.servingG ? `&serving=${res.prefill.servingG}` : '') +
-          `&meal=${meal}&date=${date}`,
-      );
-      return null;
+      try {
+        const res = await api.barcode(barcode);
+        void qc.invalidateQueries({ queryKey: keys.barcodeScans });
+        if (res.status === 'ok') return { food: res.food, barcode };
+        // Everything Open Food Facts did have is worth carrying over, including
+        // what it was missing: landing on a blank form with no explanation is
+        // the part that makes a dud scan feel like a dead end.
+        navigate(
+          `/foods/new?barcode=${res.prefill.barcode}` +
+            `&name=${encodeURIComponent(res.prefill.name)}` +
+            `&brand=${encodeURIComponent(res.prefill.brand ?? '')}` +
+            `&missing=${encodeURIComponent(res.prefill.missing.join(','))}` +
+            (res.prefill.servingG ? `&serving=${res.prefill.servingG}` : '') +
+            `&meal=${meal}&date=${date}`,
+        );
+        return null;
+      } catch (err) {
+        void qc.invalidateQueries({ queryKey: keys.barcodeScans });
+        if (err instanceof ApiError && err.status === 404) {
+          navigate(
+            `/foods/new?barcode=${encodeURIComponent(barcode)}&notFound=1&meal=${meal}&date=${date}`,
+          );
+          return null;
+        }
+        throw err;
+      }
     },
-    onSuccess: (food) => food && choose(food),
+    onSuccess: (hit) => hit && choose(hit.food, hit.barcode),
   });
+
+  const typedBarcode = (() => {
+    const cleaned = typed.replace(/[\s-]/g, '');
+    return /^\d{6,14}$/.test(cleaned) ? cleaned : null;
+  })();
+
+  const handleContinuousDone = (items: { barcode: string; food: FoodResponse }[]) => {
+    onScanClose();
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      choose(items[0]!.food, items[0]!.barcode);
+      return;
+    }
+    const slots: Slot[] = items.map(({ food }) => ({
+      id:
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : Math.random().toString(36).slice(2),
+      grams: food.gramsUnknown
+        ? 100
+        : round(food.usualGrams ?? food.servings[0]?.grams ?? 100),
+      food,
+    }));
+    weighIn.restore(slots);
+  };
+
+  const handlePickHistory = (item: BarcodeScanItem) => {
+    onScanClose();
+    if (item.food) choose(item.food, item.barcode);
+    else resolve.mutate(item.barcode);
+  };
 
   // A USDA or FatSecret hit is stored as a food when opened, then picked
   // like any other.
@@ -291,6 +362,9 @@ export function FoodPicker({
               if (e.key === 'Backspace' && query === '') {
                 e.preventDefault();
                 weightsRef.current?.focus();
+              } else if (e.key === 'Enter' && typedBarcode) {
+                e.preventDefault();
+                resolve.mutate(typedBarcode);
               }
             }}
             placeholder={next ? `${round(next.grams)} g of…` : 'Search…'}
@@ -323,6 +397,8 @@ export function FoodPicker({
       localFailed={held.isError}
       waiting={useRemote && (held.isPending || remote.isPending)}
       remote={remote}
+      typedBarcode={typedBarcode}
+      onLookupBarcode={(code) => resolve.mutate(code)}
       onPickLocal={choose}
       onPickOff={(barcode) => resolve.mutate(barcode)}
       onPickExternal={(c) => openExternal.mutate(c)}
@@ -380,20 +456,29 @@ export function FoodPicker({
 
       {scanning && (
         <BarcodeScanner
+          allowContinuous
+          showHistory
           onClose={onScanClose}
           onFound={(code) => {
             onScanClose();
             resolve.mutate(code);
           }}
+          onContinuousDone={handleContinuousDone}
+          onPickHistory={handlePickHistory}
         />
       )}
 
       {picked && (
         <QuantitySheet
-          food={picked}
+          key={picked.food.id}
+          food={picked.food}
+          scannedBarcode={picked.barcode}
           date={date}
           initialMeal={meal}
           eatenAt={eatenAt}
+          onReassigned={(nextFood) =>
+            setPicked({ food: nextFood, barcode: picked.barcode })
+          }
           onClose={() => setPicked(null)}
           onDone={() => {
             setPicked(null);
@@ -411,6 +496,8 @@ function SearchResults({
   localFailed,
   waiting,
   remote,
+  typedBarcode,
+  onLookupBarcode,
   onPickLocal,
   onPickOff,
   onPickExternal,
@@ -423,6 +510,9 @@ function SearchResults({
   waiting: boolean;
   /** USDA, FatSecret and Open Food Facts, in that order. */
   remote: UseQueryResult<FoodSearchResponse>;
+  /** Non-null when the user typed 6–14 barcode digits into the search box. */
+  typedBarcode: string | null;
+  onLookupBarcode: (code: string) => void;
   onPickLocal: (f: FoodResponse) => void;
   onPickOff: (barcode: string) => void;
   onPickExternal: (c: ExternalCandidate) => void;
@@ -432,9 +522,31 @@ function SearchResults({
   // need to explain itself.
   const profile = useProfile();
 
-  if (waiting || (local.length === 0 && localPending)) return <Spinner />;
+  const barcodeBanner = typedBarcode ? (
+    <Button
+      type="button"
+      variant="ghost"
+      className="mb-4 w-full"
+      onClick={() => onLookupBarcode(typedBarcode)}
+    >
+      Look up barcode <span className="nums">{typedBarcode}</span>
+    </Button>
+  ) : null;
+
+  if (waiting || (local.length === 0 && localPending))
+    return (
+      <>
+        {barcodeBanner}
+        <Spinner />
+      </>
+    );
   if (local.length === 0 && localFailed)
-    return <ErrorNote>Search failed. Try again.</ErrorNote>;
+    return (
+      <>
+        {barcodeBanner}
+        <ErrorNote>Search failed. Try again.</ErrorNote>
+      </>
+    );
   const usda = remote.data?.usda ?? [];
   const fatsecret = remote.data?.fatsecret ?? [];
   const candidates = remote.data?.off ?? [];
@@ -463,24 +575,28 @@ function SearchResults({
     profile.data.useFatsecret === false;
   if (nothing)
     return (
-      <Empty title="No matches">
-        <p className="mb-3">Try a shorter search, or enter it yourself.</p>
-        {allOff && (
-          <p className="text-faint mb-3 text-xs">
-            The food databases are switched off in Settings, so this searched only
-            your own foods.
-          </p>
-        )}
-        {/* Offered here as well as in the bar, because a search that found
-            nothing is exactly when you want it. */}
-        <Button variant="ghost" onClick={onAddManually}>
-          Add a new food
-        </Button>
-      </Empty>
+      <>
+        {barcodeBanner}
+        <Empty title="No matches">
+          <p className="mb-3">Try a shorter search, or enter it yourself.</p>
+          {allOff && (
+            <p className="text-faint mb-3 text-xs">
+              The food databases are switched off in Settings, so this searched only
+              your own foods.
+            </p>
+          )}
+          {/* Offered here as well as in the bar, because a search that found
+              nothing is exactly when you want it. */}
+          <Button variant="ghost" onClick={onAddManually}>
+            Add a new food
+          </Button>
+        </Empty>
+      </>
     );
 
   return (
     <div className="space-y-5">
+      {barcodeBanner}
       {kept.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">Your foods</h2>
@@ -606,20 +722,26 @@ function FoodList({
 
 function QuantitySheet({
   food,
+  scannedBarcode,
   date,
   initialMeal,
   eatenAt,
+  onReassigned,
   onClose,
   onDone,
 }: {
   food: FoodResponse;
+  /** The barcode that resolved to this food, when opened via scan. */
+  scannedBarcode?: string;
   date: string;
   initialMeal: Meal;
   eatenAt?: string;
+  onReassigned?: (food: FoodResponse) => void;
   onClose: () => void;
   onDone: () => void;
 }) {
   const navigate = useNavigate();
+  const [reassigning, setReassigning] = useState(false);
   // A food with a portion saved is nearly always eaten by the portion -- one
   // slice, one tub, one scoop -- so offer that. 100 g is the fallback for
   // foods that have no portion worth naming.
@@ -671,6 +793,22 @@ function QuantitySheet({
   const value = valid ? (byServing ? typedValue * 100 : typedValue) : 0;
   const factor = value / 100;
 
+  if (reassigning && scannedBarcode) {
+    return (
+      <ReassignBarcodeSheet
+        barcode={scannedBarcode}
+        currentFood={food}
+        date={date}
+        meal={initialMeal}
+        onCancel={() => setReassigning(false)}
+        onAssigned={(nextFood) => {
+          setReassigning(false);
+          onReassigned?.(nextFood);
+        }}
+      />
+    );
+  }
+
   return (
     <Sheet
       title={food.name}
@@ -678,6 +816,20 @@ function QuantitySheet({
       onClose={onClose}
     >
       <div className="space-y-4">
+        {scannedBarcode && (
+          <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">
+            <span className="text-muted nums truncate">
+              Barcode {scannedBarcode}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReassigning(true)}
+              className="text-accent shrink-0 font-medium underline underline-offset-4"
+            >
+              Wrong food?
+            </button>
+          </div>
+        )}
         <Field
           label={byServing ? 'Servings' : 'Amount'}
           value={grams}
@@ -833,6 +985,135 @@ function QuantitySheet({
             Edit this food
           </button>
         )}
+      </div>
+    </Sheet>
+  );
+}
+
+/**
+ * Reassign a scanned barcode that matched the wrong food: pick any existing
+ * food (yours, USDA or FatSecret), or create a new custom food bound to it.
+ */
+function ReassignBarcodeSheet({
+  barcode,
+  currentFood,
+  date,
+  meal,
+  onCancel,
+  onAssigned,
+}: {
+  barcode: string;
+  currentFood: FoodResponse;
+  date: string;
+  meal: Meal;
+  onCancel: () => void;
+  onAssigned: (food: FoodResponse) => void;
+}) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [query, setQuery] = useState('');
+  const typed = query.trim();
+  const debounced = useDebounced(query, 250).trim();
+  const asking = typed.length >= 2 && debounced === typed;
+
+  const local = useQuery({
+    queryKey: keys.search(typed, 'local'),
+    queryFn: () => api.searchFoods(typed, 'local'),
+    enabled: asking,
+  });
+  const remote = useQuery({
+    queryKey: keys.search(typed, 'remote'),
+    queryFn: () => api.searchFoods(typed, 'remote'),
+    enabled: asking,
+  });
+
+  const assign = useMutation({
+    mutationFn: async (target: { foodId: string } | { external: ExternalCandidate }) => {
+      const foodId =
+        'foodId' in target
+          ? target.foodId
+          : (await api.openExternal(target.external.source, target.external.sourceId)).id;
+      return api.assignBarcode(barcode, foodId);
+    },
+    onSuccess: (food) => {
+      void qc.invalidateQueries({ queryKey: keys.barcodeScans });
+      void qc.invalidateQueries({ queryKey: keys.myFoods });
+      onAssigned(food);
+    },
+  });
+
+  const localHits = (local.data?.local ?? []).filter(
+    (f) => !f.oneOff && f.id !== currentFood.id,
+  );
+  const externalHits = [...(remote.data?.usda ?? []), ...(remote.data?.fatsecret ?? [])];
+
+  return (
+    <Sheet title={`Reassign ${barcode}`} onClose={onCancel}>
+      <div className="space-y-4">
+        <p className="text-muted text-[13px]">
+          Currently linked to <span className="text-ink">{currentFood.name}</span>.
+          Search for the right food, or create a new one for this barcode.
+        </p>
+
+        <Button
+          variant="ghost"
+          className="w-full"
+          onClick={() =>
+            navigate(
+              `/foods/new?barcode=${encodeURIComponent(barcode)}&meal=${meal}&date=${date}`,
+            )
+          }
+        >
+          Create new food for this barcode
+        </Button>
+
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          type="search"
+          autoComplete="off"
+          placeholder="Search foods to link…"
+          aria-label="Search foods to link"
+          className="bg-raised border-line text-ink placeholder:text-faint focus:border-accent min-h-11 w-full rounded-full border px-4 focus:outline-none"
+        />
+
+        {assign.error instanceof ApiError && <ErrorNote>{assign.error.message}</ErrorNote>}
+        {(assign.isPending || (asking && (local.isPending || remote.isPending))) && (
+          <Spinner label={assign.isPending ? 'Saving…' : 'Searching…'} />
+        )}
+
+        {asking && (localHits.length > 0 || externalHits.length > 0) && (
+          <ul className="divide-line max-h-60 divide-y overflow-y-auto">
+            {localHits.map((f) => (
+              <li key={f.id}>
+                <button
+                  type="button"
+                  disabled={assign.isPending}
+                  onClick={() => assign.mutate({ foodId: f.id })}
+                  className={ROW}
+                >
+                  <FoodName name={f.name} brand={f.brand} estimated={f.estimated} />
+                </button>
+              </li>
+            ))}
+            {externalHits.map((c) => (
+              <li key={`${c.source}:${c.sourceId}`}>
+                <button
+                  type="button"
+                  disabled={assign.isPending}
+                  onClick={() => assign.mutate({ external: c })}
+                  className={ROW}
+                >
+                  <FoodName name={c.name} brand={c.brand} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <Button variant="ghost" className="w-full" onClick={onCancel}>
+          Back
+        </Button>
       </div>
     </Sheet>
   );

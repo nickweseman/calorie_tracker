@@ -164,6 +164,11 @@ export const createFoodBody = nutrientsPer100gBody.extend({
     .regex(/^\d{6,14}$/)
     .nullable()
     .optional(),
+  /** Additional barcodes bound to this food (pack sizes, regional codes). */
+  barcodes: z
+    .array(z.string().regex(/^\d{6,14}$/))
+    .max(20)
+    .optional(),
   servings: z.array(servingInput).max(10).optional(),
   /** The values are a guess, not read off a label. */
   estimated: z.boolean().optional(),
@@ -187,6 +192,8 @@ export const foodResponse = nutrientsPer100gResponse.extend({
   name: z.string(),
   brand: z.string().nullable(),
   barcode: z.string().nullable(),
+  /** Every barcode bound to this food for the current user (includes primary). */
+  barcodes: z.array(z.string()).optional(),
   /**
    * No weight is known for a serving: the per-100 g values are one serving's
    * and its one serving is a nominal "1 serving" = 100 g. Logged by servings.
@@ -261,6 +268,81 @@ export const openExternalBody = z.object({
   source: externalSource,
   sourceId: z.string().regex(/^\d{1,20}$/),
 });
+
+/** Reassign (or bind) a barcode to a specific food for this user. */
+export const assignBarcodeBody = z.object({
+  foodId: z.uuid(),
+});
+
+/** One recent barcode scan in scan history. */
+export const barcodeScanItem = z.object({
+  barcode: z.string(),
+  status: z.enum(['ok', 'incomplete', 'not_found']),
+  scannedAt: z.string(),
+  food: foodResponse.nullable(),
+});
+export type BarcodeScanItem = z.infer<typeof barcodeScanItem>;
+
+/** Photo of a Nutrition Facts panel sent to the vision label reader. */
+export const labelScanBody = z.object({
+  imageBase64: z.string().min(100).max(8_000_000),
+  mimeType: z
+    .enum(['image/jpeg', 'image/png', 'image/webp', 'image/heic'])
+    .default('image/jpeg'),
+});
+
+const nullablePer100gShape = z.object({
+  kcal100g: z.number().nullable(),
+  fat100g: z.number().nullable(),
+  carbs100g: z.number().nullable(),
+  protein100g: z.number().nullable(),
+  satFat100g: z.number().nullable(),
+  transFat100g: z.number().nullable(),
+  cholesterolMg100g: z.number().nullable(),
+  sodiumMg100g: z.number().nullable(),
+  fiber100g: z.number().nullable(),
+  sugars100g: z.number().nullable(),
+  addedSugars100g: z.number().nullable(),
+  sugarAlcohols100g: z.number().nullable(),
+  allulose100g: z.number().nullable(),
+  vitaminDMcg100g: z.number().nullable(),
+  calciumMg100g: z.number().nullable(),
+  ironMg100g: z.number().nullable(),
+  potassiumMg100g: z.number().nullable(),
+});
+
+const nullablePerServingShape = z.object({
+  kcal: z.number().nullable(),
+  fatG: z.number().nullable(),
+  carbsG: z.number().nullable(),
+  proteinG: z.number().nullable(),
+  satFatG: z.number().nullable(),
+  transFatG: z.number().nullable(),
+  cholesterolMg: z.number().nullable(),
+  sodiumMg: z.number().nullable(),
+  fiberG: z.number().nullable(),
+  sugarsG: z.number().nullable(),
+  addedSugarsG: z.number().nullable(),
+  sugarAlcoholsG: z.number().nullable(),
+  alluloseG: z.number().nullable(),
+  vitaminDMcg: z.number().nullable(),
+  calciumMg: z.number().nullable(),
+  ironMg: z.number().nullable(),
+  potassiumMg: z.number().nullable(),
+});
+
+export const labelScanResponse = z.object({
+  provider: z.enum(['gemini', 'anthropic']),
+  name: z.string().nullable(),
+  brand: z.string().nullable(),
+  basis: z.enum(['per_serving', 'per_100g']),
+  servingLabel: z.string().nullable(),
+  servingGrams: z.number().nullable(),
+  perServing: nullablePerServingShape,
+  per100g: nullablePer100gShape.nullable(),
+  warnings: z.array(z.string()),
+});
+export type LabelScanResponse = z.infer<typeof labelScanResponse>;
 
 /**
  * Looking up a barcode has three outcomes, and the client routes on them:
