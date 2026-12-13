@@ -1,0 +1,3 @@
+# Phase 1: Bluetooth feasibility for the Etekcity body and food scales
+bleak>=0.22
+etekcity-esf551-ble

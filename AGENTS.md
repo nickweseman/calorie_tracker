@@ -1,0 +1,63 @@
+# AGENTS.md
+
+Calorie Tracker: a self-hosted, phone-first calorie and macro tracker (PWA) that replaces the VeSync app
+for food logging, plus logging through AI assistants (Claude, Gemini, Meta Muse) over MCP/REST and live
+weights from the user's two Etekcity Bluetooth scales with no phone involved.
+
+The spec is `SPEC.md`: read all of it before starting work, and record approved deviations there.
+The work goes in phases (SPEC.md → Phases); do one phase at a time and stop for the user's check.
+
+## Status
+- **Repo set up (2026-12-13):** `SPEC.md`, this file, `CLAUDE.md`, `README.md`, `.gitignore`, and an empty
+  `listener/` (Python, for the Bluetooth scale work) with a venv. No app code yet.
+- **Next: Phase 0 (Plan).** Clone and inspect both candidate repos (eats, nutrition-mcp), verify the
+  comparison table in SPEC.md against them, pick the fork (or hybrid) against the decision criteria,
+  propose architecture and hosting, and say which runtimes must be installed (Node is present; Bun and
+  Docker are not). **Present the plan and wait for approval before writing code.**
+- **Then Phase 1 (Bluetooth feasibility):** standalone bleak script(s) in `listener/` that find both
+  Etekcity scales, identify their models, and print stable weights. Does not depend on the fork choice.
+- Open questions are listed at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
+  sensible default and note it here.
+
+## Layout
+- `SPEC.md`: the full spec (features, data model rules, phases, open questions). Source of truth.
+- `listener/`: Python Bluetooth work. Phase 1 feasibility scripts now; the scale listener service
+  (Phases 7-8) later. Its own `requirements.txt`. Kept apart from the app so the app's root can hold the
+  forked TypeScript project.
+- App code: not created yet; its layout comes from the Phase 0 fork decision. Update this section then.
+
+## Rules from the spec (do not regress)
+- **Macro order is always calories, fat, carbs, protein** — UI, REST, MCP responses, CSV, everything.
+- **Food is stored per 100 g;** servings are a layer on top. Grams are the primary input. Body weight in lb.
+- **Log entries snapshot nutrients** at logging time; editing a food never changes past days.
+- **Goals are append-only** with an effective-from date. Default meals likewise apply from a date forward.
+- **AI never invents macros** when a database match exists; any AI estimate is labeled as one. The
+  "push it" flow logs exactly what was agreed in the chat, with no recalculation.
+- **Every write records its origin** (web, Claude, Gemini, Muse, API, scale listener).
+- **Days are local to America/Chicago.**
+- No paid nutrition APIs (Nutritionix, FatSecret Premier). FatSecret Basic requires attribution.
+- iPhone Safari has no `BarcodeDetector`; use a JS library (ZXing / html5-qrcode).
+
+## Working rules
+- Ask before deviating from what the user asked for in the current phase.
+- **Public repo safety.** Remote `origin` → https://github.com/nickweseman/calorie_tracker (treat as PUBLIC).
+  NEVER commit `.env`, databases, logs, API keys/tokens (USDA, FatSecret, Anthropic, Gemini), OAuth
+  secrets, Bluetooth MAC addresses of the user's scales, the Cloudflare tunnel ID/credentials, or the
+  user's personal food/weight data. Secrets go in environment variables; ship a `.env.example`.
+- Bluetooth captures (`captures/`, HCI logs) are git-ignored; they contain device addresses.
+- Add tests for new logic and run the test suite before calling work done (command goes here once the
+  app exists).
+- **Git:** branch `master` (the user prefers `master` over `main`), remote `origin` →
+  https://github.com/nickweseman/calorie_tracker. Commit and push finished, tested work.
+
+## Environment
+- Windows 11 always-on PC with Bluetooth. Claude Code runs from PyCharm's terminal; uv is not installed.
+- Python: native 3.12 at `C:\programs\Python\Python312\python.exe`. The WindowsApps `python.exe` stub
+  shadows `python` in PATH, so always call `.\.venv\Scripts\python.exe` (PyCharm's project venv,
+  `.venv/` in the repo root). Listener deps: `.\.venv\Scripts\python.exe -m pip install -r listener\requirements.txt`.
+- Node.js 26 LTS at `C:\Program Files\nodejs` (npm). Bun and Docker are NOT installed; Phase 0 says
+  whether either is needed.
+- If `node` is not found in an open shell, prefix PATH: Git Bash
+  `export PATH="/c/Program Files/nodejs:$PATH"`; PowerShell `$env:Path = "C:\Program Files\nodejs;$env:Path"`.
+- Shells: Claude Code runs Git Bash (forward slashes; `&&` works). Windows PowerShell 5.1 has no `&&`; use `;`.
+- Domain nickweseman.com, DNS moving to Cloudflare (relevant to hosting in Phase 5).

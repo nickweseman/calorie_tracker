@@ -1,0 +1,334 @@
+# Calorie tracker app spec
+
+Dec 13, 2026 · @Nick Weseman
+
+## Overview
+
+Build a self-hosted calorie and macro tracker that replaces the VeSync app for food logging. It must match every VeSync nutrition feature except sending nutrition to the food scale's screen (the phone shows it instead), then add three things VeSync can't do: logging by talking to an AI assistant (Claude, Gemini, Meta Muse), live body weight from a Bluetooth bathroom scale with no phone involved, and real fast-food coverage.
+
+**User:** Nick, one primary user, on an iPhone 16 Plus. A second household profile is a possible later addition (see Open questions). Timezone America/Chicago.
+
+**Non-negotiables**
+
+- Food database must cover US fast-food and restaurant chains.
+- Barcode scanning from the phone camera.
+- Food is weighed in grams on a kitchen scale, so logging by weight is the primary path.
+- Macros are always listed in this order, in the UI and in every API and MCP response: **calories, fat, carbs, protein**.
+- Nutrition numbers come from databases or the user. AI may parse what was eaten, but never invents macros when a database match exists, and any AI estimate is labeled as one.
+- Body weight in lb; food in g.
+
+**Key features**
+
+- Pre-plan meals for any day and see that day's planned totals right away.
+- Default meals: a default breakfast, lunch and dinner fill every day automatically until changed, so nothing ever needs copying forward.
+- Conversational logging: photograph a meal, talk it through with Claude for a few turns, then say "push it" and Claude logs exactly the macros agreed in the conversation.
+- Every advantage over VeSync listed in the parity checklist.
+
+**How Claude Code should use this spec**
+
+1. Read the whole spec, then clone and inspect both candidate repos (next section).
+2. Pick the starting point, or a hybrid, and explain why against the decision criteria. Present the plan and wait for approval before writing code.
+3. Build in the phases listed at the end, confirming each works before starting the next.
+4. Ask when an open question blocks a decision; otherwise choose a sensible default and note it.
+
+## Starting point
+
+Fork one of two MIT-licensed projects: [eats](https://github.com/johnste/eats) or [nutrition-mcp](https://github.com/akutishevsky/nutrition-mcp). Claude Code chooses the one that fits these requirements best, or combines them (for example, one as the base with ideas or code ported from the other). Verify everything below against the current repos before deciding.
+
+|  | eats | nutrition-mcp |
+| --- | --- | --- |
+| What it is | Self-hosted tracker with a web app plus an MCP server | Remote MCP server; you use it through an AI chat |
+| Stack | TypeScript; Fastify + Drizzle + Postgres API; React/Vite/Tailwind SPA, installable as a PWA | TypeScript on Bun; Hono; Supabase (Postgres + auth) |
+| Web UI | Full app: Today, Add (search, barcode, new food), Trends | Landing and login pages; in-chat widgets only |
+| Food model | Foods stored per 100 g with serving sizes; log entries snapshot macros; goals append-only by date | Meals stored as a description plus totals; no per-food database |
+| Food data | Your foods, a Swedish government database (replace), Open Food Facts by barcode | USDA FoodData Central lookup, Open Food Facts by barcode |
+| Scanning | Barcode and nutrition-label scanning in the app | Barcode read from a photo or typed, in chat |
+| MCP tools | 6: search, log food, log dish, get day, move, delete | About 35: meals, saved meals, goals, water, weight, trends, patterns, CSV import, export |
+| Auth | Own OAuth server with dynamic client registration, plus a bearer passphrase for scripts | OAuth 2.0 for connectors; Supabase email/Google sign-in |
+| Agent guardrails | Refuses duplicate foods; edits limited to today and yesterday; agent can't see weight | Validated imports, duplicate-safe bulk writes |
+| Weight | Weight vs goal with 7-day average and projected goal date | Weight log, 7/14/30-day averages, trends |
+| Maturity | Small personal project (135 commits, 1 star) | Larger (521 commits, 57 stars, 27 forks) |
+| Hosting | Single Docker container (Coolify) | Docker; depends on a hosted Supabase project |
+
+**Decision criteria, in priority order**
+
+1. A real food database model (per-100 g foods, servings, recipes), since logging by grams, barcodes and recipe scaling all depend on it.
+2. A usable phone web app for the logging screen, dashboard and barcode camera.
+3. A standards-compliant remote MCP server that Claude, Gemini and Muse can all connect to.
+4. Effort to swap in the US data sources and add the scale integration.
+5. Fewest hosted dependencies, so it can run free on hardware Nick controls.
+
+**Guidance:** eats likely fits criteria 1, 2 and 5 better, since nutrition-mcp has no food entity or app UI. nutrition-mcp's broader tool set (trends, saved meals, water, import, export) is worth porting either way. This is a lean, not a decision.
+
+## Food logging
+
+Logging is search or scan, then weight in grams, then save. Every food source feeds one search box.
+
+**Food data sources** (searched together, ranked in this order)
+
+| Rank | Source | Covers | Cost and terms |
+| --- | --- | --- | --- |
+| 1 | Nick's own foods | Custom foods, scanned items, saved meals, recipes | Local |
+| 2 | [USDA FoodData Central](https://fdc.nal.usda.gov/) | Generic foods; branded grocery items with UPCs | Free API key |
+| 3 | [FatSecret Platform API](https://platform.fatsecret.com/platform-api), Basic tier | Fast food and restaurant chains, branded and generic foods | Free, 5,000 calls/day; attribution required |
+| 4 | [Open Food Facts](https://world.openfoodfacts.org/) | Barcode fallback for packaged products | Free; crowdsourced; ODbL |
+
+- Cache every external result locally; anything logged becomes one of Nick's foods so repeats never hit the network.
+- Don't depend on FatSecret Premier features (its barcode search and autocomplete). Nutritionix is out: paid plans start at $499/month.
+- Each food records its source and source ID so numbers can be traced.
+
+**Barcode scanning**
+
+- Full barcode capability is required, not a basic lookup.
+- Scan in the browser with a JavaScript library such as ZXing or html5-qrcode. Don't rely on the native BarcodeDetector API; iPhone Safari lacks it.
+- Formats: at least UPC-A, UPC-E, EAN-13 and EAN-8.
+- Three ways in: the camera, typing the digits, or sending a photo of the barcode to an AI assistant in chat (`lookup_barcode`).
+- Lookup order: Nick's foods, then USDA branded (by GTIN/UPC), then Open Food Facts. Results are cached so repeat scans work instantly and offline.
+- Unknown barcode: open a new-food form bound to that barcode, prefilled from a nutrition-label photo when available.
+- Scan-to-log in one flow: scan, confirm the food, take grams from the food scale or type them, save.
+- Continuous mode for scanning several items in a row, such as unpacking groceries or building a recipe.
+- Flashlight toggle for low light.
+- A food can have several barcodes (pack sizes, regional codes), and a wrong match can be reassigned.
+- Scan history lists recent scans for one-tap re-logging.
+
+**Logging**
+
+- Primary input is grams. Servings ("1 can = 142 g") are a display convenience on top.
+- One-tap re-log of saved meals. Nick eats the same lunch daily (canned fish, canned chicken, cottage cheese, sometimes eggs), so this must be fast.
+- Recipes: ingredients by weight plus the total cooked weight; log a portion by weight and get correct per-gram nutrition. Recipe scaling (double, halve) adjusts every ingredient.
+- Log for any date, including future days, with the day's totals visible immediately. VeSync hides future-day macros until food is marked eaten; don't copy that.
+- Customizable meal slots. Nick usually eats one meal around 4 PM, so don't force breakfast/lunch/dinner.
+- Notes on any entry and on any day.
+- When the food-scale integration is live, a "Use scale" button fills grams from the latest reading.
+
+**Meal planning**
+
+- Any entry is either planned or eaten. Planned entries count toward the day's planned totals the moment they're added, on any day, including future ones.
+- The day view shows planned, eaten and remaining side by side, in the order calories, fat, carbs, protein.
+- One tap marks planned food as eaten; the grams can be edited first.
+- A week view shows each day's planned totals against goals.
+
+**Default meals**
+
+- Set a default for each meal slot (for example breakfast, lunch, dinner). Defaults fill every day automatically: no copying, no date limit. This replaces the 5-day copy limit Nick ran into in VeSync.
+- Changing a default applies from that date forward; past days keep what they had.
+- Override or skip a default on a single day without changing the default.
+- Setting: defaults count as eaten automatically (on by default), or stay planned until confirmed.
+- Copying a meal or a day to other dates remains for one-offs, with no limit on the range.
+
+**Net carbs**
+
+- Net carbs = total carbs − fiber − allulose. Store allulose grams per food (Nick uses allulose).
+- Optionally subtract sugar alcohols with a per-food factor. Show net carbs alongside total carbs.
+
+**AI photo logging** (later phase)
+
+- Optional, using Nick's own vision API key (Claude or Gemini). The AI identifies foods and portions, matches them to database foods, and shows an editable review before saving. Anything without a database match is saved as a labeled estimate.
+
+## Tracking, goals and body weight
+
+The Today screen answers one question at a glance: how much is left of each goal, listed calories, fat, carbs, protein.
+
+**Nutrients**
+
+- Track at least 19 nutrients, matching VeSync: the US Nutrition Facts set (calories, fat, saturated fat, trans fat, cholesterol, sodium, carbs, fiber, total sugars, added sugars, protein, vitamin D, calcium, iron, potassium and similar), plus allulose and net carbs.
+- A goal can be set on any nutrient, as a target to reach or a limit to stay under.
+
+**Goals**
+
+- Goals are append-only with an effective-from date, so changing a target never rewrites past days.
+- Seed with Nick's current goal: 2,415 kcal, 55 g fat, 300 g carbs, 180 g protein.
+
+**Reports**
+
+- Daily, weekly and monthly reports: totals and averages vs goals, best and worst days, logging streaks.
+- Charts for calories and each macro over 7, 14, 30 and 90 days.
+- Export everything as CSV and JSON.
+
+**Body weight**
+
+- Weigh-ins arrive live from the Bluetooth bathroom scale (see Hardware), or by manual entry.
+- Show a trend line with a 7-day average, weekly rate of change, and progress toward a goal weight.
+- Store body-composition values when the scale provides them (impedance, body fat %, and so on).
+- Water tracking is optional (nutrition-mcp has it).
+
+## AI assistant access
+
+One remote MCP server plus a REST API lets Claude, Gemini and Meta Muse log food and read totals. All three connect from their own clouds, so the endpoint must be public HTTPS.
+
+| Client | How it connects | Notes |
+| --- | --- | --- |
+| Claude (claude.ai, mobile, Claude Code) | Custom connector to the MCP URL | OAuth for claude.ai; bearer token for Claude Code |
+| Gemini app | Custom app by MCP server URL, added in the Gemini web app | Needs standard MCP; dynamic client registration or a client ID and secret; Gemini confirms every write |
+| Meta Muse | Custom connector built by asking Muse in chat | Meta documents these against an API or CLI, so also provide REST with an OpenAPI spec and an API-key header |
+
+**Conversational logging** (key workflow)
+
+1. Nick sends Claude a photo of a meal, or describes it.
+2. Claude identifies the foods, looks them up with `search_foods` and `lookup_barcode`, and proposes items, grams and macros.
+3. They go back and forth for a few turns: correcting portions, swapping foods, adding the cooking oil.
+4. Nick says "push it". Only then does Claude call the logging tool.
+5. The server logs exactly the items, grams and macros agreed in the chat, with no recalculation or substitution, and returns the saved meal and the day's new totals for Claude to confirm.
+
+- Provide a `log_meal` tool that saves a whole meal in one call: a list of items, each either a database food ID with grams or explicit macros, so a mixed plate lands as one meal with its parts.
+- Nothing is written before the explicit go-ahead. The entry is marked as logged from a conversation.
+- The same flow must work from Gemini and Muse.
+
+**MCP server**
+
+- Streamable HTTP transport.
+- OAuth 2.1 with dynamic client registration and PKCE, plus a long-lived bearer token option for scripts and clients that can't do a browser sign-in.
+
+**Tools** (minimum set; port more from nutrition-mcp as useful)
+
+- `search_foods`, `get_food`, `create_food`, `lookup_barcode`
+- `log_food` (food ID + grams), `log_saved_meal`, `log_recipe_portion`, `log_dish` (one-off with explicit macros)
+- `get_day`, `get_summary` (date range), `update_entry`, `move_entry`, `delete_entry`
+- `get_goals`, `set_goals`
+- `log_weight`, `get_weight_trend`, `get_latest_scale_reading`
+
+**Guardrails**
+
+- `create_food` refuses a duplicate name and returns the matching IDs, so the assistant must search first (eats does this).
+- Assistants edit only today and yesterday by default; older days are read-only unless Nick enables it in settings.
+- Every write returns the saved entry and the day's new totals, in the order calories, fat, carbs, protein, so the assistant can confirm back.
+- Each entry records which client created it (web, Claude, Gemini, Muse, API).
+
+**REST API**
+
+- Same operations as the MCP tools, documented with an OpenAPI spec, authenticated by API key. The scale listener uses it too.
+
+## Hardware integration
+
+A small Bluetooth listener reads both Etekcity scales directly and posts readings to the app within seconds. No phone and no VeSync app are involved. This must be live; a daily batch sync is not acceptable.
+
+**Body weight scale** (Etekcity smart fitness scale; exact model to confirm from the label)
+
+- Use the [etekcity-esf551-ble](https://pypi.org/project/etekcity-esf551-ble/) Python library. It fully supports the ESF-551 and has experimental support for the ESF-24, ESF-17/18, FIT-8S, EFS-A591S and EFS-C651. The [Home Assistant integration](https://github.com/ronnnnnnnnnnnnn/etekcity_fitness_scale_ble) built on it is a working reference.
+- Post only final, stable readings, not the live values while someone is stepping on. Deduplicate repeats.
+- Some newer units use a different Bluetooth layout the library doesn't handle yet ([issue #54](https://github.com/ronnnnnnnnnnnnn/etekcity_fitness_scale_ble/issues/54)). If Nick's model fails, decode it the way that issue shows.
+
+**Food scale** (Etekcity smart nutrition scale, likely the ESN00; confirm)
+
+- Its Bluetooth protocol has been [reverse-engineered for reading weights](https://dev.to/hertzg/hacking-ble-kitchen-scale-55io). Read-only is enough.
+- Stream live grams to the open logging screen (WebSocket or server-sent events) so "Use scale" fills the weight.
+- Bluetooth generally allows one connection at a time; VeSync may need to be closed or unpaired once this works.
+
+**Where the listener runs** (Claude Code recommends)
+
+- Nick's always-on Windows 11 PC, which has Bluetooth. This is the first choice, at zero cost; phase 1 tests whether it reaches both scales.
+- Otherwise an ESP32 (about $5–10) or Raspberry Pi Zero 2 W (about $15) near the scales, posting over Wi-Fi.
+- Either way it authenticates to the REST API with a device token and reconnects on its own after drops or reboots.
+
+**Apple Health** (later, optional)
+
+- A web app can't write to Apple Health directly. If needed, use an iPhone Shortcut on a schedule (nutrition-mcp has a pattern for this) or a small native iOS app.
+
+## Data model and rules
+
+These rules keep history trustworthy; eats already follows the first three.
+
+- **Foods are stored per 100 g.** Servings are a separate table layered on top. Each food has a source, source ID, optional barcode and allulose grams.
+- **Log entries snapshot nutrients** at the moment of logging. Correcting a food later never changes past days.
+- **Goals are append-only** with an effective-from date.
+- **Recipes** hold ingredients with weights and a total cooked weight; nutrition per gram is derived. Saved meals are fixed sets of foods and grams.
+- **Weight entries** record source (scale, manual, assistant), timestamp, stable flag and any body-composition values.
+- **Every write records its origin** (web, Claude, Gemini, Muse, API, scale listener).
+- **Days are local to America/Chicago.**
+- **Macro order is fixed:** calories, fat, carbs, protein, everywhere.
+
+## Hosting, security and constraints
+
+Run it for $0 if possible, on a public HTTPS address: the AI clients need it, and phone browsers only allow camera barcode scanning over HTTPS.
+
+**Hosting options** (Claude Code recommends one)
+
+1. **Always-on Windows 11 PC** running the app (Docker or native) with a Cloudflare Tunnel on a subdomain of nickweseman.com. Keeps the scale listener and app on one machine. Nick is moving the domain's DNS to Cloudflare.
+2. **Small cloud host** (for example Fly.io, where an idle single machine costs little more than its disk), with the listener on the PC posting to it over HTTPS.
+
+**Security**
+
+- Single owner account; a second profile only if added later.
+- OAuth tokens and API keys stored hashed; rate-limit failed auth attempts.
+- Secrets in environment variables, never in the repo.
+- Automated daily database backup with at least 14 days kept.
+
+**Development environment**
+
+- Windows 11; Claude Code runs from PyCharm's terminal. uv isn't installed; Python work uses PyCharm's default project venv.
+- Install Node, Bun or Docker as the chosen fork needs, and say so up front.
+
+**Client**
+
+- Installable PWA on iPhone. Nick adds web apps to his home screen through Edge. Design mobile-first with large tap targets.
+
+## VeSync parity checklist
+
+The app is done when every item is ticked.
+
+- [ ] Large food database (VeSync uses about 1 million Nutritionix foods)
+- [ ] Custom foods
+- [ ] Barcode scanning
+- [ ] AI photo scan of a meal
+- [ ] Saved recipes, with scaling
+- [ ] Log food for future days
+- [ ] Weigh food in grams and get calories and nutrients
+- [ ] Units: g, oz, lb:oz, mL for water and milk
+- [ ] 19 nutrients with a goal on any of them
+- [ ] Daily, weekly and monthly reports
+- [ ] Body weight tracking with goals
+- [ ] Multiple user profiles
+- [ ] Share progress (export or a read-only link)
+- [ ] Apple Health sync (via Shortcut or native app)
+
+**Beats VeSync on**
+
+- [ ] Pre-planned meals with the day's totals visible immediately
+- [ ] Default meals per slot, so nothing needs copying forward (no 5-day copy limit)
+- [ ] Photo-and-discuss logging: talk a meal through with Claude, then log exactly what was agreed
+- [ ] Logging through Claude, Gemini and Muse
+- [ ] Net carbs (fiber and allulose subtracted)
+- [ ] Notes on entries and days
+- [ ] Weigh-ins that arrive without opening any app
+- [ ] Fast-food coverage
+
+## Out of scope
+
+- Showing nutrition on the food scale's own screen; the protocol for sending it was never decoded.
+- A native iOS app in the first version.
+- Paid nutrition APIs (Nutritionix, FatSecret Premier).
+
+## Phases
+
+Each phase ends with its exit criteria met and Nick's sign-off before the next starts.
+
+0. **Plan.** Inspect both repos, choose the fork (or hybrid), propose the architecture and hosting. Exit: Nick approves the plan.
+1. **Bluetooth feasibility on the always-on PC.** A standalone Python script (bleak) that scans for both Etekcity scales, identifies their models, and reads weights. Try the etekcity-esf551-ble library on the body scale and the published protocol on the food scale. If either fails, capture its traffic (nRF Connect, or an Android Bluetooth HCI log while VeSync is in use) and decode it. Exit: stable weights from both scales print on the PC, and the range from the PC to each scale is confirmed. If the PC can't reach a scale, decide on an ESP32 or Pi Zero 2 W near it.
+2. **Core app.** Fork set up with US data sources, foods per 100 g, logging by grams, custom foods, goals, Today screen, net carbs. Exit: Nick logs a full day by hand on his phone.
+3. **Barcode.** Everything in the barcode section. Exit: a week of groceries scans and logs without problems.
+4. **Planning and default meals.** Planned vs eaten, week view, default meals per slot. Exit: defaults fill a month of days automatically and planned totals show on future days.
+5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home.
+6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day.
+7. **Live body weight.** The phase 1 script becomes a service that posts stable weigh-ins to the app; weight trends. Exit: stepping on the scale shows the weight in the app within seconds, with no phone involved.
+8. **Live food scale.** Grams stream to the logging screen. Exit: "Use scale" fills the weight while food is on the scale.
+9. **Depth.** Recipes with scaling, saved meals, reports, notes, export. Exit: every VeSync parity item is ticked.
+10. **Extras.** Label and photo scanning in the app, Apple Health, second profile, as decided in Open questions.
+
+## Open questions
+
+- [ ] Exact model numbers of both Etekcity scales (on the label underneath).
+- [ ] Add a second profile for Erica, or single user only?
+- [ ] Hosting: home PC with Cloudflare Tunnel, or a cloud host?
+- [ ] Import history from VeSync, and does VeSync offer an export?
+- [ ] Is writing to Apple Health needed? Nick's bodyweight dashboard currently reads from Apple Health.
+- [ ] Final nutrient list, checked against VeSync's 19.
+
+## Sources
+
+- [eats](https://github.com/johnste/eats) · [nutrition-mcp](https://github.com/akutishevsky/nutrition-mcp)
+- [FatSecret Platform API](https://platform.fatsecret.com/platform-api) · [FatSecret editions and pricing](https://platform.fatsecret.com/api-editions)
+- [Calorie API: nutrition API pricing, Oct 2026](https://calorieapi.com/blog/best-food-nutrition-apis-2025)
+- [etekcity-esf551-ble on PyPI](https://pypi.org/project/etekcity-esf551-ble/) · [Etekcity Fitness Scale BLE for Home Assistant](https://github.com/ronnnnnnnnnnnnn/etekcity_fitness_scale_ble)
+- [Hacking the Etekcity BLE kitchen scale](https://dev.to/hertzg/hacking-ble-kitchen-scale-55io)
+- [Gemini Apps Help: custom apps](https://support.google.com/gemini/answer/17209137?hl=en-12) · [Muse custom connectors](https://tokenrip.com/blog/meta-muse-custom-connector)
+- [Etekcity ESN00 product page](https://etekcity.com/products/smart-nutrition-scale-esn00) · [VeSync on the App Store](https://apps.apple.com/us/app/vesync/id1289575311) · [VeSync on Google Play](https://play.google.com/store/apps/details?id=com.etekcity.vesyncplatform)
