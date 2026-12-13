@@ -6,6 +6,8 @@ import {
   rankSuggestions,
   round,
   usualAmount,
+  formatAmount,
+  type ExternalCandidate,
   type FoodResponse,
   type FoodSearchResponse,
   type Meal,
@@ -17,6 +19,7 @@ import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { BottomBar, BottomBarSpacer } from './BottomBar.tsx';
 import { Sheet } from './Sheet.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
+import { SourceCredit } from './SourceCredit.tsx';
 import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
 import { AddPlate, SEGMENT, WeighList, WeightsInput } from './WeighIn.tsx';
@@ -81,7 +84,8 @@ export function FoodPicker({
    * takes focus away from it, and the next food is the next thing you type.
    */
   const choose = (food: FoodResponse) => {
-    if (!weighIn.take(food, guesses)) {
+    // A food with no known weight cannot go on a weighed amount.
+    if (food.gramsUnknown || !weighIn.take(food, guesses)) {
       setPicked(food);
       return;
     }
@@ -173,15 +177,18 @@ export function FoodPicker({
   const profile = useProfile();
   // On until known to be off.
   const useOff = profile.data?.useOff ?? true;
+  // Any network source on: USDA, FatSecret, Open Food Facts.
+  const useRemote =
+    useOff || (profile.data?.useUsda ?? true) || (profile.data?.useFatsecret ?? true);
   const held = useQuery({
     queryKey: keys.search(typed, 'local'),
     queryFn: () => api.searchFoods(typed, 'local'),
     enabled: asking,
   });
   const remote = useQuery({
-    queryKey: keys.search(typed, 'off'),
-    queryFn: () => api.searchFoods(typed, 'off'),
-    enabled: asking && useOff,
+    queryKey: keys.search(typed, 'remote'),
+    queryFn: () => api.searchFoods(typed, 'remote'),
+    enabled: asking && useRemote,
   });
   // Nothing from the device until the source switches are known, or a food
   // from a source switched off could flash up.
@@ -223,6 +230,13 @@ export function FoodPicker({
       return null;
     },
     onSuccess: (food) => food && choose(food),
+  });
+
+  // A USDA or FatSecret hit is stored as a food when opened, then picked
+  // like any other.
+  const openExternal = useMutation({
+    mutationFn: (c: ExternalCandidate) => api.openExternal(c.source, c.sourceId),
+    onSuccess: (food) => choose(food),
   });
 
   const manual = () => navigate(`/foods/new?meal=${meal}&date=${date}`);
@@ -307,10 +321,11 @@ export function FoodPicker({
       local={found}
       localPending={held.isPending}
       localFailed={held.isError}
-      waiting={useOff && (held.isPending || remote.isPending)}
-      off={remote}
+      waiting={useRemote && (held.isPending || remote.isPending)}
+      remote={remote}
       onPickLocal={choose}
       onPickOff={(barcode) => resolve.mutate(barcode)}
+      onPickExternal={(c) => openExternal.mutate(c)}
       onAddManually={manual}
     />
   ) : (
@@ -347,9 +362,12 @@ export function FoodPicker({
 
   return (
     <>
-      {resolve.isPending && <Spinner label="Looking it up…" />}
+      {(resolve.isPending || openExternal.isPending) && <Spinner label="Looking it up…" />}
       {resolve.error instanceof ApiError && (
         <ErrorNote>{resolve.error.message}</ErrorNote>
+      )}
+      {openExternal.error instanceof ApiError && (
+        <ErrorNote>{openExternal.error.message}</ErrorNote>
       )}
       {addMany.error instanceof ApiError && (
         <ErrorNote>{addMany.error.message}</ErrorNote>
@@ -392,19 +410,22 @@ function SearchResults({
   localPending,
   localFailed,
   waiting,
-  off,
+  remote,
   onPickLocal,
   onPickOff,
+  onPickExternal,
   onAddManually,
 }: {
   local: FoodResponse[];
   localPending: boolean;
   localFailed: boolean;
-  /** Open Food Facts is on and has yet to answer. */
+  /** A network source is on and has yet to answer. */
   waiting: boolean;
-  off: UseQueryResult<FoodSearchResponse>;
+  /** USDA, FatSecret and Open Food Facts, in that order. */
+  remote: UseQueryResult<FoodSearchResponse>;
   onPickLocal: (f: FoodResponse) => void;
   onPickOff: (barcode: string) => void;
+  onPickExternal: (c: ExternalCandidate) => void;
   onAddManually: () => void;
 }) {
   // Only consulted when nothing was found: a search that worked does not
@@ -414,20 +435,40 @@ function SearchResults({
   if (waiting || (local.length === 0 && localPending)) return <Spinner />;
   if (local.length === 0 && localFailed)
     return <ErrorNote>Search failed. Try again.</ErrorNote>;
-  const candidates = off.data?.off ?? [];
-  const offUnavailable = off.isError || off.data?.offUnavailable;
+  const usda = remote.data?.usda ?? [];
+  const fatsecret = remote.data?.fatsecret ?? [];
+  const candidates = remote.data?.off ?? [];
+  const down = [
+    (remote.isError || remote.data?.usdaUnavailable) &&
+      (profile.data?.useUsda ?? true) &&
+      'USDA',
+    (remote.isError || remote.data?.fatsecretUnavailable) &&
+      (profile.data?.useFatsecret ?? true) &&
+      'FatSecret',
+    (remote.isError || remote.data?.offUnavailable) && (profile.data?.useOff ?? true) &&
+      'Open Food Facts',
+  ].filter((s): s is string => typeof s === 'string');
 
   const kept = local.filter((f) => !f.oneOff);
   const dishes = local.filter((f) => f.oneOff);
-  const nothing = local.length === 0 && candidates.length === 0;
+  const nothing =
+    local.length === 0 &&
+    usda.length === 0 &&
+    fatsecret.length === 0 &&
+    candidates.length === 0;
+  const allOff =
+    profile.data &&
+    !profile.data.useOff &&
+    profile.data.useUsda === false &&
+    profile.data.useFatsecret === false;
   if (nothing)
     return (
       <Empty title="No matches">
         <p className="mb-3">Try a shorter search, or enter it yourself.</p>
-        {profile.data && !profile.data.useOff && (
+        {allOff && (
           <p className="text-faint mb-3 text-xs">
-            Open Food Facts is switched off in Settings, so this searched only your
-            own foods.
+            The food databases are switched off in Settings, so this searched only
+            your own foods.
           </p>
         )}
         {/* Offered here as well as in the bar, because a search that found
@@ -444,6 +485,11 @@ function SearchResults({
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">Your foods</h2>
           <FoodList foods={kept} onPick={onPickLocal} />
+          {kept.some((f) => f.source === 'fatsecret') && (
+            <div className="mt-1 px-1">
+              <SourceCredit source="fatsecret" />
+            </div>
+          )}
         </section>
       )}
       {/* Only ever when nothing kept matched: the server sends them then. */}
@@ -453,6 +499,24 @@ function SearchResults({
             Dishes you logged once
           </h2>
           <FoodList foods={dishes} onPick={onPickLocal} />
+        </section>
+      )}
+      {usda.length > 0 && (
+        <section>
+          <h2 className="text-muted mb-2 text-[13px] font-medium">USDA</h2>
+          <CandidateList candidates={usda} onPick={onPickExternal} />
+          <div className="mt-1 px-1">
+            <SourceCredit source="usda" />
+          </div>
+        </section>
+      )}
+      {fatsecret.length > 0 && (
+        <section>
+          <h2 className="text-muted mb-2 text-[13px] font-medium">FatSecret</h2>
+          <CandidateList candidates={fatsecret} onPick={onPickExternal} />
+          <div className="mt-1 px-1">
+            <SourceCredit source="fatsecret" />
+          </div>
         </section>
       )}
       {candidates.length > 0 && (
@@ -473,12 +537,34 @@ function SearchResults({
           </ul>
         </section>
       )}
-      {offUnavailable && (
+      {down.length > 0 && (
         <p className="text-faint text-xs">
-          Open Food Facts didn't respond, so only your own foods are shown.
+          {down.join(', ')} didn't respond, so {down.length === 1 ? 'its' : 'their'}{' '}
+          foods are missing here.
         </p>
       )}
     </div>
+  );
+}
+
+/** USDA or FatSecret hits: not stored yet, so tapping one opens it first. */
+function CandidateList({
+  candidates,
+  onPick,
+}: {
+  candidates: ExternalCandidate[];
+  onPick: (c: ExternalCandidate) => void;
+}) {
+  return (
+    <ul className="divide-line divide-y">
+      {candidates.map((c) => (
+        <li key={`${c.source}:${c.sourceId}`}>
+          <button type="button" onClick={() => onPick(c)} className={ROW}>
+            <FoodName name={c.name} brand={c.brand} />
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -537,8 +623,13 @@ function QuantitySheet({
   // A food with a portion saved is nearly always eaten by the portion -- one
   // slice, one tub, one scoop -- so offer that. 100 g is the fallback for
   // foods that have no portion worth naming.
+  // A food with no known weight is counted in servings, its nominal 100 g
+  // never shown: the field then holds servings, not grams.
+  const byServing = food.gramsUnknown;
   const [grams, setGrams] = useState(
-    food.servings[0]
+    byServing
+      ? '1'
+      : food.servings[0]
       ? String(round(food.servings[0].grams))
       : // A dish has no portions, but it has the weight it was logged at.
         food.oneOff && food.usualGrams
@@ -551,7 +642,7 @@ function QuantitySheet({
    * you type it. Typing grams yourself leaves portions behind.
    */
   const [portion, setPortion] = useState<{ id: string; count: string } | null>(
-    food.servings[0] ? { id: food.servings[0].id, count: '1' } : null,
+    !byServing && food.servings[0] ? { id: food.servings[0].id, count: '1' } : null,
   );
   const serving = food.servings.find((s) => s.id === portion?.id);
   const { add } = useLogMutations(date);
@@ -574,9 +665,11 @@ function QuantitySheet({
     setCount(String(next));
   };
 
-  const value = Number.parseFloat(grams.replace(',', '.'));
-  const valid = Number.isFinite(value) && value > 0;
-  const factor = valid ? value / 100 : 0;
+  const typedValue = Number.parseFloat(grams.replace(',', '.'));
+  const valid = Number.isFinite(typedValue) && typedValue > 0;
+  // Always grams from here on: n servings of a grams-unknown food is n x 100.
+  const value = valid ? (byServing ? typedValue * 100 : typedValue) : 0;
+  const factor = value / 100;
 
   return (
     <Sheet
@@ -586,7 +679,7 @@ function QuantitySheet({
     >
       <div className="space-y-4">
         <Field
-          label="Amount"
+          label={byServing ? 'Servings' : 'Amount'}
           value={grams}
           onChange={(e) => {
             setGrams(e.target.value);
@@ -596,7 +689,7 @@ function QuantitySheet({
           // nudge up or down from, while typing replaces it outright.
           autoSelect
           inputMode="decimal"
-          suffix="g"
+          suffix={byServing ? (typedValue === 1 ? 'serving' : 'servings') : 'g'}
           autoFocus
           invalid={grams !== '' && !valid}
         />
@@ -604,7 +697,7 @@ function QuantitySheet({
         {/* The chosen portion counts itself: step it with − and +, or tap
             the number and type one -- 2, or 1,5 for half again. The others
             stay plain chips; tapping one switches to it, at one. */}
-        {food.servings.length > 0 && (
+        {!byServing && food.servings.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             {food.servings.map((s) =>
               serving?.id === s.id && portion ? (
@@ -667,7 +760,7 @@ function QuantitySheet({
               ? 'Enter an amount'
               : serving && counted !== 1
                 ? `In ${round(counted)} × ${serving.label} · ${round(value)} g`
-                : `In ${round(value)} g`}
+                : `In ${formatAmount(value, byServing)}`}
           </p>
           <dl className="figure grid grid-cols-4 gap-2 text-center">
             {(
@@ -691,7 +784,8 @@ function QuantitySheet({
           {/* The basis for the figures above. Without it there is no way to
               tell whether 297 kcal is the food or the portion. */}
           <p className="text-faint nums border-line border-t pt-2 text-center text-[11px]">
-            Per 100 g: {Math.round(food.kcal100g)} kcal · {round(food.fat100g)} g fat ·{' '}
+            {byServing ? 'Per serving (weight unknown)' : 'Per 100 g'}:{' '}
+            {Math.round(food.kcal100g)} kcal · {round(food.fat100g)} g fat ·{' '}
             {round(food.carbs100g)} g carbs (net {round(netCarbsPer100g(food))} g) ·{' '}
             {round(food.protein100g)} g protein
             {food.estimated && (
@@ -701,6 +795,9 @@ function QuantitySheet({
               </>
             )}
           </p>
+          <div className="text-center">
+            <SourceCredit source={food.source} />
+          </div>
         </div>
 
         {add.error instanceof ApiError && <ErrorNote>{add.error.message}</ErrorNote>}

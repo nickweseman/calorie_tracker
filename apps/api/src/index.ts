@@ -10,7 +10,9 @@ import { createDb, type Database } from './db/client.ts';
 import { invites, users } from './db/schema.ts';
 import { runMigrations } from './db/migrate.ts';
 import { loadEnv } from './env.ts';
+import { createFatSecretClient } from './lib/fatsecret.ts';
 import { createOffClient } from './lib/off.ts';
+import { createUsdaClient } from './lib/usda.ts';
 import { purgeExpiredSessions } from './lib/auth.ts';
 import { pruneOauth } from './lib/oauth.ts';
 
@@ -57,7 +59,21 @@ const webDist =
 
 const off = createOffClient({ userAgent: env.OFF_USER_AGENT });
 
-const app = await buildApp({ db, off, env: { ...env, WEB_DIST: webDist } });
+// The US food sources are optional: a missing key leaves that source out.
+const usda = env.USDA_API_KEY ? createUsdaClient({ apiKey: env.USDA_API_KEY }) : null;
+const fatsecret =
+  env.FATSECRET_CLIENT_ID && env.FATSECRET_CLIENT_SECRET
+    ? createFatSecretClient({
+        clientId: env.FATSECRET_CLIENT_ID,
+        clientSecret: env.FATSECRET_CLIENT_SECRET,
+      })
+    : null;
+
+const app = await buildApp({ db, off, usda, fatsecret, env: { ...env, WEB_DIST: webDist } });
+
+if (!usda) app.log.info('USDA_API_KEY not set: USDA FoodData Central is left out of search');
+if (!fatsecret)
+  app.log.info('FATSECRET_CLIENT_ID/SECRET not set: FatSecret is left out of search');
 
 const oauthSweep = setInterval(
   () =>

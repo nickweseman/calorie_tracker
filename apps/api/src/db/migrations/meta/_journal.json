@@ -127,6 +127,13 @@
       "when": 1797190777499,
       "tag": "0017_goals_targets",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797191522969,
+      "tag": "0018_usda_fatsecret",
+      "breakpoints": true
     }
   ]
 }

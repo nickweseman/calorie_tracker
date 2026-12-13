@@ -1,3 +1,4 @@
+import type { FoodSource } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button, Disclosure, ErrorNote, EstimatedMark } from './ui.tsx';
@@ -109,5 +110,10 @@ export function DuplicatesCard() {
   );
 }
 
-const sourceLabel = (source: 'off' | 'custom') =>
-  source === 'off' ? 'Open Food Facts' : 'Added by you';
+const SOURCE_LABELS: Record<FoodSource, string> = {
+  custom: 'Added by you',
+  usda: 'USDA',
+  fatsecret: 'FatSecret',
+  off: 'Open Food Facts',
+};
+const sourceLabel = (source: FoodSource) => SOURCE_LABELS[source];

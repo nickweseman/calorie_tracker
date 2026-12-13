@@ -9,6 +9,7 @@ import { useDeferredValue, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { BottomBar, BottomBarSpacer } from '../components/BottomBar.tsx';
 import { DuplicatesCard } from '../components/DuplicatesCard.tsx';
+import { SourceCredit } from '../components/SourceCredit.tsx';
 import { FoodName, ROW } from '../components/FoodRow.tsx';
 import { Sheet } from '../components/Sheet.tsx';
 import { Button, Empty, ErrorNote, Spinner, StatusIcon } from '../components/ui.tsx';
@@ -30,7 +31,7 @@ const FILTERS: { key: Filter; label: string; keep: (f: MyFoodResponse) => boolea
       label: 'Unused',
       keep: (f) => !f.hidden && !isShared(f) && f.entries === 0,
     },
-    // From Open Food Facts: can be put away or merged, not changed.
+    // From USDA, FatSecret or Open Food Facts: can be put away or merged, not changed.
     { key: 'shared', label: 'Shared', keep: (f) => !f.hidden && isShared(f) },
     // Put away: kept for the days that point at them, out of every picker.
     { key: 'hidden', label: 'Hidden', keep: (f) => f.hidden },
@@ -460,6 +461,11 @@ export function Foods() {
                 </li>
               ))}
             </ul>
+          )}
+          {shown.some((f) => f.source === 'fatsecret') && (
+            <div className="mt-2 px-1">
+              <SourceCredit source="fatsecret" />
+            </div>
           )}
         </>
       )}

@@ -17,6 +17,7 @@ import type {
   MyFoodResponse,
   Meal,
   ProfileBody,
+  ExternalSource,
   SuggestResponse,
   UserResponse,
 } from '@eats/shared';
@@ -126,7 +127,7 @@ export const api = {
   ) => send<LogEntryResponse>('PATCH', `/log/${id}`, body),
   deleteEntry: (id: string) => send<{ ok: boolean }>('DELETE', `/log/${id}`),
 
-  searchFoods: (q: string, part: 'local' | 'off') =>
+  searchFoods: (q: string, part: 'local' | 'remote') =>
     get<FoodSearchResponse>(`/foods/search?q=${encodeURIComponent(q)}&part=${part}`),
   recentFoods: (meal?: Meal) =>
     get<FoodResponse[]>(`/foods/recent${meal ? `?meal=${meal}` : ''}`),
@@ -137,6 +138,9 @@ export const api = {
     ),
   barcode: (code: string) => get<BarcodeLookupResponse>(`/foods/barcode/${code}`),
   food: (id: string) => get<FoodResponse>(`/foods/${id}`),
+  /** A USDA or FatSecret search hit, stored as a food and returned. */
+  openExternal: (source: ExternalSource, sourceId: string) =>
+    send<FoodResponse>('POST', '/foods/external', { source, sourceId }),
   myFoods: () => get<MyFoodResponse[]>('/foods/mine'),
   deleteFood: (id: string) => send<{ ok: true }>('DELETE', `/foods/${id}`),
   createFood: (body: CreateFoodBody) => send<FoodResponse>('POST', '/foods', body),

@@ -31,13 +31,27 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        `packages/shared/src/days.ts`, Postgres session TimeZone) (migration 0017).
        Known gaps: within-day times on the web (timeline minutes, meal guess) still use the device
        clock; `origin` records the creator and isn't changed by later edits.
-  - Left: USDA FDC + FatSecret Basic search and caching (incl. the grams-unknown rule for restaurant
-    items, `docs/data-model.md`); Today screen per SPEC (remaining per goal, calories/fat/carbs/protein);
-    body weight shown in lb; app branding ("Eats" → the user's app name, not yet chosen: default
-    "Calorie Tracker"); then the user logs a full day on the phone (needs the app reachable from the
-    phone: on the LAN via `http://<PC-IP>:3000` for now; HTTPS/camera comes with Phase 5).
-- **API keys:** USDA FDC and FatSecret Basic are in `.env` and both work. The FatSecret allowlist has the
-  home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
+    6. USDA FoodData Central + FatSecret Basic as sources (migration 0018): `apps/api/src/lib/usda.ts`,
+       `fatsecret.ts`, `sources.ts` (unified search: own → USDA → FatSecret → OFF, dedupe, 10-min
+       in-memory cache, opened hits upserted by (source, source_id)); barcode order own → USDA Branded
+       GTIN → OFF; grams-unknown restaurant items logged by servings; "Powered by fatsecret" / USDA
+       credits; per-user source toggles; MCP `get_food` and `lookup_barcode` added. Smoke-tested with
+       the real keys (cottage cheese, Chick-fil-A sandwich, Big Mac, UPC 041196891072 all found).
+       Known gaps: FatSecret "oz" servings treated as weight oz (liquids ~4% off); search hits in the
+       web list show name/brand only (no per-100 g line); some OFF products can get duplicate portions on
+       refresh; grams-unknown foods skip the weigh-first plate flow.
+  - **Next (fresh session): the Phase 2 exit test.** Make the app reachable from the phone on the LAN
+    (build the web app, run the API with `WEB_DIST=apps/web/dist`, `--host 0.0.0.0` / bind all
+    interfaces, Windows firewall rule for port 3000 on the Private profile only, `http://<PC-IP>:3000`;
+    HTTPS and the barcode camera come with Phase 5), have the user register with
+    `INVITE_BOOTSTRAP_CODE`, then the user logs a full day by hand. Fix what that turns up. Nothing in the
+    web UI has been checked on a phone yet; the Phase 2 screens were only checked in the desktop browser
+    pane (Settings goals, Today remaining) or not at all (source search sections, servings input).
+  - Deferred by the user to save usage (do later, small): body weight shown in lb (still kg in the UI);
+    app name ("Eats" in the UI and `@eats/*` package names; default "Calorie Tracker" unless the user
+    picks one).
+- **API keys:** USDA FDC and FatSecret Basic are in `.env` and both work (a missing key just disables
+  that source, logged at startup). The FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
   console). **FatSecret Basic covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell found with
   full labels); some items have no gram weight (see data-model.md).
 - Open questions are at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a

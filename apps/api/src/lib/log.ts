@@ -63,7 +63,8 @@ type EntryRow = typeof logEntries.$inferSelect;
 /** An entry as the API returns it, nutrients in canonical order. */
 export function toEntryResponse(
   entry: EntryRow,
-  food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'estimated' | 'oneOff'>,
+  food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'estimated' | 'oneOff'> &
+    Partial<Pick<FoodRow, 'gramsUnknown'>>,
 ): DayEntry {
   return {
     ...pickNutrients(entry),
@@ -80,6 +81,7 @@ export function toEntryResponse(
       brand: food.brand,
       estimated: food.estimated,
       oneOff: food.oneOff,
+      gramsUnknown: food.gramsUnknown ?? false,
     },
   };
 }
@@ -175,6 +177,7 @@ export type DayEntry = NutrientsWithNet & {
     brand: string | null;
     estimated: boolean;
     oneOff: boolean;
+    gramsUnknown?: boolean;
   };
 };
 

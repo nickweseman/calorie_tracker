@@ -8,9 +8,9 @@ import {
   foodSearchQuery,
   duplicateGroupResponse,
   foodSearchResponse,
-  hasNutrition,
   mealSchema,
   mergeFoodsBody,
+  openExternalBody,
   bulkFoodsBody,
   bulkFoodsResponse,
   suggestQuery,
@@ -37,35 +37,33 @@ const MERGE_ERRORS: Record<MergeFailure, [400 | 404, string]> = {
   'source-not-yours': [
     400,
     'Only a food you added can be merged away. Shared entries from ' +
-      'Open Food Facts can be kept, not removed.',
+      'Open Food Facts, USDA or FatSecret can be kept, not removed.',
   ],
 };
-import { foods, foodServings, logEntries, foodHides } from '../db/schema.ts';
+import { foods, foodServings, logEntries } from '../db/schema.ts';
 import {
-  findByBarcode,
   companionFoods,
   foodSources,
   forPicking,
   myFoods,
   insertCustomFood,
-  isStale,
   knownBrands,
   recentFoods,
   recordFoodView,
   searchLocal,
   suggestionStats,
   toFoodResponse,
-  upsertOffFood,
   withServings,
   visibleTo,
 } from '../lib/foods.ts';
-import { OffUnavailableError } from '../lib/off.ts';
+import { ExternalUnavailableError } from '../lib/external.ts';
+import { lookupBarcode, openExternal, searchExternal } from '../lib/sources.ts';
 
 const barcodeParam = z.object({ code: z.string().regex(/^\d{6,14}$/) });
 const idParam = z.object({ id: z.uuid() });
 
 export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
-  const { db, off } = deps;
+  const { db, off, usda, fatsecret } = deps;
   const r = app.withTypeProvider<ZodTypeProvider>();
 
   r.get(
@@ -73,14 +71,16 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     { schema: { querystring: foodSearchQuery, response: { 200: foodSearchResponse } } },
     async (req) => {
       const user = await requireUser(req);
-      const { q, limit, part } = req.query;
+      const { q, limit } = req.query;
+      // 'off' is the older name for the network half.
+      const part = req.query.part === 'off' ? 'remote' : req.query.part;
 
       const sources = await foodSources(db, user.id);
       const localRows = await searchLocal(db, user.id, q, limit, sources);
       // Nothing kept matches: the dishes you logged once might. The same dish
       // logged three times is offered once, the latest.
       const dishes =
-        part !== 'off' && localRows.length === 0
+        part !== 'remote' && localRows.length === 0
           ? (await searchLocal(db, user.id, q, 50, sources, true, true))
               .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
               .filter(
@@ -92,34 +92,58 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               .slice(0, limit)
           : [];
       const local =
-        part === 'off' ? [] : await forPicking(db, user.id, [...localRows, ...dishes]);
-      if (part === 'local') return { local, off: [], offUnavailable: false };
+        part === 'remote' ? [] : await forPicking(db, user.id, [...localRows, ...dishes]);
+      const none = {
+        usda: [],
+        fatsecret: [],
+        off: [],
+        usdaUnavailable: false,
+        fatsecretUnavailable: false,
+        offUnavailable: false,
+      };
+      if (part === 'local') return { local, ...none };
 
-      // Don't offer a remote result we already hold locally.
-      const seen = new Set(localRows.map((f) => f.barcode).filter(Boolean));
-      // Nor one this user has put away: it would be back by the other door.
-      const put = await db
-        .select({ barcode: foods.barcode })
-        .from(foodHides)
-        .innerJoin(foods, eq(foods.id, foodHides.foodId))
-        .where(eq(foodHides.userId, user.id));
-      for (const { barcode } of put) if (barcode) seen.add(barcode);
+      // USDA, FatSecret, Open Food Facts: ranked in that order, without what
+      // is already held here (localRows) or put away.
+      const external = await searchExternal(
+        db,
+        user.id,
+        q,
+        limit,
+        { off, usda, fatsecret },
+        sources,
+        localRows,
+        req.log,
+      );
+      return { local, ...external };
+    },
+  );
 
-      let offHits: { barcode: string; name: string; brand: string | null }[] = [];
-      let offUnavailable = false;
-      // Switched off means not asked, not asked-and-ignored: no request
-      // leaves the server at all.
-      if (!sources.useOff) return { local, off: offHits, offUnavailable };
+  /**
+   * Open a USDA or FatSecret search hit: it is stored as a food (or found
+   * already stored) and returned like any other, ready to log.
+   */
+  r.post(
+    '/external',
+    {
+      schema: {
+        body: openExternalBody,
+        response: { 200: foodResponse, 404: errorResponse, 503: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const { source, sourceId } = req.body;
+      let food;
       try {
-        offHits = (await off.search(q, limit)).filter((c) => !seen.has(c.barcode));
+        food = await openExternal(db, { off, usda, fatsecret }, source, sourceId);
       } catch (err) {
-        // Losing Open Food Facts must not take local search down with it.
-        if (!(err instanceof OffUnavailableError)) throw err;
-        offUnavailable = true;
-        req.log.warn({ err }, 'open food facts search unavailable');
+        if (!(err instanceof ExternalUnavailableError)) throw err;
+        return reply.status(503).send({ error: err.message });
       }
-
-      return { local, off: offHits, offUnavailable };
+      if (!food) return reply.status(404).send({ error: 'No such food at that source.' });
+      await recordFoodView(db, user.id, food.id);
+      return food;
     },
   );
 
@@ -317,81 +341,23 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const { code } = req.params;
-
-      // Every path that answers from our own table answers the same way.
-      type Cached = NonNullable<Awaited<ReturnType<typeof findByBarcode>>>;
-      const serveCached = async (food: Cached) => {
-        const servings = await db
-          .select()
-          .from(foodServings)
-          .where(eq(foodServings.foodId, food.id));
-        await recordFoodView(db, user.id, food.id);
-        return { status: 'ok' as const, food: toFoodResponse(food, servings) };
-      };
-
-      // Serve from our own table unless the cached copy has aged out -- or
-      // has nothing in it. A row of zeros is what we stored the last time Open
-      // Food Facts had no nutrition for this barcode; somebody may have filled
-      // it in since, and if not we are no worse off asking.
-      const cached = await findByBarcode(db, code);
-      const usableCache = cached && hasNutrition(cached) ? cached : null;
-      if (usableCache && !isStale(usableCache.offFetchedAt)) {
-        return serveCached(usableCache);
-      }
-
-      // With Open Food Facts switched off a barcode can still match something
-      // already in the table -- including a copy that has aged out, since a
-      // stale local answer beats refusing one. Beyond that there is nowhere
-      // to look, so offer manual entry with the barcode attached.
-      if (!(await foodSources(db, user.id)).useOffBarcode) {
-        if (usableCache) {
-          return serveCached(usableCache);
-        }
-        return {
-          status: 'incomplete' as const,
-          prefill: {
-            barcode: code,
-            name: '',
-            brand: null,
-            servingG: null,
-            // A marker the form recognises, not a field that is missing:
-            // nothing was asked, so nothing is known to be missing.
-            missing: ['lookup switched off'],
-          },
-        };
-      }
-
-      let product;
-      try {
-        product = await off.product(code);
-      } catch (err) {
-        if (!(err instanceof OffUnavailableError)) throw err;
-        // A stale local copy beats no answer at all -- an empty one does not.
-        if (usableCache) {
-          return serveCached(usableCache);
-        }
-        return reply.status(503).send({ error: err.message });
-      }
-
-      if (product.status === 'not_found') {
+      // Your own foods, then USDA Branded by GTIN, then Open Food Facts.
+      const result = await lookupBarcode(
+        db,
+        user.id,
+        req.params.code,
+        { off, usda, fatsecret },
+        await foodSources(db, user.id),
+      );
+      if (result.status === 'not_found')
         return reply.status(404).send({ error: 'No product with that barcode.' });
+      if (result.status === 'unavailable')
+        return reply.status(503).send({ error: result.message });
+      if (result.status === 'ok') {
+        await recordFoodView(db, user.id, result.food.id);
+        return { status: 'ok' as const, food: result.food };
       }
-      if (product.status === 'incomplete') {
-        return {
-          status: 'incomplete' as const,
-          prefill: {
-            barcode: product.barcode,
-            name: product.name,
-            brand: product.brand,
-            servingG: product.servingG,
-            missing: product.missing,
-          },
-        };
-      }
-      const food = await upsertOffFood(db, product);
-      await recordFoodView(db, user.id, food.id);
-      return { status: 'ok' as const, food };
+      return { status: 'incomplete' as const, prefill: result.prefill };
     },
   );
 

@@ -332,7 +332,12 @@ function AgentAccessCard() {
  * None of this touches what you have already eaten: an entry keeps the
  * macros it was logged with, and recents are not filtered by source.
  */
-type SourcePatch = { useOff?: boolean; useOffBarcode?: boolean };
+type SourcePatch = {
+  useOff?: boolean;
+  useOffBarcode?: boolean;
+  useUsda?: boolean;
+  useFatsecret?: boolean;
+};
 
 function FoodSourcesCard() {
   const qc = useQueryClient();
@@ -350,6 +355,8 @@ function FoodSourcesCard() {
         targetWeightKg: p.targetWeightKg,
         useOff: p.useOff,
         useOffBarcode: p.useOffBarcode,
+        useUsda: p.useUsda ?? true,
+        useFatsecret: p.useFatsecret ?? true,
         ...patch,
       });
     },
@@ -362,17 +369,33 @@ function FoodSourcesCard() {
 
   const useOff = profile.data?.useOff ?? true;
   const useOffBarcode = profile.data?.useOffBarcode ?? true;
-  const on = [useOff, useOffBarcode].filter(Boolean).length;
+  const useUsda = profile.data?.useUsda ?? true;
+  const useFatsecret = profile.data?.useFatsecret ?? true;
+  const on = [useUsda, useFatsecret, useOff, useOffBarcode].filter(Boolean).length;
   const busy = !profile.data || save.isPending;
 
   return (
     <Disclosure
       title="Food sources"
-      hint={on === 2 ? undefined : `${on} of 2 on`}
+      hint={on === 4 ? undefined : `${on} of 4 on`}
       description="Where Eats looks besides your own foods. Food you have already logged is unaffected."
     >
       <p className="text-muted mb-1 text-[13px] font-medium">In search</p>
       <div className="mb-4 space-y-1">
+        <Toggle
+          label="USDA FoodData Central"
+          hint="Generic foods and US branded groceries. Also looks up barcodes. Off means nothing is sent to it."
+          checked={useUsda}
+          disabled={busy}
+          onChange={(next) => save.mutate({ useUsda: next })}
+        />
+        <Toggle
+          label="FatSecret"
+          hint="Restaurant chains and brands. Off means search sends nothing to it; foods you have opened or logged still turn up."
+          checked={useFatsecret}
+          disabled={busy}
+          onChange={(next) => save.mutate({ useFatsecret: next })}
+        />
         <Toggle
           label="Open Food Facts"
           hint="Branded products. Off means search sends nothing to it; products you have scanned or logged still turn up."
@@ -848,6 +871,8 @@ function ProfileCard() {
         // the whole profile would otherwise reset them whenever this is saved.
         useOff: profile.data?.useOff ?? true,
         useOffBarcode: profile.data?.useOffBarcode ?? true,
+        useUsda: profile.data?.useUsda ?? true,
+        useFatsecret: profile.data?.useFatsecret ?? true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.profile });

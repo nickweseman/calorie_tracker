@@ -38,7 +38,11 @@ export function EntrySheet({
   date: string;
   onClose: () => void;
 }) {
-  const [grams, setGrams] = useState(String(round(entry.grams)));
+  // A food with no known weight is edited in servings: grams / 100.
+  const byServing = entry.food.gramsUnknown ?? false;
+  const [grams, setGrams] = useState(
+    String(byServing ? round(entry.grams / 100, 2) : round(entry.grams)),
+  );
   const [guessed, setGuessed] = useState(entry.gramsEstimated);
   /** A new amount is taken as weighed, until you say it is not. */
   const changeGrams = (next: string) => {
@@ -65,9 +69,11 @@ export function EntrySheet({
     queryFn: () => api.food(entry.food.id),
   });
 
-  const value = Number.parseFloat(grams.replace(',', '.'));
-  const valid = Number.isFinite(value) && value > 0;
-  const factor = valid ? value / 100 : 0;
+  const typedValue = Number.parseFloat(grams.replace(',', '.'));
+  const valid = Number.isFinite(typedValue) && typedValue > 0;
+  // Always grams from here on.
+  const value = valid ? (byServing ? typedValue * 100 : typedValue) : 0;
+  const factor = value / 100;
   const moved = loggedOn !== entry.loggedOn;
   const busy = update.isPending || copy.isPending;
 
@@ -89,15 +95,15 @@ export function EntrySheet({
           <p className="text-faint -mt-2 text-[12px]">Logged via {originLabel(entry.origin)}</p>
         )}
         <Field
-          label="Amount"
+          label={byServing ? 'Servings' : 'Amount'}
           value={grams}
           onChange={(e) => changeGrams(e.target.value)}
           inputMode="decimal"
-          suffix="g"
+          suffix={byServing ? (typedValue === 1 ? 'serving' : 'servings') : 'g'}
           invalid={grams !== '' && !valid}
         />
 
-        {(food.data?.servings.length ?? 0) > 0 && (
+        {!byServing && (food.data?.servings.length ?? 0) > 0 && (
           <div className="flex flex-wrap gap-2">
             {food.data?.servings.map((s) => (
               <button

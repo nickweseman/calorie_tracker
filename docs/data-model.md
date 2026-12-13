@@ -54,6 +54,22 @@ removed. Search ranks in that order (SPEC → Food logging). Each food records `
 (source, source_id). External results are cached as foods when logged or opened, so repeats never hit
 the network.
 
+How the code does it (2026-12-13): clients in `apps/api/src/lib/usda.ts` and `fatsecret.ts`, joined
+up in `lib/sources.ts` (search, opening a hit, barcode order) for both REST and MCP.
+- `foods.source_id` with a unique (source, source_id) constraint (nulls are distinct, so custom foods
+  never collide); OFF rows carry their barcode there, backfilled by migration 0018.
+- USDA: nutrients by nutrient number, per 100 g (Branded included); energy 208, else Atwater 958/957;
+  vitamin D 328 (mcg), else 324 (IU / 40). The Branded label serving (g or ml) and FNDDS/SR portions
+  become servings. Barcodes: exact gtinUpc match, tried as scanned and as 12/13/14 digits. A GTIN that
+  USDA files under two fdcIds is kept on the first row only (barcodes stay unique per source).
+- FatSecret v4: calcium, iron, sodium, cholesterol, potassium in mg and vitamin D in mcg (checked
+  live: a Big Mac's calcium 120 / iron 4.00 match its label in mg). A metric serving of g, ml (as g)
+  or oz (28.35 g) gives per 100 g; error 21 (IP not on the key's allowlist) warns once and leaves
+  FatSecret out of search.
+- Searches (all three network sources) are cached in memory ~10 minutes per query; USDA barcode
+  misses ~5 minutes; foods opened are cached as rows and refreshed after 30 days.
+- Per-user toggles `use_usda`, `use_fatsecret` (Settings → Food sources), like `use_off`.
+
 ### Foods with no gram weight (restaurant items)
 FatSecret Basic covers the chains (checked 2026-12-13: Chick-fil-A, McDonald's, Chipotle, Taco Bell all
 found with full labels: sodium, fiber, sugars, added sugars, cholesterol), but some items give only

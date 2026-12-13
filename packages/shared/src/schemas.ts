@@ -69,6 +69,10 @@ export const profileBody = z.object({
   useOff: z.boolean(),
   /** Look a scanned barcode up in Open Food Facts. */
   useOffBarcode: z.boolean(),
+  /** USDA FoodData Central in search and barcode lookups. Optional: unsent keeps it. */
+  useUsda: z.boolean().optional(),
+  /** FatSecret in search. Optional: unsent keeps it. */
+  useFatsecret: z.boolean().optional(),
   /**
    * Let agents read days before yesterday. Optional, so saving the rest of
    * the profile leaves it as it is.
@@ -167,14 +171,27 @@ export const createFoodBody = nutrientsPer100gBody.extend({
 
 export const updateFoodBody = createFoodBody.partial();
 
-export const foodSource = z.enum(['off', 'custom']);
+/** In search rank order: your own, USDA, FatSecret, Open Food Facts. */
+export const FOOD_SOURCES = ['custom', 'usda', 'fatsecret', 'off'] as const;
+export const foodSource = z.enum(FOOD_SOURCES);
+export type FoodSource = (typeof FOOD_SOURCES)[number];
+/** The sources searched live over the network, besides Open Food Facts. */
+export const externalSource = z.enum(['usda', 'fatsecret']);
+export type ExternalSource = z.infer<typeof externalSource>;
 
 export const foodResponse = nutrientsPer100gResponse.extend({
   id: z.string(),
   source: foodSource,
+  /** The food's id at its source (USDA fdcId, FatSecret food_id, OFF barcode). */
+  sourceId: z.string().nullable(),
   name: z.string(),
   brand: z.string().nullable(),
   barcode: z.string().nullable(),
+  /**
+   * No weight is known for a serving: the per-100 g values are one serving's
+   * and its one serving is a nominal "1 serving" = 100 g. Logged by servings.
+   */
+  gramsUnknown: z.boolean(),
   /** The values are a guess, not read off a label; shown as a mark. */
   estimated: z.boolean(),
   /** A dish logged once; only offered when nothing kept matches. */
@@ -210,12 +227,39 @@ export const offCandidate = z.object({
   brand: z.string().nullable(),
 });
 
+/**
+ * A search hit from USDA FoodData Central or FatSecret, not yet held here.
+ * Opening it (POST /foods/external) stores it as a food and returns that.
+ */
+export const externalCandidate = z.object({
+  source: externalSource,
+  sourceId: z.string(),
+  name: z.string(),
+  brand: z.string().nullable(),
+  /** A short line about it: "62 kcal per 100 g", "Per 1 serving - Calories: 580kcal | …". */
+  summary: z.string().nullable(),
+  /** A UPC/GTIN, when the source has one (USDA branded foods). */
+  barcode: z.string().nullable(),
+});
+export type ExternalCandidate = z.infer<typeof externalCandidate>;
+
 export const foodSearchResponse = z.object({
   /** Your own foods and anything already cached locally. */
   local: z.array(foodResponse),
+  /** USDA FoodData Central, then FatSecret, then Open Food Facts: search rank order. */
+  usda: z.array(externalCandidate).default([]),
+  fatsecret: z.array(externalCandidate).default([]),
   off: z.array(offCandidate),
+  usdaUnavailable: z.boolean().default(false),
+  fatsecretUnavailable: z.boolean().default(false),
   /** True when Open Food Facts could not be reached; local results still stand. */
   offUnavailable: z.boolean(),
+});
+
+/** Open a USDA or FatSecret search hit: it is stored as a food. */
+export const openExternalBody = z.object({
+  source: externalSource,
+  sourceId: z.string().regex(/^\d{1,20}$/),
 });
 
 /**
@@ -298,8 +342,11 @@ export const foodSearchQuery = z.object({
   // Trimmed before the length check, so a lone space is not a search.
   q: z.string().trim().min(1).max(100),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-  /** Only what is held here, or only Open Food Facts, which can be slow. */
-  part: z.enum(['all', 'local', 'off']).default('all'),
+  /**
+   * Only what is held here, or only the network sources (USDA, FatSecret,
+   * Open Food Facts), which can be slow. 'off' is the older name for 'remote'.
+   */
+  part: z.enum(['all', 'local', 'remote', 'off']).default('all'),
 });
 
 /* ----------------------------------------------------------------- log --- */
@@ -375,6 +422,8 @@ export const logEntryResponse = nutrientsResponse.extend({
     estimated: z.boolean(),
     /** A dish logged once, not a food that is kept. */
     oneOff: z.boolean(),
+    /** Logged by servings: grams / 100 is the number of servings. */
+    gramsUnknown: z.boolean().optional(),
   }),
 });
 

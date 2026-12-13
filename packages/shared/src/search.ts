@@ -23,10 +23,121 @@ export function searchWords(query: string): string[] {
   return words.slice(0, MAX_WORDS);
 }
 
+/**
+ * Search rank of each source (SPEC -> Food logging): your own foods, then
+ * USDA FoodData Central, then FatSecret, then Open Food Facts.
+ */
+export const SOURCE_RANK = { custom: 0, usda: 1, fatsecret: 2, off: 3 } as const;
+export type RankedSource = keyof typeof SOURCE_RANK;
+
+/** Which shared sources a user has switched on. Missing means on. */
+export interface SourceToggles {
+  useOff: boolean;
+  useUsda?: boolean | undefined;
+  useFatsecret?: boolean | undefined;
+}
+
+/** Whether a shared source is switched on in these toggles. */
+export function sourceOn(source: RankedSource, t: SourceToggles): boolean {
+  if (source === 'custom') return true;
+  if (source === 'off') return t.useOff;
+  if (source === 'usda') return t.useUsda ?? true;
+  return t.useFatsecret ?? true;
+}
+
+/** Same food, loosely: case, spacing and punctuation folded. */
+export const sameFoodKey = (name: string, brand: string | null): string =>
+  `${name} ${brand ?? ''}`
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/** Barcodes compare without leading zeros: UPC-A 012345678905 is EAN-13 0012345678905. */
+export const barcodeKey = (code: string): string => code.replace(/^0+/, '');
+
+interface Candidate {
+  name: string;
+  brand: string | null;
+  barcode?: string | null;
+  source?: string;
+  sourceId?: string;
+}
+
+/**
+ * The network results of one search, de-duplicated against each other and
+ * against what is held here, keeping the higher-ranked copy:
+ *  - a USDA or FatSecret hit already held as a food (same source and id), or
+ *    put away by this user, is dropped -- the held copy is in `local`;
+ *  - within a source, the same name and brand is offered once (USDA has many
+ *    near-identical branded rows);
+ *  - across sources, a lower-ranked hit with the same name and brand as a
+ *    higher-ranked one, or as a held food, is dropped;
+ *  - an Open Food Facts hit whose barcode is held here or is a USDA hit's is
+ *    dropped.
+ * Order within each list is kept: it is the source's own relevance order.
+ */
+export function dedupeCandidates<
+  U extends Candidate,
+  F extends Candidate,
+  O extends Candidate & { barcode: string },
+>(input: {
+  local: readonly {
+    name: string;
+    brand: string | null;
+    source: string;
+    sourceId: string | null;
+    barcode: string | null;
+  }[];
+  /** (source:sourceId) and barcodes this user has put away. */
+  hidden?: { refs: ReadonlySet<string>; barcodes: ReadonlySet<string> };
+  usda: readonly U[];
+  fatsecret: readonly F[];
+  off: readonly O[];
+}): { usda: U[]; fatsecret: F[]; off: O[] } {
+  const held = new Set(
+    input.local.flatMap((f) => (f.sourceId ? [`${f.source}:${f.sourceId}`] : [])),
+  );
+  for (const r of input.hidden?.refs ?? []) held.add(r);
+  const names = new Set(input.local.map((f) => sameFoodKey(f.name, f.brand)));
+  const barcodes = new Set(
+    input.local.flatMap((f) => (f.barcode ? [barcodeKey(f.barcode)] : [])),
+  );
+  for (const b of input.hidden?.barcodes ?? []) barcodes.add(barcodeKey(b));
+
+  const take = <C extends Candidate>(list: readonly C[], source: string): C[] => {
+    const out: C[] = [];
+    for (const c of list) {
+      if (c.sourceId !== undefined && held.has(`${source}:${c.sourceId}`)) continue;
+      const key = sameFoodKey(c.name, c.brand);
+      if (names.has(key)) continue;
+      if (c.barcode && barcodes.has(barcodeKey(c.barcode))) continue;
+      names.add(key);
+      if (c.barcode) barcodes.add(barcodeKey(c.barcode));
+      out.push(c);
+    }
+    return out;
+  };
+  // In rank order, so a higher-ranked source claims a name or barcode first.
+  const usda = take(input.usda, 'usda');
+  const fatsecret = take(input.fatsecret, 'fatsecret');
+  const off = take(input.off, 'off');
+  return { usda, fatsecret, off };
+}
+
+/**
+ * An amount as it should read: "150 g", or for a food with no known weight,
+ * servings -- "1 serving", "1.5 servings" -- since its 100 g is nominal.
+ */
+export function formatAmount(grams: number, gramsUnknown = false): string {
+  if (!gramsUnknown) return `${Math.round(grams * 10) / 10} g`;
+  const n = Math.round((grams / 100) * 100) / 100;
+  return `${n} serving${n === 1 ? '' : 's'}`;
+}
+
 interface Searchable {
   name: string;
   brand: string | null;
-  source: 'off' | 'custom';
+  source: RankedSource;
   kcal100g: number;
   protein100g: number;
   carbs100g: number;
@@ -44,7 +155,7 @@ interface Searchable {
 export function matchFoods<T extends Searchable>(
   foods: readonly T[],
   query: string,
-  sources: { useOff: boolean },
+  sources: SourceToggles,
   limit = 20,
   /** Today, as YYYY-MM-DD: what counts as recent is measured from it. */
   today = toDateKey(),
@@ -56,14 +167,14 @@ export function matchFoods<T extends Searchable>(
   const words = searchWords(query).map((w) => w.toLowerCase());
   if (words.length === 0) return [];
   const start = words.join(' ');
-  const shelf = { custom: 0, off: 1 };
+  const shelf = SOURCE_RANK;
   return foods
     .filter((f) => {
       if (f.hidden) return false;
       if (f.source === 'custom') return true;
       // Switched off, only what you have used; the server adds what you have
-      // merely scanned.
-      if (f.source === 'off' && !sources.useOff && f.entries === 0) return false;
+      // merely scanned or opened.
+      if (!sourceOn(f.source, sources) && f.entries === 0) return false;
       // An empty shared record is not worth offering.
       return f.kcal100g > 0 || f.protein100g > 0 || f.carbs100g > 0 || f.fat100g > 0;
     })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { matchFoods, searchWords } from '@eats/shared';
+import { dedupeCandidates, formatAmount, matchFoods, searchWords } from '@eats/shared';
 
 describe('searchWords', () => {
   it('trims, so a trailing space changes nothing', () => {
@@ -29,7 +29,7 @@ describe('matchFoods', () => {
   const food = (name: string, over = {}) => ({
     name,
     brand: null as string | null,
-    source: 'custom' as 'custom' | 'off',
+    source: 'custom' as 'custom' | 'usda' | 'fatsecret' | 'off',
     kcal100g: 100,
     protein100g: 1,
     carbs100g: 1,
@@ -86,5 +86,114 @@ describe('matchFoods', () => {
       matchFoods(list, 'bröd', on, 20, '2026-12-12').map((f) => f.name),
       ['Bröd Skogaholm', 'Bröd Fazer', 'Bröd', 'Bröd Pågen'],
     );
+  });
+});
+
+describe('ranking across sources', () => {
+  const food = (name: string, source: 'custom' | 'usda' | 'fatsecret' | 'off') => ({
+    name,
+    brand: null as string | null,
+    source,
+    kcal100g: 100,
+    protein100g: 1,
+    carbs100g: 1,
+    fat100g: 1,
+    entries: 0,
+    hidden: false,
+    lastLoggedOn: null as string | null,
+  });
+
+  it('puts your own foods first, then USDA, then FatSecret, then Open Food Facts', () => {
+    const list = [
+      food('Cottage cheese off', 'off'),
+      food('Cottage cheese fs', 'fatsecret'),
+      food('Cottage cheese usda', 'usda'),
+      food('Cottage cheese mine', 'custom'),
+    ];
+    assert.deepEqual(
+      matchFoods(list, 'cottage', { useOff: true }).map((f) => f.source),
+      ['custom', 'usda', 'fatsecret', 'off'],
+    );
+  });
+
+  it('leaves out a switched-off source unless the food was used', () => {
+    const list = [
+      food('Big Mac', 'fatsecret'),
+      { ...food('Big Mac used', 'fatsecret'), entries: 2 },
+      food('Big Mac usda', 'usda'),
+    ];
+    assert.deepEqual(
+      matchFoods(list, 'big mac', { useOff: true, useFatsecret: false, useUsda: true }).map(
+        (f) => f.name,
+      ),
+      ['Big Mac usda', 'Big Mac used'],
+    );
+  });
+});
+
+describe('dedupeCandidates', () => {
+  const ext = (source: 'usda' | 'fatsecret', sourceId: string, name: string, brand: string | null = null, barcode: string | null = null) => ({
+    source,
+    sourceId,
+    name,
+    brand,
+    summary: null,
+    barcode,
+  });
+  const off = (barcode: string, name: string, brand: string | null = null) => ({ barcode, name, brand });
+
+  it('drops hits already held here, by source id', () => {
+    const r = dedupeCandidates({
+      local: [{ name: 'Cottage Cheese', brand: 'Daisy', source: 'usda', sourceId: '1', barcode: null }],
+      usda: [ext('usda', '1', 'Cottage Cheese', 'Daisy'), ext('usda', '2', 'Cottage Cheese', 'Good Culture')],
+      fatsecret: [],
+      off: [],
+    });
+    assert.deepEqual(r.usda.map((c) => c.sourceId), ['2']);
+  });
+
+  it('keeps the higher-ranked copy of the same name and brand', () => {
+    const r = dedupeCandidates({
+      local: [],
+      usda: [
+        ext('usda', '1', 'COTTAGE CHEESE', 'Daisy'),
+        ext('usda', '2', 'Cottage cheese', 'DAISY'),
+      ],
+      fatsecret: [ext('fatsecret', '9', 'Cottage Cheese', 'Daisy'), ext('fatsecret', '8', 'Big Mac', "McDonald's")],
+      off: [off('123', 'Cottage-cheese', 'Daisy'), off('456', 'Skyr')],
+    });
+    assert.deepEqual(r.usda.map((c) => c.sourceId), ['1'], 'one per name and brand within a source');
+    assert.deepEqual(r.fatsecret.map((c) => c.sourceId), ['8'], 'USDA outranks FatSecret');
+    assert.deepEqual(r.off.map((c) => c.barcode), ['456'], 'and both outrank Open Food Facts');
+  });
+
+  it('drops an Open Food Facts hit whose barcode USDA or a held food has, leading zeros aside', () => {
+    const r = dedupeCandidates({
+      local: [{ name: 'Mine', brand: null, source: 'custom', sourceId: null, barcode: '0070852524016' }],
+      usda: [ext('usda', '1', 'Cottage Cheese', 'Supervalu', '041303024942')],
+      fatsecret: [],
+      off: [off('0041303024942', 'Hüttenkäse'), off('70852524016', 'Other'), off('111', 'Kept')],
+    });
+    assert.deepEqual(r.off.map((c) => c.name), ['Kept']);
+  });
+
+  it('drops what this user has put away', () => {
+    const r = dedupeCandidates({
+      local: [],
+      hidden: { refs: new Set(['fatsecret:8']), barcodes: new Set(['111']) },
+      usda: [],
+      fatsecret: [ext('fatsecret', '8', 'Big Mac', "McDonald's")],
+      off: [off('111', 'Gone'), off('222', 'Kept')],
+    });
+    assert.equal(r.fatsecret.length, 0);
+    assert.deepEqual(r.off.map((c) => c.name), ['Kept']);
+  });
+});
+
+describe('formatAmount', () => {
+  it('says grams, or servings when the weight is unknown', () => {
+    assert.equal(formatAmount(150), '150 g');
+    assert.equal(formatAmount(100, true), '1 serving');
+    assert.equal(formatAmount(150, true), '1.5 servings');
   });
 });

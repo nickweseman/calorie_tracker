@@ -1,6 +1,7 @@
 import {
   addDays,
   MEALS,
+  formatAmount,
   balanceOf,
   round,
   toDateKey,
@@ -534,7 +535,7 @@ function EntryTile({
               short when long and would take them with it. */}
           <span className="text-faint nums mr-auto flex min-w-0 items-center truncate">
             <AboutMark show={entry.gramsEstimated} />
-            {round(entry.grams)} g
+            {formatAmount(entry.grams, entry.food.gramsUnknown)}
             <OneOffMark show={entry.food.oneOff} />
             <EstimatedMark show={entry.food.estimated} />
           </span>

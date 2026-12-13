@@ -21,10 +21,15 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import type { Database, Executor } from '../db/client.ts';
 import { foods, foodServings, foodViews, logEntries, users } from '../db/schema.ts';
+import type { ExternalFood } from './external.ts';
 import type { OffProduct } from './off.ts';
 
-/** Re-pull a cached Open Food Facts product after this long. */
+/** Re-pull a cached Open Food Facts, USDA or FatSecret food after this long. */
 const OFF_CACHE_DAYS = 30;
+
+/** Sources whose foods belong to everyone: cached from the network. */
+export const SHARED_SOURCES = ['usda', 'fatsecret', 'off'] as const;
+type SharedSource = (typeof SHARED_SOURCES)[number];
 
 type FoodRow = typeof foods.$inferSelect;
 type ServingRow = typeof foodServings.$inferSelect;
@@ -36,11 +41,13 @@ export function toFoodResponse(
   return {
     id: food.id,
     source: food.source,
+    sourceId: food.sourceId,
     name: food.name,
     brand: food.brand,
     barcode: food.barcode,
     estimated: food.estimated,
     oneOff: food.oneOff,
+    gramsUnknown: food.gramsUnknown,
     origin: food.origin,
     ...per100gFields(food),
     sugarAlcoholFactor: food.sugarAlcoholFactor,
@@ -147,7 +154,7 @@ export async function myFoods(db: Database, userId: string) {
           eq(foods.createdBy, userId),
           eq(foods.oneOff, false),
         ),
-        eq(foods.source, 'off'),
+        inArray(foods.source, SHARED_SOURCES),
       ),
     )
     .orderBy(sql`lower(${foods.name})`);
@@ -419,16 +426,105 @@ export const isStale = (fetchedAt: Date | null): boolean =>
   fetchedAt === null ||
   Date.now() - fetchedAt.getTime() > OFF_CACHE_DAYS * 24 * 60 * 60 * 1000;
 
+/** Barcodes match whatever their leading zeros: UPC-A and EAN-13 of one product. */
+const sameBarcode = (code: string) =>
+  sql`ltrim(${foods.barcode}, '0') = ltrim(${code}, '0')`;
+
+/** A food cached from this source with this barcode (leading zeros aside). */
 export async function findByBarcode(
   db: Database,
+  barcode: string,
+  source: SharedSource = 'off',
+): Promise<FoodRow | null> {
+  const [row] = await db
+    .select()
+    .from(foods)
+    .where(and(eq(foods.source, source), sameBarcode(barcode)))
+    .orderBy(desc(foods.offFetchedAt))
+    .limit(1);
+  return row ?? null;
+}
+
+/** One of this user's own foods with this barcode, if any: what a scan finds first. */
+export async function findOwnByBarcode(
+  db: Database,
+  userId: string,
   barcode: string,
 ): Promise<FoodRow | null> {
   const [row] = await db
     .select()
     .from(foods)
-    .where(and(eq(foods.source, 'off'), eq(foods.barcode, barcode)))
+    .where(
+      and(
+        eq(foods.source, 'custom'),
+        eq(foods.createdBy, userId),
+        eq(foods.oneOff, false),
+        isNull(foods.hiddenAt),
+        sameBarcode(barcode),
+      ),
+    )
+    .orderBy(desc(foods.createdAt))
     .limit(1);
   return row ?? null;
+}
+
+/** A USDA or FatSecret food already held here, by its id at the source. */
+export async function findExternal(
+  db: Database,
+  source: ExternalFood['source'],
+  sourceId: string,
+): Promise<FoodRow | null> {
+  const [row] = await db
+    .select()
+    .from(foods)
+    .where(and(eq(foods.source, source), eq(foods.sourceId, sourceId)))
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Store a USDA or FatSecret food so that repeats come from here. Keyed on
+ * (source, source_id), which makes it safe to call again -- a refresh
+ * updates the row in place. Portions are added or corrected by label, never
+ * removed (setPortions), so a portion someone logged by stays.
+ *
+ * USDA sometimes files the same GTIN under two fdcIds (a product and its
+ * newer version); barcodes are unique per source, so the second keeps no
+ * barcode rather than failing.
+ */
+export async function upsertExternalFood(
+  db: Database,
+  food: ExternalFood,
+  origin: Origin = 'web',
+): Promise<FoodResponse> {
+  let barcode = food.barcode;
+  if (barcode) {
+    const [taken] = await db
+      .select({ sourceId: foods.sourceId })
+      .from(foods)
+      .where(and(eq(foods.source, food.source), eq(foods.barcode, barcode)))
+      .limit(1);
+    if (taken && taken.sourceId !== food.sourceId) barcode = null;
+  }
+  const fields = {
+    name: food.name,
+    brand: food.brand,
+    barcode,
+    ...food.per100g,
+    gramsUnknown: food.gramsUnknown,
+    offFetchedAt: new Date(),
+  };
+  const [row] = await db
+    .insert(foods)
+    .values({ source: food.source, sourceId: food.sourceId, origin, ...fields })
+    .onConflictDoUpdate({ target: [foods.source, foods.sourceId], set: fields })
+    .returning();
+  if (!row) throw new Error('food upsert returned no row');
+
+  const servings = food.servings.length
+    ? await setPortions(db, row.id, food.servings)
+    : await db.select().from(foodServings).where(eq(foodServings.foodId, row.id));
+  return toFoodResponse(row, servings);
 }
 
 /**
@@ -445,6 +541,8 @@ export async function upsertOffFood(
     .insert(foods)
     .values({
       source: 'off',
+      // An OFF product's id at its source is its barcode.
+      sourceId: product.barcode,
       // Who first cached it; a refresh later does not change it.
       origin,
       barcode: product.barcode,
@@ -456,6 +554,7 @@ export async function upsertOffFood(
     .onConflictDoUpdate({
       target: [foods.source, foods.barcode],
       set: {
+        sourceId: product.barcode,
         name: product.name,
         brand: product.brand,
         ...product.per100g,
@@ -490,6 +589,10 @@ export interface FoodSources {
   useOff: boolean;
   /** Open Food Facts for barcode scans. */
   useOffBarcode: boolean;
+  /** USDA FoodData Central, in search and for barcode scans. */
+  useUsda: boolean;
+  /** FatSecret in search (it has no barcode lookup on the Basic tier). */
+  useFatsecret: boolean;
 }
 
 export async function foodSources(db: Database, userId: string): Promise<FoodSources> {
@@ -497,6 +600,8 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
     .select({
       useOff: users.useOff,
       useOffBarcode: users.useOffBarcode,
+      useUsda: users.useUsda,
+      useFatsecret: users.useFatsecret,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -506,8 +611,17 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
   return {
     useOff: row?.useOff ?? true,
     useOffBarcode: row?.useOffBarcode ?? true,
+    useUsda: row?.useUsda ?? true,
+    useFatsecret: row?.useFatsecret ?? true,
   };
 }
+
+/** Whether this user has a shared source switched on for search. */
+const sharedOn = (
+  source: SharedSource,
+  s: Partial<Pick<FoodSources, 'useOff' | 'useUsda' | 'useFatsecret'>>,
+): boolean =>
+  source === 'off' ? (s.useOff ?? true) : source === 'usda' ? (s.useUsda ?? true) : (s.useFatsecret ?? true);
 
 /**
  * Local search: the user's own foods and anything already pulled from Open
@@ -521,7 +635,7 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
  *
  * Ordered by recency first: anything you have logged in the last three
  * weeks, the latest at the top -- shared code (matchFoods) does the same on
- * the device. Then by source: your own foods, then OFF.
+ * the device. Then by source: your own foods, USDA, FatSecret, then OFF.
  *
  * Within a source, the better hit comes first: more of the words matching
  * the start of a word ("utan" in "glass utan" over "glass" inside
@@ -539,7 +653,7 @@ export async function searchLocal(
   userId: string,
   query: string,
   limit: number,
-  sources: Pick<FoodSources, 'useOff'> = { useOff: true },
+  sources: Partial<Pick<FoodSources, 'useOff' | 'useUsda' | 'useFatsecret'>> = {},
   /** Hidden foods too: for checking whether a food already exists. */
   includeHidden = false,
   /**
@@ -579,22 +693,24 @@ export async function searchLocal(
         // on. `or` needs at least one arm, and your own foods are it.
         or(
           eq(foods.createdBy, userId),
-          // With Open Food Facts out of search, products you have scanned or
-          // logged still come up by name: the scanner may be on, and a
-          // yoghurt scanned yesterday should not need scanning again to be
-          // found. Table names spelled out, as Drizzle leaves hand-written
-          // column references unqualified.
-          sources.useOff
-            ? eq(foods.source, 'off')
-            : and(
-                eq(foods.source, 'off'),
-                sql`(
-                  exists (select 1 from food_views fv
-                          where fv.food_id = foods.id and fv.user_id = ${userId})
-                  or exists (select 1 from log_entries le
-                             where le.food_id = foods.id and le.user_id = ${userId})
-                )`,
-              ),
+          // With a shared source out of search, foods from it you have
+          // scanned, opened or logged still come up by name: the scanner may
+          // be on, and a yoghurt scanned yesterday should not need scanning
+          // again to be found. Table names spelled out, as Drizzle leaves
+          // hand-written column references unqualified.
+          ...SHARED_SOURCES.map((s) =>
+            sharedOn(s, sources)
+              ? eq(foods.source, s)
+              : and(
+                  eq(foods.source, s),
+                  sql`(
+                    exists (select 1 from food_views fv
+                            where fv.food_id = foods.id and fv.user_id = ${userId})
+                    or exists (select 1 from log_entries le
+                               where le.food_id = foods.id and le.user_id = ${userId})
+                  )`,
+                ),
+          ),
         ),
         // Shared rows with nothing in them are not worth offering: they are
         // what Open Food Facts gives us for a product nobody has filled in,
@@ -614,9 +730,12 @@ export async function searchLocal(
       // bread you bought last time, not the brand you finished a month ago.
       sql`case when ${lastLogged} >= current_date - ${RECENT_DAYS}::int then 0 else 1 end`,
       sql`case when ${lastLogged} >= current_date - ${RECENT_DAYS}::int then ${lastLogged} end desc nulls last`,
+      // Source rank (SPEC): yours, USDA, FatSecret, Open Food Facts.
       sql`case ${foods.source}
             when 'custom' then 0
-            else 1
+            when 'usda' then 1
+            when 'fatsecret' then 2
+            else 3
           end`,
       desc(wordStarts),
       // A name that begins with the query beats one that merely contains it:

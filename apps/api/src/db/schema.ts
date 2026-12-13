@@ -15,7 +15,8 @@ import {
 } from 'drizzle-orm/pg-core';
 
 export const mealEnum = pgEnum('meal', ['breakfast', 'lunch', 'dinner', 'snack']);
-export const foodSourceEnum = pgEnum('food_source', ['off', 'custom']);
+/** Where a food's numbers came from (docs/data-model.md -> Food sources). */
+export const foodSourceEnum = pgEnum('food_source', ['off', 'custom', 'usda', 'fatsecret']);
 export const sexEnum = pgEnum('sex', ['male', 'female']);
 /** Who wrote a row: the app, an assistant, the API, the scale listener. */
 export const originEnum = pgEnum('origin', ORIGINS);
@@ -49,6 +50,10 @@ export const users = pgTable('users', {
    * scanner without a shelf of foreign branded products in every search.
    */
   useOffBarcode: boolean('use_off_barcode').notNull().default(true),
+  /** USDA FoodData Central in search and barcode lookups. */
+  useUsda: boolean('use_usda').notNull().default(true),
+  /** FatSecret (restaurant chains, branded foods) in search. */
+  useFatsecret: boolean('use_fatsecret').notNull().default(true),
   /** Agents may read days before yesterday. Off until you say so. */
   agentHistory: boolean('agent_history').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -115,6 +120,11 @@ export const foods = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     source: foodSourceEnum('source').notNull(),
+    /**
+     * The food's id at its source, so the numbers can be traced: USDA fdcId,
+     * FatSecret food_id, OFF barcode. Null for custom foods.
+     */
+    sourceId: text('source_id'),
     barcode: text('barcode'),
     name: text('name').notNull(),
     brand: text('brand'),
@@ -143,6 +153,12 @@ export const foods = pgTable(
      */
     sugarAlcoholFactor: real('sugar_alcohol_factor').notNull().default(0),
     /**
+     * The source gave no weight for a serving (some restaurant items): the
+     * per-100 g columns hold one serving's values and the food's one serving
+     * is a nominal "1 serving" = 100 g. Logged by servings, never shown in grams.
+     */
+    gramsUnknown: boolean('grams_unknown').notNull().default(false),
+    /**
      * The numbers are a guess -- a home-cooked dish, a slice of cake at
      * someone's house -- not read off a label. Shown as a mark beside the
      * name, so a guess is never mistaken for a measurement.
@@ -156,7 +172,10 @@ export const foods = pgTable(
     oneOff: boolean('one_off').notNull().default(false),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     origin: originEnum('origin').notNull().default('web'),
-    /** When this was last pulled from Open Food Facts; null for custom foods. */
+    /**
+     * When this was last pulled from its source (Open Food Facts, USDA,
+     * FatSecret); null for custom foods. Named for OFF, which came first.
+     */
     offFetchedAt: timestamp('off_fetched_at', { withTimezone: true }),
     /**
      * Put away by its owner: out of search, recents and suggestions, but kept,
@@ -169,6 +188,8 @@ export const foods = pgTable(
   },
   (t) => [
     unique('foods_source_barcode_uq').on(t.source, t.barcode),
+    // Nulls are distinct, so custom foods (no source id) never collide.
+    unique('foods_source_source_id_uq').on(t.source, t.sourceId),
     index('foods_name_idx').on(t.name),
   ],
 );

@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+/** An API key that may be left out; an empty `KEY=` line counts as left out. */
+const optionalKey = z.preprocess(
+  (v) => (v === '' ? undefined : v),
+  z.string().min(1).optional(),
+);
+
 /**
  * Validated once at boot. A missing secret should stop the process here, not
  * surface as a confusing auth failure an hour into production.
@@ -9,6 +15,11 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().min(32, 'SESSION_SECRET must be at least 32 characters'),
   OFF_USER_AGENT: z.string().min(1).default('Eats/1.0'),
   INVITE_BOOTSTRAP_CODE: z.string().min(1).optional(),
+  /** USDA FoodData Central. Unset leaves USDA out of search and barcode lookups. */
+  USDA_API_KEY: optionalKey,
+  /** FatSecret Platform (Basic). Either unset leaves FatSecret out of search. */
+  FATSECRET_CLIENT_ID: optionalKey,
+  FATSECRET_CLIENT_SECRET: optionalKey,
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().default('0.0.0.0'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),

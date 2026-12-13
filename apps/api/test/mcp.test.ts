@@ -191,6 +191,8 @@ describe('mcp tool declarations', () => {
       TOOLS.map((t) => t.name),
       [
         'search_foods',
+        'get_food',
+        'lookup_barcode',
         'log_food',
         'log_dish',
         'get_day',

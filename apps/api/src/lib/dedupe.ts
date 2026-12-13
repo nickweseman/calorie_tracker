@@ -1,8 +1,8 @@
-import type { BulkFoodsBody, BulkFoodsResponse } from '@eats/shared';
+import type { BulkFoodsBody, BulkFoodsResponse, FoodSource } from '@eats/shared';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Database, Executor } from '../db/client.ts';
 import { foodHides, foods, foodServings, foodViews, logEntries } from '../db/schema.ts';
-import { visibleTo } from './foods.ts';
+import { SHARED_SOURCES, visibleTo } from './foods.ts';
 
 /**
  * Two foods are the same for this purpose when their names match apart from
@@ -16,7 +16,7 @@ export interface DuplicateFood {
   id: string;
   name: string;
   brand: string | null;
-  source: 'off' | 'custom';
+  source: FoodSource;
   kcal100g: number;
   estimated: boolean;
   /** How many logged entries point at this food. */
@@ -63,7 +63,7 @@ export async function findDuplicates(
     .where(
       and(
         or(
-          eq(foods.source, 'off'),
+          inArray(foods.source, SHARED_SOURCES),
           eq(foods.createdBy, userId),
         ),
         // Put away on purpose; not a duplicate to nag about.
@@ -190,7 +190,7 @@ async function hideShared(
   const shared = await db
     .select({ id: foods.id })
     .from(foods)
-    .where(and(inArray(foods.id, ids), eq(foods.source, 'off')));
+    .where(and(inArray(foods.id, ids), inArray(foods.source, SHARED_SOURCES)));
   if (shared.length > 0)
     await db
       .insert(foodHides)

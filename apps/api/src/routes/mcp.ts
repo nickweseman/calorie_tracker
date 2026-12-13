@@ -3,6 +3,7 @@ import {
   daysBetween,
   defaultGoalKind,
   DETAIL_NUTRIENTS,
+  formatAmount,
   formatNutrient,
   GOAL_KINDS,
   goalRemaining,
@@ -21,6 +22,7 @@ import {
   stripEstimateMarker,
   toDateKey,
   type DetailKey,
+  type FoodResponse,
   type GoalTargets,
   type Meal,
   type NutrientKey,
@@ -50,6 +52,14 @@ import {
   totalsOf,
 } from '../lib/log.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
+import { ExternalUnavailableError } from '../lib/external.ts';
+import {
+  lookupBarcode,
+  resolveRef,
+  searchExternal,
+  SOURCE_REF,
+  type SourceClients,
+} from '../lib/sources.ts';
 import { findDuplicates, mergeFoods, type MergeFailure } from '../lib/dedupe.ts';
 import { resolveAccessToken, SCOPE } from '../lib/oauth.ts';
 import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
@@ -134,12 +144,24 @@ export const searchArgs = z.object({
   query: z.string().min(1).max(100),
 });
 
+/** A food's id: a uuid held here, or a database hit's "usda:123" reference. */
+const foodIdArg = z.union([z.uuid(), z.string().regex(SOURCE_REF)]);
+
+export const getFoodArgs = z.object({ id: foodIdArg });
+
+export const barcodeArgs = z.object({
+  barcode: z
+    .string()
+    .transform((s) => s.replace(/[\s-]/g, ''))
+    .pipe(z.string().regex(/^\d{6,14}$/, 'Barcode digits only, 6 to 14 of them')),
+});
+
 export const logArgs = z.object({
   grams: z.number().positive().max(5000),
   meal: z.enum(MEALS),
   /** Today if omitted; yesterday is the furthest back allowed. */
   date: dayArg,
-  foodId: z.uuid().optional(),
+  foodId: foodIdArg.optional(),
   /** For food not in the database: supply a name and per-100g macros. */
   name: z.string().min(1).max(200).optional(),
   brand: z.string().max(120).optional(),
@@ -362,21 +384,56 @@ export const TOOLS = [
       'Find a food already known to the app, by name or brand. Always try ' +
       'this first: logging by name creates a new food, and a second copy of ' +
       'something already there is worse than a search that finds nothing. ' +
-      'Covers foods the ' +
-      'user created and products cached ' +
-      'from Open Food Facts. Returns each match with its id and per-100g ' +
+      "Searches the user's own foods first, then USDA FoodData Central " +
+      '(generic and branded US foods), then FatSecret (restaurant chains and ' +
+      'brands), then Open Food Facts, in that order. Foods already held come ' +
+      'with a uuid id and per-100g ' +
       'nutrients: calories, fat, carbs (and net carbs), protein, then any others known. ' +
+      'Hits from the databases come with an id like "usda:2102157" or ' +
+      '"fatsecret:3145844", which log_food and get_food accept just the same. ' +
       'Use this before log_food so you can log an existing food by id rather ' +
-      'than inventing macros.',
+      'than inventing macros: never estimate macros when a database match exists.',
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Name or brand, e.g. "havregryn"',
+          description: 'Name or brand, e.g. "cottage cheese", "chick-fil-a sandwich"',
         },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'get_food',
+    title: 'Get a food',
+    description:
+      'Every known nutrient of one food, per 100g (calories, fat, carbs, ' +
+      'protein first), and its portions. Takes a uuid or a database id from ' +
+      'search_foods such as "fatsecret:3145844"; opening a database hit saves ' +
+      'it as a food, so it is quick next time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'id from search_foods' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'lookup_barcode',
+    title: 'Look up a barcode',
+    description:
+      'Find a packaged food by its barcode (UPC-A, UPC-E, EAN-13 or EAN-8 ' +
+      "digits), e.g. read from a photo. Looks in the user's own foods, then " +
+      'USDA branded foods, then Open Food Facts. Returns the food with its id ' +
+      'and per-100g nutrients, ready for log_food.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        barcode: { type: 'string', description: 'The digits under the bars' },
+      },
+      required: ['barcode'],
     },
   },
   {
@@ -423,7 +480,10 @@ export const TOOLS = [
         },
         foodId: {
           type: 'string',
-          description: 'id from search_foods. Omit when describing a new food.',
+          description:
+            'id from search_foods: a uuid, or a database id such as ' +
+            '"usda:2102157". For a food whose weight is unknown (search says ' +
+            'so), grams is servings x 100. Omit when describing a new food.',
         },
         name: { type: 'string', description: 'Name, when creating a new food' },
         brand: { type: 'string', description: 'Brand, optional' },
@@ -868,46 +928,175 @@ export function describeDetails(
 }
 
 /** "~150g (weight estimated)": a guess never reads as a measurement. */
-export const describeGrams = (grams: number, estimated: boolean): string =>
-  estimated ? `~${grams}g (weight estimated)` : `${grams}g`;
+export const describeGrams = (
+  grams: number,
+  estimated: boolean,
+  gramsUnknown = false,
+): string =>
+  gramsUnknown
+    ? `${formatAmount(grams, true)} (weight unknown)`
+    : estimated
+      ? `~${grams}g (weight estimated)`
+      : `${grams}g`;
+
+const SOURCE_NAMES: Record<FoodResponse['source'], string> = {
+  custom: "the user's own",
+  usda: 'USDA FoodData Central',
+  fatsecret: 'FatSecret',
+  off: 'Open Food Facts',
+};
+
+/**
+ * One food for an assistant: name, brand, id, where it came from, and its
+ * nutrients -- per 100 g, or per serving when its weight is unknown, which
+ * is said in so many words so grams are not taken literally.
+ */
+export function describeFood(f: FoodResponse): string {
+  const per100 = per100gNutrients(f);
+  const details = describeDetails(per100);
+  const portions = f.servings.filter((s) => !f.gramsUnknown);
+  return (
+    `${f.name}${f.brand ? ` (${f.brand})` : ''} — id ${f.id} — ${SOURCE_NAMES[f.source]} — ` +
+    (f.estimated ? 'values estimated — ' : '') +
+    (f.gramsUnknown
+      ? 'weight unknown, values are per 1 serving (log grams = servings x 100, so 1 serving = 100): '
+      : 'per 100g: ') +
+    describeMacros({ ...per100, netCarbsG: netCarbsPer100g(f) }) +
+    (details ? `; ${details}` : '') +
+    (portions.length
+      ? ` — portions: ${portions.map((s) => `${s.label} ${s.grams}g`).join(', ')}`
+      : '')
+  );
+}
+
+/** FatSecret Basic requires attribution wherever its data is shown. */
+const attribution = (f: FoodResponse): string =>
+  f.source === 'fatsecret'
+    ? '\nPowered by fatsecret (https://www.fatsecret.com).'
+    : f.source === 'usda'
+      ? '\nData: USDA FoodData Central.'
+      : '';
 
 export async function callTool(
   db: Database,
   owner: TokenOwner,
   name: string,
   args: unknown,
+  /** The food databases; without them only foods held here are searched. */
+  clients?: SourceClients,
 ): Promise<ToolResult> {
   if (name === 'search_foods') {
     const parsed = searchArgs.safeParse(args ?? {});
     if (!parsed.success)
       return text(`Invalid arguments: ${parsed.error.message}`, true);
 
+    const query = parsed.data.query;
     const sources = await foodSources(db, owner.id);
-    const rows = await searchLocal(db, owner.id, parsed.data.query, 10, sources);
+    const rows = await searchLocal(db, owner.id, query, 10, sources);
     const found = await withServings(db, rows);
-    if (found.length === 0) {
+    // The databases too, when this server has them; without clients (tests,
+    // or a caller with no network) only what is held here.
+    const external = clients
+      ? await searchExternal(db, owner.id, query, 10, clients, sources, found, {
+          warn: () => {},
+        })
+      : null;
+    const hits = [
+      ...(external?.usda ?? []).map(
+        (c) => `${c.name}${c.brand ? ` (${c.brand})` : ''} — id usda:${c.sourceId} — ${c.summary ?? ''}`,
+      ),
+      ...(external?.fatsecret ?? []).map(
+        (c) =>
+          `${c.name}${c.brand ? ` (${c.brand})` : ''} — id fatsecret:${c.sourceId} — ` +
+          `${c.summary ?? ''} (get_food gives per-100g values and whether the weight is known)`,
+      ),
+      ...(external?.off ?? []).map(
+        (c) =>
+          `${c.name}${c.brand ? ` (${c.brand})` : ''} — id off:${c.barcode} — ` +
+          'nutrients via get_food',
+      ),
+    ];
+    const down = external
+      ? [
+          external.usdaUnavailable && 'USDA',
+          external.fatsecretUnavailable && 'FatSecret',
+          external.offUnavailable && 'Open Food Facts',
+        ].filter(Boolean)
+      : [];
+    if (found.length === 0 && hits.length === 0) {
       return text(
-        `No food matching "${parsed.data.query}". If it is a dish, log it with log_dish. ` +
-          'Otherwise use log_food with a name and per-100g macros.',
+        `No food matching "${query}". If it is a dish, log it with log_dish. ` +
+          'Otherwise use log_food with a name and per-100g macros.' +
+          (down.length ? ` (${down.join(', ')} did not answer.)` : ''),
       );
     }
+    const sections = [
+      found.length ? `Held here:\n${found.map(describeFood).join('\n')}` : '',
+      hits.length
+        ? 'From the food databases, best first (USDA, then FatSecret, then Open Food Facts):\n' +
+          hits.join('\n')
+        : '',
+      external?.fatsecret.length || found.some((f) => f.source === 'fatsecret')
+        ? 'FatSecret data: Powered by fatsecret (https://www.fatsecret.com).'
+        : '',
+      down.length ? `${down.join(', ')} did not answer; try again later for more.` : '',
+    ];
+    return text(sections.filter(Boolean).join('\n\n'));
+  }
+
+  if (name === 'get_food') {
+    const parsed = getFoodArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const id = parsed.data.id;
+    let food: FoodResponse | null = null;
+    if (SOURCE_REF.test(id)) {
+      if (!clients) return text('The food databases are not available here.', true);
+      try {
+        food = await resolveRef(db, clients, id, owner.origin);
+      } catch (err) {
+        if (err instanceof ExternalUnavailableError) return text(err.message, true);
+        throw err;
+      }
+    } else {
+      const [row] = await db.select().from(foods).where(eq(foods.id, id)).limit(1);
+      food = row ? ((await withServings(db, [row]))[0] ?? null) : null;
+    }
+    if (!food) return text(`No food with id ${id}. Try search_foods.`, true);
+    await recordFoodView(db, owner.id, food.id);
+    return text(describeFood(food) + attribution(food));
+  }
+
+  if (name === 'lookup_barcode') {
+    const parsed = barcodeArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    if (!clients) return text('Barcode lookup is not available here.', true);
+    const code = parsed.data.barcode;
+    const result = await lookupBarcode(
+      db,
+      owner.id,
+      code,
+      clients,
+      await foodSources(db, owner.id),
+      owner.origin,
+    );
+    if (result.status === 'ok') {
+      await recordFoodView(db, owner.id, result.food.id);
+      return text(describeFood(result.food) + attribution(result.food));
+    }
+    if (result.status === 'unavailable')
+      return text(`Could not look ${code} up right now: ${result.message}`, true);
+    if (result.status === 'incomplete')
+      return text(
+        `Barcode ${code} is ${result.prefill.name || 'a product'}` +
+          `${result.prefill.brand ? ` (${result.prefill.brand})` : ''}, but its nutrition ` +
+          `data is missing (${result.prefill.missing.join(', ')}). Read the label, or ask ` +
+          'the user for it, and use log_food with per-100g values.',
+      );
     return text(
-      found
-        .map((f) => {
-          const per100 = per100gNutrients(f);
-          const details = describeDetails(per100);
-          return (
-            `${f.name}${f.brand ? ` (${f.brand})` : ''} — id ${f.id} — ` +
-            (f.estimated ? 'values estimated — ' : '') +
-            'per 100g: ' +
-            describeMacros({ ...per100, netCarbsG: netCarbsPer100g(f) }) +
-            (details ? `; ${details}` : '') +
-            (f.servings.length
-              ? ` — portions: ${f.servings.map((s) => `${s.label} ${s.grams}g`).join(', ')}`
-              : '')
-          );
-        })
-        .join('\n'),
+      `No food with barcode ${code} in the user's foods, USDA or Open Food Facts. ` +
+        'Read the nutrition label, or ask the user for it, and use log_food.',
     );
   }
 
@@ -980,7 +1169,22 @@ export async function callTool(
     let nearby: string[] = [];
 
     if (a.foodId) {
-      [food] = await db.select().from(foods).where(eq(foods.id, a.foodId)).limit(1);
+      let foodId = a.foodId;
+      // A database hit from search_foods: open it (which stores it) first.
+      if (SOURCE_REF.test(foodId)) {
+        if (!clients) return text('The food databases are not available here.', true);
+        let opened: FoodResponse | null;
+        try {
+          opened = await resolveRef(db, clients, foodId, owner.origin);
+        } catch (err) {
+          if (err instanceof ExternalUnavailableError) return text(err.message, true);
+          throw err;
+        }
+        if (!opened)
+          return text(`No usable food with id ${foodId}. Try search_foods.`, true);
+        foodId = opened.id;
+      }
+      [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
       if (!food) return text(`No food with id ${a.foodId}. Try search_foods.`, true);
     } else {
       const complete =
@@ -1085,7 +1289,7 @@ export async function callTool(
     });
 
     return text(
-      `Logged ${describeGrams(a.grams, a.gramsEstimated ?? false)} of ${food.name} to ${a.meal} on ${loggedOn}: ` +
+      `Logged ${describeGrams(a.grams, a.gramsEstimated ?? false, food.gramsUnknown)} of ${food.name} to ${a.meal} on ${loggedOn}: ` +
         `${describeMacros(macros)}.` +
         (created && a.portions?.length
           ? `\nPortions saved: ${a.portions.map((p) => `${p.label.trim()} ${p.grams}g`).join(', ')}.`
@@ -1131,7 +1335,7 @@ export async function callTool(
         .map(
           (e) =>
             `  ${e.food.name}${e.food.oneOff ? ' (one-off)' : ''}${e.food.estimated ? ' (values estimated)' : ''} — ` +
-            `${describeGrams(e.grams, e.gramsEstimated)}, ${describeMacros(e)}, eaten ${e.eatenAt}` +
+            `${describeGrams(e.grams, e.gramsEstimated, e.food.gramsUnknown)}, ${describeMacros(e)}, eaten ${e.eatenAt}` +
             (editable ? ` [id ${e.id}]` : ''),
         )
         .join('\n')}`;
@@ -1537,7 +1741,11 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
                 `Unknown tool: ${params.name}`,
               );
             }
-            const result = await callTool(db, owner, params.name, params.arguments);
+            const result = await callTool(db, owner, params.name, params.arguments, {
+              off: deps.off,
+              usda: deps.usda,
+              fatsecret: deps.fatsecret,
+            });
             req.log.info(
               {
                 tool: params.name,

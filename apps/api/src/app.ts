@@ -16,7 +16,9 @@ import { join } from 'node:path';
 import type { Database } from './db/client.ts';
 import type { Env } from './env.ts';
 import { resolveSession, SESSION_COOKIE, type SessionUser } from './lib/auth.ts';
+import type { FatSecretClient } from './lib/fatsecret.ts';
 import type { OffClient } from './lib/off.ts';
+import type { UsdaClient } from './lib/usda.ts';
 import { authRoutes } from './routes/auth.ts';
 import { exportRoutes } from './routes/export.ts';
 import { foodRoutes } from './routes/foods.ts';
@@ -36,6 +38,10 @@ export interface AppDeps {
   db: Database;
   env: Env;
   off: OffClient;
+  /** USDA FoodData Central; null or absent when USDA_API_KEY is not set. */
+  usda?: UsdaClient | null;
+  /** FatSecret Platform; null or absent when its keys are not set. */
+  fatsecret?: FatSecretClient | null;
 }
 
 /** 401 unless a valid session cookie resolved to a user. */

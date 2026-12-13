@@ -41,7 +41,7 @@ export const keys = {
     ['recent', 'suggest', meal, date, ...withIds] as const,
   brands: ['brands'] as const,
   myFoods: ['foods', 'mine'] as const,
-  search: (q: string, part: 'local' | 'off') => ['search', q, part] as const,
+  search: (q: string, part: 'local' | 'remote') => ['search', q, part] as const,
   goals: ['goals'] as const,
   profile: ['profile'] as const,
   tdee: (goal: string, kgPerWeek: number) => ['tdee', goal, kgPerWeek] as const,
