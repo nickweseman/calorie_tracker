@@ -225,7 +225,7 @@ export const TOOLS = [
       'this first: logging by name creates a new food, and a second copy of ' +
       'something already there is worse than a search that finds nothing. ' +
       'Covers foods the ' +
-      'user created, Swedish staples from Livsmedelsverket, and products cached ' +
+      'user created and products cached ' +
       'from Open Food Facts. Returns each match with its id and per-100g macros. ' +
       'Use this before log_food so you can log an existing food by id rather ' +
       'than inventing macros.',
@@ -474,7 +474,7 @@ export const TOOLS = [
       '"1 glass" 200 g -- which the app offers as shortcuts when logging it, ' +
       'the first one as the default amount. A label the food already has is ' +
       're-weighed rather than added twice; nothing is removed. Only foods the ' +
-      'user added can be changed; Livsmedelsverket and Open Food Facts foods ' +
+      'user added can be changed; Open Food Facts foods ' +
       'are shared. Get the id from search_foods.',
     inputSchema: {
       type: 'object',
@@ -501,7 +501,7 @@ export const TOOLS = [
       'Move every entry pointing at one food onto another, then delete the ' +
       'first. Past days keep their numbers: each entry carries the macros it ' +
       'was logged with, so only the name shown changes. Cannot be undone. ' +
-      'Only a food the user added can be merged away; Livsmedelsverket and ' +
+      'Only a food the user added can be merged away; ' +
       'Open Food Facts entries are shared and can only be kept. Confirm ' +
       'which one is being kept before calling this.',
     inputSchema: {
@@ -556,7 +556,7 @@ const MERGE_REFUSALS: Record<MergeFailure, string> = {
   'source-missing': 'No such food to merge away. Try find_duplicates.',
   'target-missing': 'No such food to merge into. Try find_duplicates.',
   'source-not-yours':
-    'Only a food the user added can be merged away. Livsmedelsverket and ' +
+    'Only a food the user added can be merged away. ' +
     'Open Food Facts entries are shared, so pass the other one as sourceId.',
 };
 
@@ -939,7 +939,7 @@ async function callTool(
     if (food.source !== 'custom' || food.createdBy !== owner.id) {
       return text(
         `${food.name} is shared reference data from ` +
-          `${food.source === 'slv' ? 'Livsmedelsverket' : 'Open Food Facts'}, ` +
+          'Open Food Facts, ' +
           'so its portions cannot be changed. Portions can be set on foods the ' +
           'user added.',
         true,

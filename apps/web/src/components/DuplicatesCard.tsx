@@ -109,9 +109,5 @@ export function DuplicatesCard() {
   );
 }
 
-const sourceLabel = (source: 'off' | 'custom' | 'slv') =>
-  source === 'slv'
-    ? 'Livsmedelsverket'
-    : source === 'off'
-      ? 'Open Food Facts'
-      : 'Added by you';
+const sourceLabel = (source: 'off' | 'custom') =>
+  source === 'off' ? 'Open Food Facts' : 'Added by you';

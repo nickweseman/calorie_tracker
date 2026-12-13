@@ -1,5 +1,4 @@
 import cookie from '@fastify/cookie';
-import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import formbody from '@fastify/formbody';
 import fastifyStatic from '@fastify/static';
@@ -25,7 +24,6 @@ import { logRoutes } from './routes/log.ts';
 import { mcpRoutes } from './routes/mcp.ts';
 import { oauthRoutes } from './routes/oauth.ts';
 import { meRoutes } from './routes/me.ts';
-import { ocrRoutes } from './routes/ocr.ts';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -66,9 +64,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.setSerializerCompiler(serializerCompiler);
 
   await app.register(cookie, { secret: env.SESSION_SECRET });
-  await app.register(multipart, {
-    limits: { files: 1, fileSize: 12 * 1024 * 1024 },
-  });
   // OAuth token requests are form-encoded per RFC 6749; without this the
   // endpoint answers 415 and Claude reports a failed sign-in.
   await app.register(formbody);
@@ -100,7 +95,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(authRoutes, { prefix: '/api/auth', ...deps });
   await app.register(foodRoutes, { prefix: '/api/foods', ...deps });
   await app.register(logRoutes, { prefix: '/api/log', ...deps });
-  await app.register(ocrRoutes, { prefix: '/api/foods', ...deps });
   await app.register(meRoutes, { prefix: '/api', ...deps });
   await app.register(exportRoutes, { prefix: '/api', ...deps });
   // Not under /api: an MCP endpoint is its own protocol surface, and the URL

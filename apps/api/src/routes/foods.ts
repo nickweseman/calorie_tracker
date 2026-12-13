@@ -37,7 +37,7 @@ const MERGE_ERRORS: Record<MergeFailure, [400 | 404, string]> = {
   'source-not-yours': [
     400,
     'Only a food you added can be merged away. Shared entries from ' +
-      'Livsmedelsverket and Open Food Facts can be kept, not removed.',
+      'Open Food Facts can be kept, not removed.',
   ],
 };
 import { foods, foodServings, logEntries, foodHides } from '../db/schema.ts';

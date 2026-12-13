@@ -1,9 +1,8 @@
-import { atwaterAgrees, toDateKey, type OcrResponse } from '@eats/shared';
+import { atwaterAgrees, toDateKey } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { BarcodeScanner } from '../components/BarcodeScanner.tsx';
-import { CameraSheet } from '../components/CameraSheet.tsx';
 import { Button, ErrorNote, Field, Toggle } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useBrands } from '../lib/queries.ts';
@@ -17,54 +16,10 @@ const NUMERIC: { name: FieldName; label: string; suffix: string }[] = [
   { name: 'fat100g', label: 'Fat', suffix: 'g' },
 ];
 
-/** Anything the parser wasn't sure about gets flagged for a human look. */
-const UNCERTAIN = 0.8;
-
 /** "calories, protein and fat" -- a list a sentence can hold. */
 function listed(items: string[]): string {
   if (items.length <= 1) return items[0] ?? '';
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
-}
-
-/**
- * What the scan actually saw. Shown after every scan, not just failures: when
- * a number comes out wrong the recognised text is nearly always the
- * explanation, and without it a bad scan is just a mystery.
- */
-function ScanReport({ scan, flagged }: { scan: OcrResponse; flagged: number }) {
-  const found = [scan.kcal100g, scan.protein100g, scan.carbs100g, scan.fat100g].filter(
-    (f) => f.value !== null,
-  ).length;
-  const text = scan.rawText.trim();
-
-  return (
-    <div className="mt-3 space-y-2">
-      <p className="text-faint text-[13px]">
-        {found === 0
-          ? "Couldn't find a nutrition table in that photo. Check the text below — if it's empty or garbled, try again with the table filling the frame, straight on and in good light."
-          : found < 4
-            ? `Found ${found} of 4 values. Fill in the rest by hand.`
-            : flagged === 0
-              ? 'Read cleanly. Check it against the packet before saving.'
-              : `Check the highlighted ${flagged === 1 ? 'value' : 'values'} — the scan wasn't sure.`}
-      </p>
-
-      <details className="group">
-        <summary className="text-muted cursor-pointer text-[13px] underline underline-offset-4">
-          What the scan read
-        </summary>
-        <div className="text-faint mt-2 space-y-1 text-[11px]">
-          <p className="nums">
-            language: {scan.detectedLanguage} · column: {scan.column} · macros{' '}
-            {scan.atwaterOk ? 'add up' : "don't add up"}
-          </p>
-          <pre className="bg-surface border-line max-h-60 overflow-auto rounded-lg border p-2 text-[11px] leading-relaxed whitespace-pre-wrap">
-            {text.length > 0 ? text : '(no text recognised)'}
-          </pre>
-        </div>
-      </details>
-    </div>
-  );
 }
 
 export function NewFood() {
@@ -75,7 +30,6 @@ export function NewFood() {
   const date = params.get('date') ?? toDateKey();
   // Back where you came from: the Foods tab, or the Add page you left.
   const back = params.get('from') === 'foods' ? '/foods' : `/add?date=${date}`;
-  const fileRef = useRef<HTMLInputElement>(null);
 
   /** What the barcode lookup came back without, if it came back short. */
   const missing = (params.get('missing') ?? '')
@@ -97,17 +51,12 @@ export function NewFood() {
     const declared = params.get('serving');
     return declared ? [{ label: '1 portion', grams: declared }] : [];
   });
-  /** The photo the macros came from, kept only to check them against. */
-  const [photo, setPhoto] = useState<string | null>(null);
   const [values, setValues] = useState<Record<FieldName, string>>({
     kcal100g: '',
     protein100g: '',
     carbs100g: '',
     fat100g: '',
   });
-  const [flagged, setFlagged] = useState<Set<FieldName>>(new Set());
-  const [scan, setScan] = useState<OcrResponse | null>(null);
-  const [cameraOpen, setCameraOpen] = useState(false);
   const brands = useBrands();
 
   // Editing loads the food and fills the same form; there is no second screen.
@@ -133,41 +82,6 @@ export function NewFood() {
     setEstimated(food.estimated);
   }, [existing.data]);
 
-  const ocr = useMutation({
-    mutationFn: async (file: File) => {
-      // Held as an object URL rather than a data URL: no base64 inflation, and
-      // it is revoked when the component unmounts.
-      setPhoto((previous) => {
-        if (previous) URL.revokeObjectURL(previous);
-        return URL.createObjectURL(file);
-      });
-      return api.scanLabel(file);
-    },
-    onSuccess: (result) => {
-      setScan(result);
-      // Nothing is saved here -- the numbers land in the fields you were going
-      // to fill in anyway, and you confirm them.
-      const next = { ...values };
-      const flags = new Set<FieldName>();
-      for (const { name: key } of NUMERIC) {
-        const field = result[key];
-        if (field.value !== null) next[key] = String(field.value);
-        if (field.value === null || field.confidence < UNCERTAIN) flags.add(key);
-      }
-      setValues(next);
-      setFlagged(flags);
-      // Read off a label, so not a guess any more.
-      setEstimated(false);
-    },
-  });
-
-  useEffect(
-    () => () => {
-      if (photo) URL.revokeObjectURL(photo);
-    },
-    [photo],
-  );
-
   const parsed = Object.fromEntries(
     NUMERIC.map(({ name: k }) => [k, Number.parseFloat(values[k].replace(',', '.'))]),
   ) as Record<FieldName, number>;
@@ -176,7 +90,7 @@ export function NewFood() {
     name.trim().length > 0 &&
     NUMERIC.every(({ name: k }) => Number.isFinite(parsed[k]) && parsed[k] >= 0);
 
-  // The same cross-check the parser uses, run live as you correct the numbers.
+  // Do the macros add up to the calories? Run live as you type the numbers.
   const reconciles =
     complete &&
     atwaterAgrees({
@@ -204,11 +118,6 @@ export function NewFood() {
               ? [{ label: s.label.trim(), grams }]
               : [];
           }),
-          // The label's own declared portion, if the scan found one and you
-          // have not already described the same thing yourself.
-          ...(scan?.servingG.value && servings.length === 0
-            ? [{ label: '1 portion', grams: scan.servingG.value }]
-            : []),
         ],
       };
       return editingId ? api.updateFood(editingId, body) : api.createFood(body);
@@ -253,8 +162,7 @@ export function NewFood() {
             : missing.some((m) => m.startsWith('plausible'))
               ? "Open Food Facts has numbers for this barcode, but they don't look like per-100 g values."
               : `Open Food Facts knows this barcode but not its ${listed(missing)}.`}{' '}
-          Scan the nutrition table above, or type the numbers in yourself — they are
-          saved against the barcode, so the next scan will find them.
+          Type the numbers in yourself — they are saved against the barcode, so the next scan will find them.
         </p>
       )}
 
@@ -271,48 +179,8 @@ export function NewFood() {
         </p>
       )}
 
-      <div className="mb-4">
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/*"
-          className="sr-only"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) ocr.mutate(file);
-            e.target.value = '';
-          }}
-        />
-        <Button
-          variant="ghost"
-          className="w-full"
-          disabled={ocr.isPending}
-          onClick={() => setCameraOpen(true)}
-        >
-          {ocr.isPending ? 'Reading the label…' : 'Scan nutrition label'}
-        </Button>
-
-        {ocr.error instanceof ApiError && (
-          <p className="mt-3">
-            <ErrorNote>{ocr.error.message}</ErrorNote>
-          </p>
-        )}
-
-        {photo && (
-          <figure className="mt-3">
-            <img
-              src={photo}
-              alt="The label you photographed"
-              className="border-line max-h-56 w-full rounded-xl border object-contain"
-            />
-            <figcaption className="text-faint mt-1 text-center text-[11px]">
-              Check the values below against this.
-            </figcaption>
-          </figure>
-        )}
-
-        {scan && <ScanReport scan={scan} flagged={flagged.size} />}
-      </div>
+      {/* The "Scan nutrition label" button sat here. A vision-API label
+          reader replaces it in Phase 3. */}
 
       <form
         className="space-y-4"
@@ -358,17 +226,7 @@ export function NewFood() {
               suffix={suffix}
               inputMode="decimal"
               value={values[key]}
-              invalid={flagged.has(key)}
-              hint={flagged.has(key) ? 'Check this' : undefined}
-              onChange={(e) => {
-                setValues({ ...values, [key]: e.target.value });
-                // Once you've touched it, it's yours -- stop flagging it.
-                if (flagged.has(key)) {
-                  const next = new Set(flagged);
-                  next.delete(key);
-                  setFlagged(next);
-                }
-              }}
+              onChange={(e) => setValues({ ...values, [key]: e.target.value })}
               required
             />
           ))}
@@ -487,13 +345,6 @@ export function NewFood() {
           >
             {servings.length === 0 ? 'Add a portion size' : 'Add another'}
           </button>
-
-          {scan?.servingG.value && servings.length === 0 && (
-            <p className="text-faint mt-2 text-xs">
-              The label declares {scan.servingG.value} g per portion; it will be saved
-              as &quot;1 portion&quot; unless you describe one yourself.
-            </p>
-          )}
         </fieldset>
 
         {save.error instanceof ApiError && <ErrorNote>{save.error.message}</ErrorNote>}
@@ -543,19 +394,6 @@ export function NewFood() {
             setScanningBarcode(false);
             setBarcode(code);
           }}
-        />
-      )}
-
-      {cameraOpen && (
-        <CameraSheet
-          title="Scan nutrition label"
-          hint="Fill the frame with the nutrition table, straight on."
-          onClose={() => setCameraOpen(false)}
-          onCapture={(file) => {
-            setCameraOpen(false);
-            ocr.mutate(file);
-          }}
-          onPickFile={() => fileRef.current?.click()}
         />
       )}
     </>

@@ -24,20 +24,7 @@ export class ScanError extends Error {
 
 const FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] as const;
 
-export interface CameraOptions {
-  /**
-   * Reading a nutrition table needs far more detail than reading a barcode:
-   * Tesseract starts merging a value's unit into its number once glyphs fall
-   * below roughly 40px, so the label camera asks for as much resolution as the
-   * device will give.
-   */
-  highResolution?: boolean;
-}
-
-export async function startCamera(
-  video: HTMLVideoElement,
-  opts: CameraOptions = {},
-): Promise<MediaStream> {
+export async function startCamera(video: HTMLVideoElement): Promise<MediaStream> {
   if (!window.isSecureContext) {
     throw new ScanError(
       'insecure-context',
@@ -52,12 +39,7 @@ export async function startCamera(
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       // The rear camera is the one pointed at the packet.
-      video: {
-        facingMode: { ideal: 'environment' },
-        ...(opts.highResolution
-          ? { width: { ideal: 2560 }, height: { ideal: 1440 } }
-          : {}),
-      },
+      video: { facingMode: { ideal: 'environment' } },
       audio: false,
     });
   } catch (err) {
@@ -120,81 +102,5 @@ export function detectLoop(
   return () => {
     active = false;
     if (timer !== undefined) window.clearTimeout(timer);
-  };
-}
-
-/**
- * The framing guide, as fractions of the frame. The overlay and the crop are
- * driven by these same numbers, so what the rectangle shows is exactly what
- * gets read -- previously the rectangle was decorative and the whole frame was
- * sent, which meant it happily read text you had deliberately framed out.
- */
-export const GUIDE = { x: 0.04, y: 0.08, width: 0.92, height: 0.84 } as const;
-
-/**
- * Grab the current frame as a JPEG file, cropped to the guide and taken at the
- * camera's native resolution rather than the size it happens to be displayed
- * at -- the preview is a few hundred pixels wide and OCR on that would be
- * hopeless.
- */
-export async function captureFrame(
-  video: HTMLVideoElement,
-  filename = 'label.jpg',
-): Promise<File> {
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  if (!width || !height) {
-    throw new ScanError('unsupported', 'The camera has not started yet.');
-  }
-
-  const sx = Math.round(width * GUIDE.x);
-  const sy = Math.round(height * GUIDE.y);
-  const sw = Math.round(width * GUIDE.width);
-  const sh = Math.round(height * GUIDE.height);
-
-  const canvas = document.createElement('canvas');
-  canvas.width = sw;
-  canvas.height = sh;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new ScanError('unsupported', "This browser can't capture a photo.");
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
-
-  const blob = await new Promise<Blob | null>((resolve) =>
-    // Quality 0.92: JPEG artefacts around small text cost more accuracy than
-    // the bytes are worth saving.
-    canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.92),
-  );
-  if (!blob) throw new ScanError('unsupported', "The photo couldn't be captured.");
-
-  return new File([blob], filename, { type: 'image/jpeg' });
-}
-
-/**
- * Let the device rotate while the camera is open, then put it back.
- *
- * The app is portrait-locked in the manifest, which is right for a food log
- * but wrong for photographing a wide nutrition table. Both calls are
- * best-effort: the Screen Orientation API is unsupported on iOS and rejects
- * outside fullscreen elsewhere, and in both cases the camera still works --
- * the phone just will not rotate.
- */
-export function allowRotation(): () => void {
-  const orientation = screen.orientation as ScreenOrientation & {
-    unlock?: () => void;
-    lock?: (o: string) => Promise<void>;
-  };
-
-  try {
-    orientation.unlock?.();
-  } catch {
-    // Not supported here; the camera works regardless.
-  }
-
-  return () => {
-    try {
-      void orientation.lock?.('portrait').catch(() => {});
-    } catch {
-      // Same: nothing to restore if locking was never possible.
-    }
   };
 }

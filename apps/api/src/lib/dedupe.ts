@@ -16,7 +16,7 @@ export interface DuplicateFood {
   id: string;
   name: string;
   brand: string | null;
-  source: 'off' | 'custom' | 'slv';
+  source: 'off' | 'custom';
   kcal100g: number;
   estimated: boolean;
   /** How many logged entries point at this food. */
@@ -33,9 +33,9 @@ export interface DuplicateGroup {
 /**
  * Foods that share a name, grouped.
  *
- * Scoped the same way search is: your own foods plus the shared Swedish and
- * Open Food Facts entries. A group is only worth showing when at least one of
- * its members is yours -- two Livsmedelsverket foods with the same name are
+ * Scoped the same way search is: your own foods plus the shared Open Food
+ * Facts entries. A group is only worth showing when at least one of
+ * its members is yours -- two Open Food Facts foods with the same name are
  * not yours to merge.
  */
 export async function findDuplicates(
@@ -64,7 +64,6 @@ export async function findDuplicates(
       and(
         or(
           eq(foods.source, 'off'),
-          eq(foods.source, 'slv'),
           eq(foods.createdBy, userId),
         ),
         // Put away on purpose; not a duplicate to nag about.
@@ -111,7 +110,7 @@ export type MergeFailure =
  * taken when it was logged, so repointing it at another food moves the name
  * it shows and nothing else. That is the whole reason this is safe to offer.
  *
- * Only your own foods can be the one that disappears. Livsmedelsverket and
+ * Only your own foods can be the one that disappears.
  * Open Food Facts rows are shared reference data, and deleting one to tidy
  * your own list would take it from everything else that points at it. With
  * `allowShared`, one is put away for this user instead of deleted.
@@ -191,7 +190,7 @@ async function hideShared(
   const shared = await db
     .select({ id: foods.id })
     .from(foods)
-    .where(and(inArray(foods.id, ids), inArray(foods.source, ['off', 'slv'])));
+    .where(and(inArray(foods.id, ids), eq(foods.source, 'off')));
   if (shared.length > 0)
     await db
       .insert(foodHides)

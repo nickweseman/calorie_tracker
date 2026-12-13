@@ -14,13 +14,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 export const mealEnum = pgEnum('meal', ['breakfast', 'lunch', 'dinner', 'snack']);
-/**
- * 'slv' is Livsmedelsverket, the Swedish Food Agency's food composition
- * database: generic Swedish staples that have no barcode and that Open Food
- * Facts covers badly. Seeded locally rather than queried live, since its API
- * offers neither bulk fetch nor name search.
- */
-export const foodSourceEnum = pgEnum('food_source', ['off', 'custom', 'slv']);
+export const foodSourceEnum = pgEnum('food_source', ['off', 'custom']);
 export const sexEnum = pgEnum('sex', ['male', 'female']);
 export const activityLevelEnum = pgEnum('activity_level', [
   'sedentary',
@@ -45,11 +39,6 @@ export const users = pgTable('users', {
   activityLevel: activityLevelEnum('activity_level'),
   /** What the weight chart projects towards. Null means no goal set. */
   targetWeightKg: real('target_weight_kg'),
-  /**
-   * Which food sources beyond your own are consulted. Open Food Facts is a
-   * live external API; Livsmedelsverket is seeded locally, so turning it off
-   * hides those foods rather than stopping a request.
-   */
   /** Open Food Facts in search: its live search, and products cached from it. */
   useOff: boolean('use_off').notNull().default(true),
   /**
@@ -57,8 +46,6 @@ export const users = pgTable('users', {
    * scanner without a shelf of foreign branded products in every search.
    */
   useOffBarcode: boolean('use_off_barcode').notNull().default(true),
-  /** Livsmedelsverket in search. It has no barcodes, so search is all it does. */
-  useSlv: boolean('use_slv').notNull().default(true),
   /** Agents may read days before yesterday. Off until you say so. */
   agentHistory: boolean('agent_history').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -160,7 +147,7 @@ export const foods = pgTable(
 );
 
 /**
- * Shared foods -- Open Food Facts, Livsmedelsverket -- one user has put away.
+ * Shared foods (Open Food Facts) one user has put away.
  * Their own foods carry hiddenAt instead; these belong to everyone, so hiding
  * one is a fact about the user and not about the food.
  */

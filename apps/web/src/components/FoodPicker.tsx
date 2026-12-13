@@ -159,10 +159,9 @@ export function FoodPicker({
     searchRef.current?.focus();
   }, [autoFocusToken]);
 
-  // Your foods are searched on the device, as you type, and the server adds
-  // the rest of Livsmedelsverket. With Open Food Facts on, nothing is shown
-  // until it has answered too, so the list arrives once and whole; with it
-  // off, there is nothing to wait for.
+  // Your foods are searched on the device, as you type. With Open Food Facts
+  // on, nothing is shown until it has answered too, so the list arrives once
+  // and whole; with it off, there is nothing to wait for.
   //
   // Trimmed, so "Lin " is the same search as "Lin" and not a second one.
   const typed = query.trim();
@@ -424,15 +423,10 @@ function SearchResults({
     return (
       <Empty title="No matches">
         <p className="mb-3">Try a shorter search, or enter it yourself.</p>
-        {profile.data && !(profile.data.useOff && profile.data.useSlv) && (
+        {profile.data && !profile.data.useOff && (
           <p className="text-faint mb-3 text-xs">
-            Some food sources are switched off in Settings, so this searched
-            {profile.data.useOff
-              ? ' your own foods and Open Food Facts'
-              : profile.data.useSlv
-                ? ' your own foods and Livsmedelsverket'
-                : ' only your own foods'}
-            .
+            Open Food Facts is switched off in Settings, so this searched only your
+            own foods.
           </p>
         )}
         {/* Offered here as well as in the bar, because a search that found

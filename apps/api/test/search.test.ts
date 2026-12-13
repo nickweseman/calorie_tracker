@@ -29,7 +29,7 @@ describe('matchFoods', () => {
   const food = (name: string, over = {}) => ({
     name,
     brand: null as string | null,
-    source: 'custom' as 'custom' | 'off' | 'slv',
+    source: 'custom' as 'custom' | 'off',
     kcal100g: 100,
     protein100g: 1,
     carbs100g: 1,
@@ -39,7 +39,7 @@ describe('matchFoods', () => {
     lastLoggedOn: null as string | null,
     ...over,
   });
-  const on = { useOff: true, useSlv: true };
+  const on = { useOff: true };
   const names = (list: ReturnType<typeof food>[], q: string, s = on) =>
     matchFoods(list, q, s).map((f) => f.name);
 
@@ -50,7 +50,6 @@ describe('matchFoods', () => {
   it('orders as the server does', () => {
     const list = [
       food('Ägg off', { source: 'off' }),
-      food('Ägg slv', { source: 'slv' }),
       food('Majonnäsägg'),
       food('Kokt ägg'),
       food('Ägg kokt'),
@@ -59,7 +58,6 @@ describe('matchFoods', () => {
       'Ägg kokt',
       'Kokt ägg',
       'Majonnäsägg',
-      'Ägg slv',
       'Ägg off',
     ]);
   });
@@ -67,13 +65,12 @@ describe('matchFoods', () => {
     const zero = { kcal100g: 0, protein100g: 0, carbs100g: 0, fat100g: 0 };
     const list = [
       food('A hidden', { hidden: true }),
-      food('A slv', { source: 'slv' }),
       food('A off unused', { source: 'off', entries: 0 }),
       food('A off used', { source: 'off' }),
       food('A off empty', { source: 'off', ...zero }),
       food('A own empty', zero),
     ];
-    assert.deepEqual(names(list, 'a', { useOff: false, useSlv: false }), [
+    assert.deepEqual(names(list, 'a', { useOff: false }), [
       'A own empty',
       'A off used',
     ]);

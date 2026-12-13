@@ -30,8 +30,7 @@ const FILTERS: { key: Filter; label: string; keep: (f: MyFoodResponse) => boolea
       label: 'Unused',
       keep: (f) => !f.hidden && !isShared(f) && f.entries === 0,
     },
-    // From Open Food Facts or Livsmedelsverket: can be put away or merged, not
-    // changed.
+    // From Open Food Facts: can be put away or merged, not changed.
     { key: 'shared', label: 'Shared', keep: (f) => !f.hidden && isShared(f) },
     // Put away: kept for the days that point at them, out of every picker.
     { key: 'hidden', label: 'Hidden', keep: (f) => f.hidden },
@@ -664,8 +663,8 @@ function SelectionBar({
 
 /**
  * Picking the food the selection folds into, then confirming it. Any food
- * can be the target -- one of yours, or one from Livsmedelsverket or Open
- * Food Facts found by searching.
+ * can be the target -- one of yours, or one from Open Food Facts found by
+ * searching.
  */
 function MergeSheet({
   picked,

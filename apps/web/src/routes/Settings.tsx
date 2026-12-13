@@ -50,19 +50,10 @@ export function Settings() {
         <VersionCard />
 
         <Card>
-          {/* CC BY 4.0 requires naming the source. */}
+          {/* Attribution for the shared food data. */}
           <h2 className="text-ink mb-1 text-[15px] font-semibold">Data sources</h2>
           <p className="text-muted text-[13px]">
-            Swedish foods from{' '}
-            <a
-              href="https://www.livsmedelsverket.se/en/about-us/open-data/"
-              target="_blank"
-              rel="noreferrer noopener"
-              className="text-accent underline underline-offset-4"
-            >
-              Livsmedelsverket
-            </a>
-            , the Swedish Food Agency (CC BY 4.0). Branded products from{' '}
+            Branded products from{' '}
             <a
               href="https://world.openfoodfacts.org/"
               target="_blank"
@@ -329,16 +320,14 @@ function AgentAccessCard() {
  * barcode scanning set separately: the scanner is worth having even when
  * search would rather not list every branded product in Europe.
  *
- * The sources are not symmetrical. Open Food Facts is a live request to
- * someone else's server, so switching it off stops the request being made at
- * all, rather than making it and hiding the answer. Livsmedelsverket was
- * copied into this database when it was seeded, so switching it off only
- * hides rows -- and it has no barcodes, so search is all it is used for.
+ * Open Food Facts is a live request to someone else's server, so switching it
+ * off stops the request being made at all, rather than making it and hiding
+ * the answer.
  *
  * None of this touches what you have already eaten: an entry keeps the
  * macros it was logged with, and recents are not filtered by source.
  */
-type SourcePatch = { useOff?: boolean; useOffBarcode?: boolean; useSlv?: boolean };
+type SourcePatch = { useOff?: boolean; useOffBarcode?: boolean };
 
 function FoodSourcesCard() {
   const qc = useQueryClient();
@@ -356,7 +345,6 @@ function FoodSourcesCard() {
         targetWeightKg: p.targetWeightKg,
         useOff: p.useOff,
         useOffBarcode: p.useOffBarcode,
-        useSlv: p.useSlv,
         ...patch,
       });
     },
@@ -369,25 +357,17 @@ function FoodSourcesCard() {
 
   const useOff = profile.data?.useOff ?? true;
   const useOffBarcode = profile.data?.useOffBarcode ?? true;
-  const useSlv = profile.data?.useSlv ?? true;
-  const on = [useOff, useOffBarcode, useSlv].filter(Boolean).length;
+  const on = [useOff, useOffBarcode].filter(Boolean).length;
   const busy = !profile.data || save.isPending;
 
   return (
     <Disclosure
       title="Food sources"
-      hint={on === 3 ? undefined : `${on} of 3 on`}
+      hint={on === 2 ? undefined : `${on} of 2 on`}
       description="Where Eats looks besides your own foods. Food you have already logged is unaffected."
     >
       <p className="text-muted mb-1 text-[13px] font-medium">In search</p>
       <div className="mb-4 space-y-1">
-        <Toggle
-          label="Livsmedelsverket"
-          hint="Swedish staples, already stored here. Off hides them from search."
-          checked={useSlv}
-          disabled={busy}
-          onChange={(next) => save.mutate({ useSlv: next })}
-        />
         <Toggle
           label="Open Food Facts"
           hint="Branded products. Off means search sends nothing to it; products you have scanned or logged still turn up."
@@ -736,7 +716,6 @@ function ProfileCard() {
         // the whole profile would otherwise reset them whenever this is saved.
         useOff: profile.data?.useOff ?? true,
         useOffBarcode: profile.data?.useOffBarcode ?? true,
-        useSlv: profile.data?.useSlv ?? true,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.profile });

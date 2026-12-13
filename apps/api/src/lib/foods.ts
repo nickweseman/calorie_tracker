@@ -113,10 +113,8 @@ export const visibleTo = (userId: string) =>
 
 /**
  * Every food this user can tidy, with how often it is on their log and when
- * it last was -- the Foods tab. That is their own, every Open Food Facts
- * product held here, since all of those come up in search, and the
- * Livsmedelsverket foods they have used or hidden; the rest of that table is
- * thousands of rows nobody has touched.
+ * it last was -- the Foods tab. That is their own and every Open Food Facts
+ * product held here, since all of those come up in search.
  */
 export async function myFoods(db: Database, userId: string) {
   const rows = await db
@@ -144,14 +142,6 @@ export async function myFoods(db: Database, userId: string) {
           eq(foods.oneOff, false),
         ),
         eq(foods.source, 'off'),
-        and(
-          eq(foods.source, 'slv'),
-          sql`(
-            exists (select 1 from log_entries le
-                    where le.food_id = foods.id and le.user_id = ${userId})
-            or ${hiddenBy(userId)}
-          )`,
-        ),
       ),
     )
     .orderBy(sql`lower(${foods.name})`);
@@ -497,7 +487,6 @@ export interface FoodSources {
   useOff: boolean;
   /** Open Food Facts for barcode scans. */
   useOffBarcode: boolean;
-  useSlv: boolean;
 }
 
 export async function foodSources(db: Database, userId: string): Promise<FoodSources> {
@@ -505,7 +494,6 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
     .select({
       useOff: users.useOff,
       useOffBarcode: users.useOffBarcode,
-      useSlv: users.useSlv,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -515,13 +503,12 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
   return {
     useOff: row?.useOff ?? true,
     useOffBarcode: row?.useOffBarcode ?? true,
-    useSlv: row?.useSlv ?? true,
   };
 }
 
 /**
- * Local search: the user's own foods, Livsmedelsverket's Swedish staples, and
- * anything already pulled from Open Food Facts.
+ * Local search: the user's own foods and anything already pulled from Open
+ * Food Facts.
  *
  * Every word of the query has to appear somewhere in the name or brand, in
  * any order and anywhere in a word: "sia vani", "glass utan" and "socker
@@ -531,10 +518,7 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
  *
  * Ordered by recency first: anything you have logged in the last three
  * weeks, the latest at the top -- shared code (matchFoods) does the same on
- * the device. Then by source: your own foods, then Livsmedelsverket, then OFF.
- * Livsmedelsverket outranks OFF because it is compiled and analysed rather
- * than crowd-sourced, and because it covers generic foods -- potatis, ägg,
- * havregryn -- that OFF only has as somebody's photographed packet.
+ * the device. Then by source: your own foods, then OFF.
  *
  * Within a source, the better hit comes first: more of the words matching
  * the start of a word ("utan" in "glass utan" over "glass" inside
@@ -543,8 +527,8 @@ export async function foodSources(db: Database, userId: string): Promise<FoodSou
  *
  * Foods you have hidden are left out, unless `includeHidden` asks for them.
  *
- * `sources` drops the shared shelves the user has switched off in settings.
- * It defaults to both on so callers that have no user context -- and tests --
+ * `sources` drops the shared shelf if the user has switched it off in settings.
+ * It defaults to on so callers that have no user context -- and tests --
  * keep seeing everything.
  */
 export async function searchLocal(
@@ -552,7 +536,7 @@ export async function searchLocal(
   userId: string,
   query: string,
   limit: number,
-  sources: Pick<FoodSources, 'useOff' | 'useSlv'> = { useOff: true, useSlv: true },
+  sources: Pick<FoodSources, 'useOff'> = { useOff: true },
   /** Hidden foods too: for checking whether a food already exists. */
   includeHidden = false,
   /**
@@ -608,7 +592,6 @@ export async function searchLocal(
                              where le.food_id = foods.id and le.user_id = ${userId})
                 )`,
               ),
-          ...(sources.useSlv ? [eq(foods.source, 'slv')] : []),
         ),
         // Shared rows with nothing in them are not worth offering: they are
         // what Open Food Facts gives us for a product nobody has filled in,
@@ -630,8 +613,7 @@ export async function searchLocal(
       sql`case when ${lastLogged} >= current_date - ${RECENT_DAYS}::int then ${lastLogged} end desc nulls last`,
       sql`case ${foods.source}
             when 'custom' then 0
-            when 'slv' then 1
-            else 2
+            else 1
           end`,
       desc(wordStarts),
       // A name that begins with the query beats one that merely contains it:

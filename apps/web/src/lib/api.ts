@@ -14,7 +14,6 @@ import type {
   LogEntryResponse,
   MyFoodResponse,
   Meal,
-  OcrResponse,
   ProfileBody,
   SuggestResponse,
   UserResponse,
@@ -43,8 +42,6 @@ export class ApiError extends Error {
  * app can show.
  */
 const TIMEOUT_MS = 15_000;
-/** Scanning uploads a photo and waits on OCR, which is legitimately slow. */
-const OCR_TIMEOUT_MS = 60_000;
 
 async function request<T>(
   path: string,
@@ -165,16 +162,6 @@ export const api = {
       blob: await res.blob(),
       filename: match?.[1] ?? 'eats-export.json',
     };
-  },
-
-  scanLabel: (file: File) => {
-    const form = new FormData();
-    form.append('image', file);
-    return request<OcrResponse>(
-      '/foods/ocr',
-      { method: 'POST', body: form },
-      OCR_TIMEOUT_MS,
-    );
   },
 
   profile: () => get<ProfileBody>('/profile'),

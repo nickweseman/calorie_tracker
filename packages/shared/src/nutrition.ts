@@ -27,7 +27,7 @@ export const ACTIVITY_LEVEL_KEYS = [
   'very_active',
 ] as const satisfies readonly ActivityLevel[];
 
-/** Energy per gram, used for both the goal split and the OCR sanity check. */
+/** Energy per gram, used for both the goal split and the macro sanity check. */
 export const KCAL_PER_G = { protein: 4, carbs: 4, fat: 9 } as const;
 
 /** 1 kcal = 4.184 kJ. EU labels lead with kJ, so we convert often. */

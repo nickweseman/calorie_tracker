@@ -26,7 +26,7 @@ export function searchWords(query: string): string[] {
 interface Searchable {
   name: string;
   brand: string | null;
-  source: 'off' | 'custom' | 'slv';
+  source: 'off' | 'custom';
   kcal100g: number;
   protein100g: number;
   carbs100g: number;
@@ -44,7 +44,7 @@ interface Searchable {
 export function matchFoods<T extends Searchable>(
   foods: readonly T[],
   query: string,
-  sources: { useOff: boolean; useSlv: boolean },
+  sources: { useOff: boolean },
   limit = 20,
   /** Today, as YYYY-MM-DD: what counts as recent is measured from it. */
   today = toDateKey(),
@@ -56,12 +56,11 @@ export function matchFoods<T extends Searchable>(
   const words = searchWords(query).map((w) => w.toLowerCase());
   if (words.length === 0) return [];
   const start = words.join(' ');
-  const shelf = { custom: 0, slv: 1, off: 2 };
+  const shelf = { custom: 0, off: 1 };
   return foods
     .filter((f) => {
       if (f.hidden) return false;
       if (f.source === 'custom') return true;
-      if (f.source === 'slv' && !sources.useSlv) return false;
       // Switched off, only what you have used; the server adds what you have
       // merely scanned.
       if (f.source === 'off' && !sources.useOff && f.entries === 0) return false;

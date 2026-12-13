@@ -1,0 +1,84 @@
+# Data model
+
+The rules every change must keep. SPEC.md → "Data model and rules" is the source; this file records how
+the code implements them. Read it before touching the schema, nutrition math, food sources or goals.
+
+Base: eats (Drizzle + Postgres, `apps/api/src/db/schema.ts`; migrations in `apps/api/src/db/migrations`,
+generated with `npm run db:generate` after editing the schema, applied with `npm run db:migrate` and on
+every server start).
+
+## Nutrients (Phase 2)
+
+One canonical list lives in `packages/shared/src/nutrients.ts` and drives the schema columns, the zod
+schemas, the UI and the MCP output. **Order is fixed: calories, fat, carbs, protein first**, then the rest
+of the US Nutrition Facts set:
+
+| key | unit | column (foods, per 100 g) | snapshot (log_entries) | notes |
+| --- | --- | --- | --- | --- |
+| `kcal` | kcal | `kcal_100g` (not null) | `kcal` | |
+| `fatG` | g | `fat_100g` (not null) | `fat_g` | |
+| `carbsG` | g | `carbs_100g` (not null) | `carbs_g` | total carbohydrate |
+| `proteinG` | g | `protein_100g` (not null) | `protein_g` | |
+| `satFatG` | g | `sat_fat_100g` | `sat_fat_g` | |
+| `transFatG` | g | `trans_fat_100g` | `trans_fat_g` | |
+| `cholesterolMg` | mg | `cholesterol_mg_100g` | `cholesterol_mg` | |
+| `sodiumMg` | mg | `sodium_mg_100g` | `sodium_mg` | |
+| `fiberG` | g | `fiber_100g` | `fiber_g` | |
+| `sugarsG` | g | `sugars_100g` | `sugars_g` | total sugars |
+| `addedSugarsG` | g | `added_sugars_100g` | `added_sugars_g` | |
+| `sugarAlcoholsG` | g | `sugar_alcohols_100g` | `sugar_alcohols_g` | |
+| `alluloseG` | g | `allulose_100g` | `allulose_g` | Nick uses allulose |
+| `vitaminDMcg` | mcg | `vitamin_d_mcg_100g` | `vitamin_d_mcg` | |
+| `calciumMg` | mg | `calcium_mg_100g` | `calcium_mg` | |
+| `ironMg` | mg | `iron_mg_100g` | `iron_mg` | |
+| `potassiumMg` | mg | `potassium_mg_100g` | `potassium_mg` | |
+| `netCarbsG` | g | derived | `net_carbs_g` | see below |
+
+- The four macros are required. Every other nutrient is **nullable: null means unknown**, never 0, so a
+  day's total of a nutrient says how many entries lacked it.
+- Final list still an open question (SPEC: "checked against VeSync's 19"); adding one = a row here, a
+  column pair, a migration.
+
+### Net carbs
+`net = carbs − fiber − allulose − sugarAlcohols × sugarAlcoholFactor`, floored at 0; unknown fiber,
+allulose or sugar alcohols count as 0. `foods.sugar_alcohol_factor` (real, default 0 = not subtracted;
+1 = fully subtracted, e.g. erythritol) is the spec's optional per-food factor. Net carbs is computed at
+log time and **snapshotted** (`log_entries.net_carbs_g`) like every other nutrient, so changing a
+food's factor never rewrites history.
+
+## Food sources
+
+`food_source` enum: `custom` (Nick's own), `usda`, `fatsecret`, `off`. The Swedish `slv` source is
+removed. Search ranks in that order (SPEC → Food logging). Each food records `source` and `source_id`
+(USDA fdcId, FatSecret food_id, OFF barcode; null for custom) so numbers can be traced; unique on
+(source, source_id). External results are cached as foods when logged or opened, so repeats never hit
+the network.
+
+### Foods with no gram weight (restaurant items)
+FatSecret Basic covers the chains (checked 2026-12-13: Chick-fil-A, McDonald's, Chipotle, Taco Bell all
+found with full labels: sodium, fiber, sugars, added sugars, cholesterol), but some items give only
+"1 serving" with no metric weight (the Big Mac did; the Chick-fil-A sandwich said 183 g). Such a food is
+stored with `grams_unknown = true` and a **nominal 100 g serving**: its per-100 g columns hold the
+per-serving values and its one serving is "1 serving = 100 g". The UI logs it by servings and shows
+"1 serving", never grams; MCP output says the weight is unknown. When a metric weight exists, the food
+is stored normally (per-serving values scaled to per 100 g) with that serving added.
+
+## Log entries
+
+- Snapshot every nutrient at logging time (the most important rule; eats' own comment says so).
+- `origin`: `web`, `claude`, `gemini`, `muse`, `api`, `scale` (enum `origin`). Also on `foods`,
+  `goals` and `weights`. MCP writes take it from the OAuth client name or API token name.
+
+## Goals
+
+Append-only by `effective_from` (unchanged from eats: the row in force on a day is the latest one on or
+before it). Phase 2 replaces the four fixed columns with `targets jsonb`: `{ [nutrientKey]: { amount,
+kind } }` where `kind` is `target` (reach it: protein, fiber) or `limit` (stay under: calories, fat,
+carbs, sodium, added sugars). Any nutrient, including net carbs, can have a goal. Seed:
+**2,415 kcal, 55 g fat, 300 g carbs, 180 g protein** (calories/fat/carbs as limits, protein a target).
+
+## Days and units
+
+- Days are America/Chicago: the API forces `process.env.TZ = 'America/Chicago'` at startup (before any
+  date work), so `toDateKey()` and Postgres `current_date` comparisons agree.
+- Food in grams; body weight stored in kg (what the scale reports), shown in lb.

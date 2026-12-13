@@ -47,7 +47,6 @@ const profileShape = z.object({
   targetWeightKg: z.number().nullable(),
   useOff: z.boolean(),
   useOffBarcode: z.boolean(),
-  useSlv: z.boolean(),
   agentHistory: z.boolean(),
 });
 
@@ -71,7 +70,6 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       targetWeightKg: row.targetWeightKg,
       useOff: row.useOff,
       useOffBarcode: row.useOffBarcode,
-      useSlv: row.useSlv,
       agentHistory: row.agentHistory,
     };
   });
@@ -95,7 +93,6 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         targetWeightKg: row.targetWeightKg,
         useOff: row.useOff,
         useOffBarcode: row.useOffBarcode,
-        useSlv: row.useSlv,
         agentHistory: row.agentHistory,
       };
     },

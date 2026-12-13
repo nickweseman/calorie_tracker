@@ -43,8 +43,6 @@ export const profileBody = z.object({
   useOff: z.boolean(),
   /** Look a scanned barcode up in Open Food Facts. */
   useOffBarcode: z.boolean(),
-  /** Show the seeded Livsmedelsverket foods in search results. */
-  useSlv: z.boolean(),
   /**
    * Let agents read days before yesterday. Optional, so saving the rest of
    * the profile leaves it as it is.
@@ -94,8 +92,7 @@ export const createFoodBody = macrosPer100g.extend({
 
 export const updateFoodBody = createFoodBody.partial();
 
-/** 'slv' is Livsmedelsverket, the Swedish Food Agency's food database. */
-export const foodSource = z.enum(['off', 'custom', 'slv']);
+export const foodSource = z.enum(['off', 'custom']);
 
 export const foodResponse = macrosPer100g.extend({
   id: z.string(),
@@ -381,34 +378,6 @@ export const createWeightBody = z.object({
   weightKg: z.number().min(20).max(400),
 });
 
-/* ----------------------------------------------------------------- ocr --- */
-
-/**
- * Every OCR field carries its own confidence, because the useful question is
- * never "did the scan work" but "which of these four numbers should I check".
- */
-export const ocrField = z.object({
-  value: z.number().nullable(),
-  confidence: z.number().min(0).max(1),
-  /** The label line this came from, so the UI can show its provenance. */
-  sourceLine: z.string().nullable(),
-});
-
-export const ocrResponse = z.object({
-  kcal100g: ocrField,
-  protein100g: ocrField,
-  carbs100g: ocrField,
-  fat100g: ocrField,
-  /** Detected serving size in grams, if the label declared one. */
-  servingG: ocrField,
-  /** True when the macros roughly account for the stated calories. */
-  atwaterOk: z.boolean(),
-  /** Which column the numbers were taken from. */
-  column: z.enum(['per_100g', 'per_serving', 'unknown']),
-  detectedLanguage: z.enum(['sv', 'en', 'unknown']),
-  rawText: z.string(),
-});
-
 /* --------------------------------------------------------------- types --- */
 
 export type RegisterBody = z.infer<typeof registerBody>;
@@ -428,8 +397,6 @@ export type DayResponse = z.infer<typeof dayResponse>;
 export type DaySummaryResponse = z.infer<typeof daySummaryResponse>;
 export type DuplicateGroupResponse = z.infer<typeof duplicateGroupResponse>;
 export type CreateWeightBody = z.infer<typeof createWeightBody>;
-export type OcrResponse = z.infer<typeof ocrResponse>;
-export type OcrField = z.infer<typeof ocrField>;
 export type ErrorResponse = z.infer<typeof errorResponse>;
 export type OffCandidate = z.infer<typeof offCandidate>;
 export type FoodSearchResponse = z.infer<typeof foodSearchResponse>;
