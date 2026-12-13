@@ -22,7 +22,10 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
     - Food scale: advertises "Etekcity Nutrition Scale", manufacturer ID 0xA2C0 (payload = reversed MAC
       + `02 01`), service UUID **0x1910** (not the 0xFFF0 some write-ups mention). Best signal -34 dBm.
     - Signals that strong mean the scales were close to the PC; range from their usual spots is still
-      unconfirmed. Next: connect and read weights from each.
+      unconfirmed.
+  - Readers written: `listener/read_body.py` (library, ESF-551) and `listener/read_food.py` (raw GATT,
+    ESN00 protocol from hertzg/metekcity: service 0x1910, notify 0x2C12; parser checked against that
+    repo's known samples). Not yet run against the real scales.
 - **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
 - Open questions are listed at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
   sensible default and note it here.
