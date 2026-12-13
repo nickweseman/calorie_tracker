@@ -31,9 +31,17 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
     discovery limited to 0x1910. Advertisements never change (weight is not broadcast). No Windows
     pairing exists. Ruled out (2026-12-13): the phone (same hang with its Bluetooth off), and pairing
     (Windows pairing returns FAILED: the scale doesn't support it; nothing was left paired). Since the
-    body scale works over GATT on the same PC, the problem is specific to the food scale. Next: connect
-    from the iPhone with nRF Connect to see whether its services list there; then a capture, a USB
-    Bluetooth adapter, or an ESP32 near it.
+    body scale works over GATT on the same PC, the problem is specific to the food scale.
+    - iPhone nRF Connect lists the services instantly: 1800, 1801, 180A (2A27 HW rev, 2A26 FW rev),
+      **1910** (2C10 read, 2C11 write-without-response, 2C12 notify; matches the ESN00 layout) and a
+      **TI OAD firmware-update service** (F000FFC0-0451-4000-B000-...), so the chip is a TI CC254x.
+      The scale is fine; Windows' GATT client is the problem.
+    - `listener/winrt_probe.py` (direct WinRT, service 1910 only, retries in CACHED/UNCACHED on
+      GattServicesChanged per Microsoft's guidance): the services-changed event fires 0.3 s after
+      connecting, then every lookup times out (12 s each); the scale drops the link after ~30 s.
+      Conclusion: this PC (Windows BLE stack) can't read the food scale. Phase 1 fallback per SPEC:
+      a separate device near the scale (decision pending with the user).
+    - While a phone is connected (nRF Connect or VeSync), the scale stops advertising entirely.
   - **Body scale: WORKS (2026-12-13).** `read_body.py` found the ESF-551, connected over GATT in ~3 s
     (HW 1.0.00, SW R0010V1004), streamed live frames at ~15/s while settling, and delivered one final
     reading (weight in kg + impedance) about 15 s after connecting. Range from its usual spot still to
