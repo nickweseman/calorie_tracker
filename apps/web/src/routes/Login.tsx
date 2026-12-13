@@ -42,7 +42,13 @@ export function Login() {
   const error = submit.error instanceof ApiError ? submit.error.message : null;
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6 py-10">
+    <main
+      className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6"
+      style={{
+        paddingTop: 'calc(2.5rem + env(safe-area-inset-top, 0px))',
+        paddingBottom: 'calc(2.5rem + env(safe-area-inset-bottom, 0px))',
+      }}
+    >
       <h1 className="text-ink text-3xl font-semibold tracking-tight">Body Tracker</h1>
       <p className="text-muted mt-1 mb-8 text-sm">
         {mode === 'login'

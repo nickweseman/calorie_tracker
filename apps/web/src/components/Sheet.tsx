@@ -60,10 +60,11 @@ export function Sheet({
         }}
         // On a wider screen it keeps to the content column rather than
         // stretching a 100 g field across the whole window.
-        className={`bg-raised border-line relative max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl border-t p-5 sm:mx-auto sm:max-w-lg sm:border-x ${
+        className={`bg-raised border-line relative w-full overflow-y-auto rounded-t-3xl border-t p-5 sm:mx-auto sm:max-w-lg sm:border-x ${
           leaving ? 'animate-sheet-out' : 'animate-sheet-in'
         }`}
         style={{
+          maxHeight: 'min(85dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 1.5rem))',
           paddingBottom:
             'calc(1.25rem + max(env(safe-area-inset-bottom), var(--keyboard-inset, 0px)))',
         }}

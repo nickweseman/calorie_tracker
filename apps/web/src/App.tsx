@@ -87,13 +87,22 @@ function Shell() {
 
   return (
     <>
-      {/* Bottom padding clears the fixed tab bar plus the home indicator.
-          Trends alone widens on a large screen: charts are the one thing
-          here that is better for the room. */}
+      {/* Opaque backdrop behind the iOS status bar / Dynamic Island so scrolled
+          content never bleeds behind the clock or battery icons. */}
       <div
-        className={`mx-auto max-w-lg px-4 pt-4 pb-28 ${
+        aria-hidden
+        className="bg-surface pointer-events-none fixed inset-x-0 top-0 z-30"
+        style={{ height: 'env(safe-area-inset-top, 0px)' }}
+      />
+      {/* Top padding clears the iOS status bar / Dynamic Island plus comfortable
+          space below the Control Center pull zone; bottom padding clears the
+          fixed tab bar plus the home indicator. Trends alone widens on a large
+          screen: charts are the one thing here that is better for the room. */}
+      <div
+        className={`mx-auto max-w-lg px-4 pb-28 ${
           section === 'trends' ? 'lg:max-w-5xl' : ''
         }`}
+        style={{ paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))' }}
       >
         <Suspense fallback={<Spinner label="" />}>
           <Routes>

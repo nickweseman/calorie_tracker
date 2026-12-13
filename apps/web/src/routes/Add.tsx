@@ -48,7 +48,7 @@ export function Add() {
   return (
     <>
       <header
-        className="bg-surface sticky z-10 -mx-4 -mt-4 mb-2 px-4 pt-2"
+        className="bg-surface sticky z-10 -mx-4 -mt-5 mb-2 px-4 pt-3 pb-1"
         style={{ top: 'env(safe-area-inset-top, 0px)' }}
       >
         <div className="flex items-baseline text-lg">
