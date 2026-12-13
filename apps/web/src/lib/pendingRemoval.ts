@@ -1,4 +1,4 @@
-import type { DayResponse } from '@eats/shared';
+import { missingNutrients, sumNutrients, type DayResponse } from '@eats/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { api } from './api.ts';
@@ -113,16 +113,10 @@ export function without(day: DayResponse, ids: string): DayResponse {
     ]),
   ) as DayResponse['meals'];
   const all = Object.values(meals).flatMap((l) => l ?? []);
-  const sum = (k: 'proteinG' | 'carbsG' | 'fatG') =>
-    Math.round(all.reduce((a, e) => a + e[k], 0) * 10) / 10;
   return {
     ...day,
     meals,
-    totals: {
-      kcal: Math.round(all.reduce((a, e) => a + e.kcal, 0)),
-      proteinG: sum('proteinG'),
-      carbsG: sum('carbsG'),
-      fatG: sum('fatG'),
-    },
+    totals: sumNutrients(all),
+    missing: missingNutrients(all),
   };
 }

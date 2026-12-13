@@ -1,4 +1,11 @@
-import { hasNutrition, kjToKcal, round } from '@eats/shared';
+import {
+  DETAIL_NUTRIENTS,
+  hasNutrition,
+  kjToKcal,
+  round,
+  type DetailPer100gKey,
+  type Per100g,
+} from '@eats/shared';
 import { z } from 'zod';
 
 /**
@@ -24,15 +31,58 @@ const loose = z.preprocess((v) => {
   return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
 }, z.number().optional());
 
+/**
+ * Where each of our detail nutrients comes from in OFF's nutriments, and what
+ * to multiply by. OFF normalises every `_100g` figure to grams whatever the
+ * label said, so milligram and microgram nutrients need converting: sodium
+ * 0.4 (g) is 400 mg, vitamin D 0.0000025 (g) is 2.5 mcg. OFF has no allulose
+ * field; it stays unknown.
+ */
+export const OFF_DETAILS: Partial<Record<DetailPer100gKey, { field: string; factor: number }>> = {
+  satFat100g: { field: 'saturated-fat_100g', factor: 1 },
+  transFat100g: { field: 'trans-fat_100g', factor: 1 },
+  cholesterolMg100g: { field: 'cholesterol_100g', factor: 1000 },
+  sodiumMg100g: { field: 'sodium_100g', factor: 1000 },
+  fiber100g: { field: 'fiber_100g', factor: 1 },
+  sugars100g: { field: 'sugars_100g', factor: 1 },
+  addedSugars100g: { field: 'added-sugars_100g', factor: 1 },
+  sugarAlcohols100g: { field: 'polyols_100g', factor: 1 },
+  vitaminDMcg100g: { field: 'vitamin-d_100g', factor: 1_000_000 },
+  calciumMg100g: { field: 'calcium_100g', factor: 1000 },
+  ironMg100g: { field: 'iron_100g', factor: 1000 },
+  potassiumMg100g: { field: 'potassium_100g', factor: 1000 },
+};
+
 const nutrimentsSchema = z
   .object({
     'energy-kcal_100g': loose,
     'energy-kj_100g': loose,
-    proteins_100g: loose,
-    carbohydrates_100g: loose,
     fat_100g: loose,
+    carbohydrates_100g: loose,
+    proteins_100g: loose,
+    ...Object.fromEntries(
+      Object.values(OFF_DETAILS).map((d) => [d.field, loose]),
+    ),
   })
   .passthrough();
+
+/**
+ * The detail nutrients OFF has for a product, converted to our units. What
+ * it lacks -- or gives as a negative or impossible figure, which is a typo
+ * rather than a measurement -- is null (unknown).
+ */
+export function offDetails(
+  nutriments: Record<string, unknown>,
+): { [K in DetailPer100gKey]: number | null } {
+  const out = {} as { [K in DetailPer100gKey]: number | null };
+  for (const n of DETAIL_NUTRIENTS) {
+    const src = OFF_DETAILS[n.per100g];
+    const raw = src ? nutriments[src.field] : undefined;
+    const v = typeof raw === 'number' ? round(raw * (src?.factor ?? 1), 2) : null;
+    out[n.per100g] = v !== null && v >= 0 && v <= n.max100g ? v : null;
+  }
+  return out;
+}
 
 /**
  * The same field is typed differently by the two endpoints: /api/v2/product
@@ -69,13 +119,6 @@ export interface OffCandidate {
   brand: string | null;
 }
 
-export interface OffMacros {
-  kcal100g: number;
-  protein100g: number;
-  carbs100g: number;
-  fat100g: number;
-}
-
 export type OffProduct =
   | {
       status: 'ok';
@@ -83,7 +126,8 @@ export type OffProduct =
       name: string;
       brand: string | null;
       servingG: number | null;
-      macros: OffMacros;
+      /** All four macros, and whichever details OFF has (null otherwise). */
+      per100g: Per100g;
     }
   /** Found, but the nutrition data is missing or unusable. The name and brand
    *  are still worth returning: they prefill the manual entry form. */
@@ -216,9 +260,9 @@ export function createOffClient(opts: OffClientOptions) {
 
       const missing: string[] = [];
       if (kcal === undefined) missing.push('calories');
-      if (n.proteins_100g === undefined) missing.push('protein');
-      if (n.carbohydrates_100g === undefined) missing.push('carbohydrates');
       if (n.fat_100g === undefined) missing.push('fat');
+      if (n.carbohydrates_100g === undefined) missing.push('carbohydrates');
+      if (n.proteins_100g === undefined) missing.push('protein');
 
       if (!name || missing.length > 0) {
         return {
@@ -231,11 +275,11 @@ export function createOffClient(opts: OffClientOptions) {
         };
       }
 
-      const macros: OffMacros = {
+      const macros = {
         kcal100g: kcal as number,
-        protein100g: n.proteins_100g as number,
-        carbs100g: n.carbohydrates_100g as number,
         fat100g: n.fat_100g as number,
+        carbs100g: n.carbohydrates_100g as number,
+        protein100g: n.proteins_100g as number,
       };
 
       // All four at zero is how an unfilled product arrives: present, parseable
@@ -255,9 +299,9 @@ export function createOffClient(opts: OffClientOptions) {
       // figure filed as per-100g, a decimal point in the wrong place).
       const outOfRange =
         macros.kcal100g > 900 ||
-        macros.protein100g > 100 ||
-        macros.carbs100g > 100 ||
         macros.fat100g > 100 ||
+        macros.carbs100g > 100 ||
+        macros.protein100g > 100 ||
         Object.values(macros).some((v) => v < 0);
       if (outOfRange) {
         return {
@@ -270,7 +314,14 @@ export function createOffClient(opts: OffClientOptions) {
         };
       }
 
-      return { status: 'ok', barcode: p.code, name, brand, servingG, macros };
+      return {
+        status: 'ok',
+        barcode: p.code,
+        name,
+        brand,
+        servingG,
+        per100g: { ...macros, ...offDetails(n) },
+      };
     },
   };
 }

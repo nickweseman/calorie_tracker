@@ -376,9 +376,9 @@ export function Today() {
                 }
 
                 const split = {
-                  proteinG: entries.reduce((a, e) => a + e.proteinG, 0),
-                  carbsG: entries.reduce((a, e) => a + e.carbsG, 0),
                   fatG: entries.reduce((a, e) => a + e.fatG, 0),
+                  carbsG: entries.reduce((a, e) => a + e.carbsG, 0),
+                  proteinG: entries.reduce((a, e) => a + e.proteinG, 0),
                 };
                 const foldable = entries.length > 0;
                 const folded = foldable && collapsed.includes(meal);
@@ -431,6 +431,13 @@ export function Today() {
                             style={{ color: meta.color }}
                           >
                             {total} {meta.unit}
+                            {focus === 'carbsG' && (
+                              <span className="text-faint">
+                                {' '}
+                                · net{' '}
+                                {round(entries.reduce((a, e) => a + e.netCarbsG, 0))} g
+                              </span>
+                            )}
                           </span>
                         )}
                         <button
@@ -538,6 +545,12 @@ function EntryTile({
           >
             {round(entry[focus], focus === 'kcal' ? 0 : 1)}
             <span className="text-faint text-[10px]"> {meta.unit}</span>
+            {focus === 'carbsG' && (
+              <span className="text-faint text-[10px]">
+                {' '}
+                · net {round(entry.netCarbsG)}
+              </span>
+            )}
           </span>
         </span>
       </button>

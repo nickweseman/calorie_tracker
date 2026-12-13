@@ -33,9 +33,9 @@ import {
 
 const goalShape = z.object({
   calories: z.number(),
-  proteinG: z.number(),
-  carbsG: z.number(),
   fatG: z.number(),
+  carbsG: z.number(),
+  proteinG: z.number(),
   effectiveFrom: dateKey,
 });
 
@@ -109,9 +109,9 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return row
         ? {
             calories: row.calories,
-            proteinG: row.proteinG,
-            carbsG: row.carbsG,
             fatG: row.fatG,
+            carbsG: row.carbsG,
+            proteinG: row.proteinG,
             effectiveFrom: row.effectiveFrom,
           }
         : null;
@@ -128,9 +128,9 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         userId: user.id,
         effectiveFrom,
         calories: req.body.calories,
-        proteinG: req.body.proteinG,
-        carbsG: req.body.carbsG,
         fatG: req.body.fatG,
+        carbsG: req.body.carbsG,
+        proteinG: req.body.proteinG,
       };
 
       // Goals are append-only by date, but setting one twice in a day is an
@@ -142,18 +142,18 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           target: [goals.userId, goals.effectiveFrom],
           set: {
             calories: values.calories,
-            proteinG: values.proteinG,
-            carbsG: values.carbsG,
             fatG: values.fatG,
+            carbsG: values.carbsG,
+            proteinG: values.proteinG,
           },
         })
         .returning();
       if (!row) throw new Error('goal upsert returned no row');
       return {
         calories: row.calories,
-        proteinG: row.proteinG,
-        carbsG: row.carbsG,
         fatG: row.fatG,
+        carbsG: row.carbsG,
+        proteinG: row.proteinG,
         effectiveFrom: row.effectiveFrom,
       };
     },
@@ -183,9 +183,9 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             /** True when the rate was clamped to keep intake above resting. */
             limited: z.boolean(),
             suggested: z.object({
-              proteinG: z.number(),
-              carbsG: z.number(),
               fatG: z.number(),
+              carbsG: z.number(),
+              proteinG: z.number(),
             }),
           }),
           409: errorResponse,

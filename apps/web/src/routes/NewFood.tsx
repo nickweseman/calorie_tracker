@@ -1,20 +1,33 @@
-import { atwaterAgrees, toDateKey } from '@eats/shared';
+import {
+  atwaterAgrees,
+  DETAIL_NUTRIENTS,
+  netCarbs,
+  round,
+  toDateKey,
+  type DetailPer100gKey,
+} from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { BarcodeScanner } from '../components/BarcodeScanner.tsx';
-import { Button, ErrorNote, Field, Toggle } from '../components/ui.tsx';
+import { Button, Disclosure, ErrorNote, Field, Toggle } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useBrands } from '../lib/queries.ts';
 
-type FieldName = 'kcal100g' | 'protein100g' | 'carbs100g' | 'fat100g';
+type FieldName = 'kcal100g' | 'fat100g' | 'carbs100g' | 'protein100g';
 
 const NUMERIC: { name: FieldName; label: string; suffix: string }[] = [
   { name: 'kcal100g', label: 'Calories', suffix: 'kcal' },
-  { name: 'protein100g', label: 'Protein', suffix: 'g' },
-  { name: 'carbs100g', label: 'Carbs', suffix: 'g' },
   { name: 'fat100g', label: 'Fat', suffix: 'g' },
+  { name: 'carbs100g', label: 'Carbs', suffix: 'g' },
+  { name: 'protein100g', label: 'Protein', suffix: 'g' },
 ];
+
+const NO_DETAILS = Object.fromEntries(
+  DETAIL_NUTRIENTS.map((d) => [d.per100g, '']),
+) as Record<DetailPer100gKey, string>;
+
+const num = (v: string): number => Number.parseFloat(v.replace(',', '.'));
 
 /** "calories, protein and fat" -- a list a sentence can hold. */
 function listed(items: string[]): string {
@@ -53,10 +66,14 @@ export function NewFood() {
   });
   const [values, setValues] = useState<Record<FieldName, string>>({
     kcal100g: '',
-    protein100g: '',
-    carbs100g: '',
     fat100g: '',
+    carbs100g: '',
+    protein100g: '',
   });
+  /** The rest of the label; blank is unknown, not zero. */
+  const [details, setDetails] = useState(NO_DETAILS);
+  /** Share of the sugar alcohols net carbs subtracts, 0..1; blank is 0. */
+  const [factor, setFactor] = useState('');
   const brands = useBrands();
 
   // Editing loads the food and fills the same form; there is no second screen.
@@ -74,30 +91,63 @@ export function NewFood() {
     setBarcode(food.barcode ?? '');
     setValues({
       kcal100g: String(food.kcal100g),
-      protein100g: String(food.protein100g),
-      carbs100g: String(food.carbs100g),
       fat100g: String(food.fat100g),
+      carbs100g: String(food.carbs100g),
+      protein100g: String(food.protein100g),
     });
+    setDetails(
+      Object.fromEntries(
+        DETAIL_NUTRIENTS.map((d) => [d.per100g, food[d.per100g]?.toString() ?? '']),
+      ) as Record<DetailPer100gKey, string>,
+    );
+    setFactor(food.sugarAlcoholFactor ? String(food.sugarAlcoholFactor) : '');
     setServings(food.servings.map((s) => ({ label: s.label, grams: String(s.grams) })));
     setEstimated(food.estimated);
   }, [existing.data]);
 
   const parsed = Object.fromEntries(
-    NUMERIC.map(({ name: k }) => [k, Number.parseFloat(values[k].replace(',', '.'))]),
+    NUMERIC.map(({ name: k }) => [k, num(values[k])]),
   ) as Record<FieldName, number>;
+
+  // Blank is unknown (null); anything typed has to be a sensible amount.
+  const parsedDetails = Object.fromEntries(
+    DETAIL_NUTRIENTS.map((d) => [d.per100g, details[d.per100g].trim() ? num(details[d.per100g]) : null]),
+  ) as Record<DetailPer100gKey, number | null>;
+  const badDetail = DETAIL_NUTRIENTS.find((d) => {
+    const v = parsedDetails[d.per100g];
+    return v !== null && !(Number.isFinite(v) && v >= 0 && v <= d.max100g);
+  });
+  const parsedFactor = factor.trim() ? num(factor) : 0;
+  const badFactor = !(Number.isFinite(parsedFactor) && parsedFactor >= 0 && parsedFactor <= 1);
+  const knownDetails = DETAIL_NUTRIENTS.filter((d) => parsedDetails[d.per100g] !== null).length;
 
   const complete =
     name.trim().length > 0 &&
-    NUMERIC.every(({ name: k }) => Number.isFinite(parsed[k]) && parsed[k] >= 0);
+    NUMERIC.every(({ name: k }) => Number.isFinite(parsed[k]) && parsed[k] >= 0) &&
+    !badDetail &&
+    !badFactor;
+
+  const net =
+    Number.isFinite(parsed.carbs100g) && !badFactor
+      ? netCarbs(
+          {
+            carbsG: parsed.carbs100g,
+            fiberG: parsedDetails.fiber100g,
+            alluloseG: parsedDetails.allulose100g,
+            sugarAlcoholsG: parsedDetails.sugarAlcohols100g,
+          },
+          parsedFactor,
+        )
+      : null;
 
   // Do the macros add up to the calories? Run live as you type the numbers.
   const reconciles =
     complete &&
     atwaterAgrees({
       kcal: parsed.kcal100g,
-      proteinG: parsed.protein100g,
-      carbsG: parsed.carbs100g,
       fatG: parsed.fat100g,
+      carbsG: parsed.carbs100g,
+      proteinG: parsed.protein100g,
     });
 
   const save = useMutation({
@@ -107,9 +157,11 @@ export function NewFood() {
         brand: brand.trim() || null,
         barcode: barcode || null,
         kcal100g: parsed.kcal100g,
-        protein100g: parsed.protein100g,
-        carbs100g: parsed.carbs100g,
         fat100g: parsed.fat100g,
+        carbs100g: parsed.carbs100g,
+        protein100g: parsed.protein100g,
+        ...parsedDetails,
+        sugarAlcoholFactor: parsedFactor,
         estimated,
         servings: [
           ...servings.flatMap((s) => {
@@ -231,6 +283,46 @@ export function NewFood() {
             />
           ))}
         </div>
+        {net !== null && (
+          <p className="text-faint nums -mt-2 text-xs">
+            Net carbs {round(net)} g per 100 g
+          </p>
+        )}
+
+        <Disclosure
+          title="More nutrients"
+          hint={knownDetails > 0 ? `${knownDetails} filled in` : undefined}
+          description="Optional, per 100 g. Leave blank what the label doesn't say: blank means unknown, not zero."
+          defaultOpen={Boolean(
+            existing.data &&
+              DETAIL_NUTRIENTS.some((d) => existing.data[d.per100g] !== null),
+          )}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            {DETAIL_NUTRIENTS.map((d) => (
+              <Field
+                key={d.per100g}
+                label={d.label}
+                suffix={d.unit}
+                inputMode="decimal"
+                value={details[d.per100g]}
+                invalid={badDetail?.per100g === d.per100g}
+                onChange={(e) => setDetails({ ...details, [d.per100g]: e.target.value })}
+              />
+            ))}
+          </div>
+          <div className="mt-3">
+            <Field
+              label="Sugar alcohols counted off net carbs"
+              inputMode="decimal"
+              placeholder="0"
+              value={factor}
+              invalid={badFactor}
+              onChange={(e) => setFactor(e.target.value)}
+              hint="0 to 1: 0 subtracts none of the sugar alcohols, 1 all of them (erythritol), 0.5 half (maltitol)."
+            />
+          </div>
+        </Disclosure>
 
         <Toggle
           label="Estimated"

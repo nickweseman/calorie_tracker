@@ -500,9 +500,9 @@ function GoalsCard() {
   const goals = useGoals();
   const [form, setForm] = useState<Record<keyof GoalBody & string, string>>({
     calories: '',
-    proteinG: '',
-    carbsG: '',
     fatG: '',
+    carbsG: '',
+    proteinG: '',
     effectiveFrom: '',
   });
 
@@ -510,9 +510,9 @@ function GoalsCard() {
     if (!goals.data) return;
     setForm({
       calories: String(goals.data.calories),
-      proteinG: String(goals.data.proteinG),
-      carbsG: String(goals.data.carbsG),
       fatG: String(goals.data.fatG),
+      carbsG: String(goals.data.carbsG),
+      proteinG: String(goals.data.proteinG),
       effectiveFrom: '',
     });
   }, [goals.data]);
@@ -531,9 +531,9 @@ function GoalsCard() {
     mutationFn: () =>
       api.saveGoals({
         calories: Math.round(Number(form.calories)),
-        proteinG: Number(form.proteinG),
-        carbsG: Number(form.carbsG),
         fatG: Number(form.fatG),
+        carbsG: Number(form.carbsG),
+        proteinG: Number(form.proteinG),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: keys.goals });
@@ -543,9 +543,9 @@ function GoalsCard() {
 
   const numbers: [keyof typeof form, string, string][] = [
     ['calories', 'Calories', 'kcal'],
-    ['proteinG', 'Protein', 'g'],
-    ['carbsG', 'Carbs', 'g'],
     ['fatG', 'Fat', 'g'],
+    ['carbsG', 'Carbs', 'g'],
+    ['proteinG', 'Protein', 'g'],
   ];
   const complete = numbers.every(
     ([k]) => Number.isFinite(Number(form[k])) && form[k] !== '',
@@ -657,9 +657,9 @@ function GoalsCard() {
               onClick={() =>
                 setForm({
                   calories: String(tdee.data.calories),
-                  proteinG: String(tdee.data.suggested.proteinG),
-                  carbsG: String(tdee.data.suggested.carbsG),
                   fatG: String(tdee.data.suggested.fatG),
+                  carbsG: String(tdee.data.suggested.carbsG),
+                  proteinG: String(tdee.data.suggested.proteinG),
                   effectiveFrom: '',
                 })
               }

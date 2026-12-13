@@ -1,3 +1,9 @@
+import {
+  NUTRIENTS,
+  STORED_NUTRIENTS,
+  type NutrientKey,
+  type StoredKey,
+} from '@eats/shared';
 import { and, asc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -10,6 +16,21 @@ import {
   users,
   weights,
 } from '../db/schema.ts';
+
+/** Every nutrient column of an entry, in canonical order (net carbs last). */
+const entryNutrients = Object.fromEntries(
+  NUTRIENTS.map((n) => [n.key, logEntries[n.key]]),
+) as { [K in NutrientKey]: (typeof logEntries)[K] };
+
+type Per100gKeyOf<K extends StoredKey> = Extract<
+  (typeof STORED_NUTRIENTS)[number],
+  { key: K }
+>['per100g'];
+
+/** Every per-100 g column of a food, in canonical order. */
+const foodPer100g = Object.fromEntries(
+  STORED_NUTRIENTS.map((n) => [n.per100g, foods[n.per100g]]),
+) as { [K in StoredKey as Per100gKeyOf<K>]: (typeof foods)[Per100gKeyOf<K>] };
 
 /**
  * Everything this user has put into the app, as one JSON document.
@@ -45,9 +66,9 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .select({
           effectiveFrom: goals.effectiveFrom,
           calories: goals.calories,
-          proteinG: goals.proteinG,
-          carbsG: goals.carbsG,
           fatG: goals.fatG,
+          carbsG: goals.carbsG,
+          proteinG: goals.proteinG,
         })
         .from(goals)
         .where(eq(goals.userId, user.id))
@@ -65,10 +86,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           meal: logEntries.meal,
           grams: logEntries.grams,
           gramsEstimated: logEntries.gramsEstimated,
-          kcal: logEntries.kcal,
-          proteinG: logEntries.proteinG,
-          carbsG: logEntries.carbsG,
-          fatG: logEntries.fatG,
+          ...entryNutrients,
           loggedAt: logEntries.createdAt,
           eatenAt: logEntries.eatenAt,
           foodId: logEntries.foodId,
@@ -86,10 +104,8 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           name: foods.name,
           brand: foods.brand,
           barcode: foods.barcode,
-          kcal100g: foods.kcal100g,
-          protein100g: foods.protein100g,
-          carbs100g: foods.carbs100g,
-          fat100g: foods.fat100g,
+          ...foodPer100g,
+          sugarAlcoholFactor: foods.sugarAlcoholFactor,
           estimated: foods.estimated,
           createdAt: foods.createdAt,
         })
@@ -123,7 +139,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
     return {
       // Bumped if the shape ever changes, so an old file stays readable.
-      formatVersion: 1,
+      formatVersion: 2,
       exportedAt: new Date().toISOString(),
       profile,
       goals: goalRows,

@@ -1,3 +1,4 @@
+export * from './nutrients.ts';
 export * from './nutrition.ts';
 export * from './schemas.ts';
 export * from './weighIn.ts';

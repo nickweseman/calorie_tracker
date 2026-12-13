@@ -176,7 +176,7 @@ export const api = {
       calories: number;
       dailyDelta: number;
       limited: boolean;
-      suggested: { proteinG: number; carbsG: number; fatG: number };
+      suggested: { fatG: number; carbsG: number; proteinG: number };
     }>(`/tdee?goal=${goal}&kgPerWeek=${kgPerWeek}`),
 
   tokens: () =>

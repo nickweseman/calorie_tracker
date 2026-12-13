@@ -20,10 +20,12 @@ import {
   deleteEntry,
   daySummaries,
   entriesForRange,
+  goalOf,
   goalOn,
   groupByMeal,
   MAX_SUMMARY_DAYS,
   snapshotFor,
+  toEntryResponse,
   totalsOf,
 } from '../lib/log.ts';
 
@@ -50,15 +52,8 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
       return {
         date,
-        totals: totalsOf(entries),
-        goal: goal
-          ? {
-              calories: goal.calories,
-              proteinG: goal.proteinG,
-              carbsG: goal.carbsG,
-              fatG: goal.fatG,
-            }
-          : null,
+        ...totalsOf(entries),
+        goal: goal ? goalOf(goal) : null,
         meals: groupByMeal(entries),
       };
     },
@@ -112,7 +107,6 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
       if (!food) return reply.status(404).send({ error: 'No such food.' });
 
-      const macros = snapshotFor(food, grams);
       const [row] = await db
         .insert(logEntries)
         .values({
@@ -123,33 +117,12 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           grams,
           gramsEstimated,
           ...(eatenAt ? { eatenAt: new Date(eatenAt) } : {}),
-          kcal: macros.kcal,
-          proteinG: macros.proteinG,
-          carbsG: macros.carbsG,
-          fatG: macros.fatG,
+          ...snapshotFor(food, grams),
         })
         .returning();
       if (!row) throw new Error('log insert returned no row');
 
-      return {
-        id: row.id,
-        meal: row.meal,
-        grams: row.grams,
-        gramsEstimated: row.gramsEstimated,
-        loggedOn: row.loggedOn,
-        eatenAt: row.eatenAt.toISOString(),
-        kcal: row.kcal,
-        proteinG: row.proteinG,
-        carbsG: row.carbsG,
-        fatG: row.fatG,
-        food: {
-          id: food.id,
-          name: food.name,
-          brand: food.brand,
-          estimated: food.estimated,
-          oneOff: food.oneOff,
-        },
-      };
+      return toEntryResponse(row, food);
     },
   );
 
@@ -183,7 +156,6 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .values(
           entries.map((e) => {
             const food = byId.get(e.foodId)!;
-            const macros = snapshotFor(food, e.grams);
             return {
               userId: user.id,
               foodId: food.id,
@@ -192,37 +164,13 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               grams: e.grams,
               gramsEstimated: e.gramsEstimated ?? false,
               ...(e.eatenAt ? { eatenAt: new Date(e.eatenAt) } : {}),
-              kcal: macros.kcal,
-              proteinG: macros.proteinG,
-              carbsG: macros.carbsG,
-              fatG: macros.fatG,
+              ...snapshotFor(food, e.grams),
             };
           }),
         )
         .returning();
 
-      return rows.map((row) => {
-        const food = byId.get(row.foodId)!;
-        return {
-          id: row.id,
-          meal: row.meal,
-          grams: row.grams,
-          gramsEstimated: row.gramsEstimated,
-          loggedOn: row.loggedOn,
-          eatenAt: row.eatenAt.toISOString(),
-          kcal: row.kcal,
-          proteinG: row.proteinG,
-          carbsG: row.carbsG,
-          fatG: row.fatG,
-          food: {
-            id: food.id,
-            name: food.name,
-            brand: food.brand,
-            estimated: food.estimated,
-            oneOff: food.oneOff,
-          },
-        };
-      });
+      return rows.map((row) => toEntryResponse(row, byId.get(row.foodId)!));
     },
   );
 
@@ -256,9 +204,8 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const loggedOn = req.body.loggedOn ?? existing.entry.loggedOn;
       // Changing the amount re-snapshots against the food as it is now. That is
       // the one case where a correction upstream can reach an existing entry,
-      // and it only happens because the user deliberately edited it.
-      const macros = snapshotFor(existing.food, grams);
-
+      // and it only happens because the user deliberately edited it. Moving
+      // it to another meal or day keeps the numbers it was logged with.
       const [row] = await db
         .update(logEntries)
         .set({
@@ -267,10 +214,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           meal,
           loggedOn,
           ...(req.body.eatenAt ? { eatenAt: new Date(req.body.eatenAt) } : {}),
-          kcal: macros.kcal,
-          proteinG: macros.proteinG,
-          carbsG: macros.carbsG,
-          fatG: macros.fatG,
+          ...(grams !== existing.entry.grams ? snapshotFor(existing.food, grams) : {}),
         })
         .where(
           and(eq(logEntries.id, existing.entry.id), eq(logEntries.userId, user.id)),
@@ -278,25 +222,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .returning();
       if (!row) throw new Error('log update returned no row');
 
-      return {
-        id: row.id,
-        meal: row.meal,
-        grams: row.grams,
-        gramsEstimated: row.gramsEstimated,
-        loggedOn: row.loggedOn,
-        eatenAt: row.eatenAt.toISOString(),
-        kcal: row.kcal,
-        proteinG: row.proteinG,
-        carbsG: row.carbsG,
-        fatG: row.fatG,
-        food: {
-          id: existing.food.id,
-          name: existing.food.name,
-          brand: existing.food.brand,
-          estimated: existing.food.estimated,
-          oneOff: existing.food.oneOff,
-        },
-      };
+      return toEntryResponse(row, existing.food);
     },
   );
 

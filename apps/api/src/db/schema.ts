@@ -92,9 +92,9 @@ export const goals = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     effectiveFrom: date('effective_from').notNull(),
     calories: integer('calories').notNull(),
-    proteinG: real('protein_g').notNull(),
-    carbsG: real('carbs_g').notNull(),
     fatG: real('fat_g').notNull(),
+    carbsG: real('carbs_g').notNull(),
+    proteinG: real('protein_g').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique('goals_user_date_uq').on(t.userId, t.effectiveFrom)],
@@ -112,10 +112,30 @@ export const foods = pgTable(
     barcode: text('barcode'),
     name: text('name').notNull(),
     brand: text('brand'),
+    // Per 100 g, in the canonical order (packages/shared/src/nutrients.ts).
+    // The four macros are required; null in the rest means unknown, not 0.
     kcal100g: real('kcal_100g').notNull(),
-    protein100g: real('protein_100g').notNull(),
-    carbs100g: real('carbs_100g').notNull(),
     fat100g: real('fat_100g').notNull(),
+    carbs100g: real('carbs_100g').notNull(),
+    protein100g: real('protein_100g').notNull(),
+    satFat100g: real('sat_fat_100g'),
+    transFat100g: real('trans_fat_100g'),
+    cholesterolMg100g: real('cholesterol_mg_100g'),
+    sodiumMg100g: real('sodium_mg_100g'),
+    fiber100g: real('fiber_100g'),
+    sugars100g: real('sugars_100g'),
+    addedSugars100g: real('added_sugars_100g'),
+    sugarAlcohols100g: real('sugar_alcohols_100g'),
+    allulose100g: real('allulose_100g'),
+    vitaminDMcg100g: real('vitamin_d_mcg_100g'),
+    calciumMg100g: real('calcium_mg_100g'),
+    ironMg100g: real('iron_mg_100g'),
+    potassiumMg100g: real('potassium_mg_100g'),
+    /**
+     * How much of the sugar alcohols net carbs subtracts: 0 none, 1 all
+     * (erythritol). Net carbs = carbs - fiber - allulose - sugar alcohols x this.
+     */
+    sugarAlcoholFactor: real('sugar_alcohol_factor').notNull().default(0),
     /**
      * The numbers are a guess -- a home-cooked dish, a slice of cake at
      * someone's house -- not read off a label. Shown as a mark beside the
@@ -180,7 +200,7 @@ export const foodServings = pgTable(
 );
 
 /**
- * Macros are snapshotted at log time. If an Open Food Facts product is later
+ * Nutrients are snapshotted at log time. If an Open Food Facts product is later
  * corrected, or you fix a typo in a custom food, history stays what it was --
  * this is the single most important decision in the schema.
  */
@@ -208,10 +228,26 @@ export const logEntries = pgTable(
      * together.
      */
     eatenAt: timestamp('eaten_at', { withTimezone: true }).notNull().defaultNow(),
+    // The snapshot, in the canonical order; null is unknown, as on the food.
     kcal: real('kcal').notNull(),
-    proteinG: real('protein_g').notNull(),
-    carbsG: real('carbs_g').notNull(),
     fatG: real('fat_g').notNull(),
+    carbsG: real('carbs_g').notNull(),
+    proteinG: real('protein_g').notNull(),
+    satFatG: real('sat_fat_g'),
+    transFatG: real('trans_fat_g'),
+    cholesterolMg: real('cholesterol_mg'),
+    sodiumMg: real('sodium_mg'),
+    fiberG: real('fiber_g'),
+    sugarsG: real('sugars_g'),
+    addedSugarsG: real('added_sugars_g'),
+    sugarAlcoholsG: real('sugar_alcohols_g'),
+    alluloseG: real('allulose_g'),
+    vitaminDMcg: real('vitamin_d_mcg'),
+    calciumMg: real('calcium_mg'),
+    ironMg: real('iron_mg'),
+    potassiumMg: real('potassium_mg'),
+    /** Computed at log time with the food's sugar-alcohol factor, then frozen. */
+    netCarbsG: real('net_carbs_g').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

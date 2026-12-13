@@ -1,5 +1,16 @@
-import { addDays, scaleMacros, sumMacros, type Macros, type Meal } from '@eats/shared';
-import { and, asc, between, desc, eq, lte, sql } from 'drizzle-orm';
+import {
+  addDays,
+  missingNutrients,
+  NUTRIENTS,
+  pickNutrients,
+  snapshotNutrients,
+  sumNutrients,
+  type DetailKey,
+  type Meal,
+  type NutrientKey,
+  type NutrientsWithNet,
+} from '@eats/shared';
+import { and, asc, between, desc, eq, lte, sql, type SQL } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { foods, goals, logEntries } from '../db/schema.ts';
 
@@ -32,25 +43,53 @@ export async function deleteEntry(
 
 type FoodRow = typeof foods.$inferSelect;
 
-export const per100gOf = (food: FoodRow): Macros => ({
-  kcal: food.kcal100g,
-  proteinG: food.protein100g,
-  carbsG: food.carbs100g,
-  fatG: food.fat100g,
-});
-
 /**
- * The macros an entry gets frozen with. Computed once, at log time, from the
- * food as it exists right then -- later corrections upstream never reach back
- * into a day you have already logged.
+ * The nutrients an entry gets frozen with: every one the food has, plus net
+ * carbs at its sugar-alcohol factor. Computed once, at log time, from the
+ * food as it exists right then -- later corrections upstream never reach
+ * back into a day you have already logged. Its keys are log_entries columns,
+ * so the result spreads straight into an insert or update.
  */
-export const snapshotFor = (food: FoodRow, grams: number): Macros =>
-  scaleMacros(per100gOf(food), grams);
+export const snapshotFor = (food: FoodRow, grams: number): NutrientsWithNet =>
+  snapshotNutrients(food, grams);
+
+type EntryRow = typeof logEntries.$inferSelect;
+
+/** An entry as the API returns it, nutrients in canonical order. */
+export function toEntryResponse(
+  entry: EntryRow,
+  food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'estimated' | 'oneOff'>,
+): DayEntry {
+  return {
+    ...pickNutrients(entry),
+    id: entry.id,
+    meal: entry.meal,
+    grams: entry.grams,
+    gramsEstimated: entry.gramsEstimated,
+    loggedOn: entry.loggedOn,
+    eatenAt: entry.eatenAt.toISOString(),
+    food: {
+      id: food.id,
+      name: food.name,
+      brand: food.brand,
+      estimated: food.estimated,
+      oneOff: food.oneOff,
+    },
+  };
+}
 
 /**
  * The goal in force on a given day: the most recent row whose effective_from
  * is on or before it. Returns null before the first goal was ever set.
  */
+/** A goal row as the API shows it: calories, fat, carbs, protein. */
+export const goalOf = (g: typeof goals.$inferSelect) => ({
+  calories: g.calories,
+  fatG: g.fatG,
+  carbsG: g.carbsG,
+  proteinG: g.proteinG,
+});
+
 export async function goalOn(db: Database, userId: string, date: string) {
   const [row] = await db
     .select()
@@ -61,7 +100,7 @@ export async function goalOn(db: Database, userId: string, date: string) {
   return row ?? null;
 }
 
-export interface DayEntry extends Macros {
+export type DayEntry = NutrientsWithNet & {
   id: string;
   meal: Meal;
   grams: number;
@@ -75,7 +114,7 @@ export interface DayEntry extends Macros {
     estimated: boolean;
     oneOff: boolean;
   };
-}
+};
 
 export async function entriesForRange(
   db: Database,
@@ -90,25 +129,7 @@ export async function entriesForRange(
     .where(and(eq(logEntries.userId, userId), between(logEntries.loggedOn, from, to)))
     .orderBy(asc(logEntries.loggedOn), asc(logEntries.eatenAt));
 
-  return rows.map(({ entry, food }) => ({
-    id: entry.id,
-    meal: entry.meal,
-    grams: entry.grams,
-    gramsEstimated: entry.gramsEstimated,
-    loggedOn: entry.loggedOn,
-    eatenAt: entry.eatenAt.toISOString(),
-    kcal: entry.kcal,
-    proteinG: entry.proteinG,
-    carbsG: entry.carbsG,
-    fatG: entry.fatG,
-    food: {
-      id: food.id,
-      name: food.name,
-      brand: food.brand,
-      estimated: food.estimated,
-      oneOff: food.oneOff,
-    },
-  }));
+  return rows.map(({ entry, food }) => toEntryResponse(entry, food));
 }
 
 export const MEAL_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
@@ -125,9 +146,15 @@ export function groupByMeal(entries: DayEntry[]): Record<Meal, DayEntry[]> {
 /**
  * Totals are summed from the stored snapshots rather than recomputed from
  * grams, so the figure at the top of the day always equals the sum of the
- * numbers listed beneath it.
+ * numbers listed beneath it. A nutrient no entry knew is null; `missing`
+ * says how many entries lacked each one.
  */
-export const totalsOf = (entries: DayEntry[]): Macros => sumMacros(entries);
+export const totalsOf = (
+  entries: DayEntry[],
+): { totals: NutrientsWithNet; missing: Partial<Record<DetailKey, number>> } => ({
+  totals: sumNutrients(entries),
+  missing: missingNutrients(entries),
+});
 
 /** Per-day totals across a range, for the history view. */
 export async function dailyTotals(
@@ -136,14 +163,13 @@ export async function dailyTotals(
   from: string,
   to: string,
 ) {
+  // sum() skips nulls and is null when every value is: a nutrient no entry
+  // knew stays unknown for the day, as in sumNutrients.
+  const sums = Object.fromEntries(
+    NUTRIENTS.map((n) => [n.key, sql<number | null>`sum(${logEntries[n.key]})::real`]),
+  ) as Record<NutrientKey, SQL<number | null>>;
   return db
-    .select({
-      date: logEntries.loggedOn,
-      kcal: sql<number>`sum(${logEntries.kcal})::real`,
-      proteinG: sql<number>`sum(${logEntries.proteinG})::real`,
-      carbsG: sql<number>`sum(${logEntries.carbsG})::real`,
-      fatG: sql<number>`sum(${logEntries.fatG})::real`,
-    })
+    .select({ date: logEntries.loggedOn, ...sums })
     .from(logEntries)
     .where(and(eq(logEntries.userId, userId), between(logEntries.loggedOn, from, to)))
     .groupBy(logEntries.loggedOn)
@@ -188,20 +214,13 @@ export async function daySummaries(
     }
     const applicable = g >= 0 ? (history[g] as (typeof history)[number]) : null;
     const row = byDate.get(date);
+    const totals = Object.fromEntries(
+      NUTRIENTS.map((n) => [n.key, row?.[n.key] ?? null]),
+    ) as Record<NutrientKey, number | null>;
     out.push({
       date,
-      kcal: row?.kcal ?? null,
-      proteinG: row?.proteinG ?? null,
-      carbsG: row?.carbsG ?? null,
-      fatG: row?.fatG ?? null,
-      goal: applicable
-        ? {
-            calories: applicable.calories,
-            proteinG: applicable.proteinG,
-            carbsG: applicable.carbsG,
-            fatG: applicable.fatG,
-          }
-        : null,
+      ...totals,
+      goal: applicable ? goalOf(applicable) : null,
     });
   }
   return out;

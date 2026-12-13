@@ -1,6 +1,7 @@
 import {
   guessFoods,
   matchFoods,
+  netCarbsPer100g,
   parseWeight,
   rankSuggestions,
   round,
@@ -669,15 +670,20 @@ function QuantitySheet({
                 : `In ${round(value)} g`}
           </p>
           <dl className="figure grid grid-cols-4 gap-2 text-center">
-            {[
-              ['kcal', Math.round(food.kcal100g * factor)],
-              ['protein', round(food.protein100g * factor)],
-              ['carbs', round(food.carbs100g * factor)],
-              ['fat', round(food.fat100g * factor)],
-            ].map(([label, v]) => (
+            {(
+              [
+                ['kcal', Math.round(food.kcal100g * factor)],
+                ['fat', round(food.fat100g * factor)],
+                ['carbs', round(food.carbs100g * factor), round(netCarbsPer100g(food) * factor)],
+                ['protein', round(food.protein100g * factor)],
+              ] as const
+            ).map(([label, v, net]) => (
               <div key={label}>
                 <dt className="text-faint text-[11px]">{label}</dt>
                 <dd className="text-ink text-sm font-medium">{v}</dd>
+                {net !== undefined && (
+                  <dd className="text-faint text-[10px]">net {net}</dd>
+                )}
               </div>
             ))}
           </dl>
@@ -685,8 +691,9 @@ function QuantitySheet({
           {/* The basis for the figures above. Without it there is no way to
               tell whether 297 kcal is the food or the portion. */}
           <p className="text-faint nums border-line border-t pt-2 text-center text-[11px]">
-            Per 100 g: {Math.round(food.kcal100g)} kcal · {round(food.protein100g)} g
-            protein · {round(food.carbs100g)} g carbs · {round(food.fat100g)} g fat
+            Per 100 g: {Math.round(food.kcal100g)} kcal · {round(food.fat100g)} g fat ·{' '}
+            {round(food.carbs100g)} g carbs (net {round(netCarbsPer100g(food))} g) ·{' '}
+            {round(food.protein100g)} g protein
             {food.estimated && (
               <>
                 <br />

@@ -11,9 +11,9 @@ const AXIS = 14;
 /** The 2px of surface between stacked segments and between bars. */
 const GAP = 2;
 
-const STACK = ['proteinG', 'carbsG', 'fatG'] as const;
+const STACK = ['fatG', 'carbsG', 'proteinG'] as const;
 /** Calories per gram, so each segment is that macro's share of the energy. */
-const KCAL_PER_G = { proteinG: 4, carbsG: 4, fatG: 9 } as const;
+const KCAL_PER_G = { fatG: 9, carbsG: 4, proteinG: 4 } as const;
 
 interface Bucket {
   start: number;
@@ -27,8 +27,8 @@ const clock = (minute: number) =>
 
 /**
  * When the day's food was eaten, and what it was made of: a bar for every
- * half hour that had anything, its height the calories, split into protein,
- * carbs and fat in the colours the macro row uses. Folded away by default;
+ * half hour that had anything, its height the calories, split into fat,
+ * carbs and protein in the colours the macro row uses. Folded away by default;
  * open or shut is remembered. Tap a bar for what was in it.
  *
  * Only entries eaten on the day itself are drawn. One filled in afterwards
@@ -77,7 +77,7 @@ export function DayTimeline({
     const b = byStart.get(start) ?? {
       start,
       entries: [],
-      kcal: { proteinG: 0, carbsG: 0, fatG: 0 },
+      kcal: { fatG: 0, carbsG: 0, proteinG: 0 },
       total: 0,
     };
     b.entries.push(e);

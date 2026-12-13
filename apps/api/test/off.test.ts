@@ -42,18 +42,82 @@ function clientReturning(body: unknown, init: { status?: number; text?: string }
 }
 
 describe('off.product', () => {
-  it('maps a complete product to per-100g macros', async () => {
+  it('maps a complete product to per-100g macros, leaving what OFF lacks unknown', async () => {
     const r = await clientReturning(PRODUCT_OK).product('7622210449283');
     assert.equal(r.status, 'ok');
     if (r.status !== 'ok') return;
     assert.equal(r.name, 'Prince');
     assert.equal(r.brand, 'LU', 'takes the first of a comma-separated brand list');
-    assert.deepEqual(r.macros, {
+    assert.deepEqual(r.per100g, {
       kcal100g: 466,
-      protein100g: 6.3,
-      carbs100g: 68,
       fat100g: 17,
+      carbs100g: 68,
+      protein100g: 6.3,
+      satFat100g: null,
+      transFat100g: null,
+      cholesterolMg100g: null,
+      sodiumMg100g: null,
+      fiber100g: null,
+      sugars100g: null,
+      addedSugars100g: null,
+      sugarAlcohols100g: null,
+      allulose100g: null,
+      vitaminDMcg100g: null,
+      calciumMg100g: null,
+      ironMg100g: null,
+      potassiumMg100g: null,
     });
+  });
+
+  it('maps the label details, converting OFF\'s grams to mg and mcg', async () => {
+    const body = structuredClone(PRODUCT_OK) as Record<string, any>;
+    Object.assign(body.product.nutriments, {
+      'saturated-fat_100g': 8.1,
+      'trans-fat_100g': '0.1',
+      cholesterol_100g: 0.012, // 12 mg
+      sodium_100g: 0.4, // 400 mg
+      salt_100g: 1, // not ours: sodium is the one we keep
+      fiber_100g: 3.5,
+      sugars_100g: 33,
+      'added-sugars_100g': 30,
+      polyols_100g: 2,
+      'vitamin-d_100g': 0.0000025, // 2.5 mcg
+      calcium_100g: 0.12, // 120 mg
+      iron_100g: 0.0042, // 4.2 mg
+      potassium_100g: 0.25, // 250 mg
+    });
+    const r = await clientReturning(body).product('x');
+    assert.equal(r.status, 'ok');
+    if (r.status !== 'ok') return;
+    assert.deepEqual(r.per100g, {
+      kcal100g: 466,
+      fat100g: 17,
+      carbs100g: 68,
+      protein100g: 6.3,
+      satFat100g: 8.1,
+      transFat100g: 0.1,
+      cholesterolMg100g: 12,
+      sodiumMg100g: 400,
+      fiber100g: 3.5,
+      sugars100g: 33,
+      addedSugars100g: 30,
+      sugarAlcohols100g: 2,
+      allulose100g: null,
+      vitaminDMcg100g: 2.5,
+      calciumMg100g: 120,
+      ironMg100g: 4.2,
+      potassiumMg100g: 250,
+    });
+  });
+
+  it('drops an impossible detail rather than the whole product', async () => {
+    const body = structuredClone(PRODUCT_OK) as Record<string, any>;
+    Object.assign(body.product.nutriments, { fiber_100g: 250, sodium_100g: -1 });
+    const r = await clientReturning(body).product('x');
+    assert.equal(r.status, 'ok');
+    if (r.status !== 'ok') return;
+    assert.equal(r.per100g.fiber100g, null);
+    assert.equal(r.per100g.sodiumMg100g, null);
   });
 
   it('never reads the package quantity as a serving size', async () => {
@@ -72,7 +136,7 @@ describe('off.product', () => {
     const r = await clientReturning(body).product('x');
     assert.equal(r.status, 'ok');
     if (r.status !== 'ok') return;
-    assert.equal(r.macros.kcal100g, 468); // 1957 / 4.184
+    assert.equal(r.per100g.kcal100g, 468); // 1957 / 4.184
   });
 
   it('reports incomplete rather than defaulting a missing macro to zero', async () => {

@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import {
+  DETAIL_KEYS,
+  DETAIL_NUTRIENTS,
+  MACRO_NUTRIENTS,
+  NUTRIENTS,
+  type DetailKey,
+  type NutrientDef,
+} from './nutrients.ts';
 import { ACTIVITY_LEVEL_KEYS, MEALS, SEXES } from './nutrition.ts';
 
 /** YYYY-MM-DD, the form every date crosses the wire in. */
@@ -7,6 +15,20 @@ export const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM
 export const mealSchema = z.enum(MEALS);
 export const sexSchema = z.enum(SEXES);
 export const activityLevelSchema = z.enum(ACTIVITY_LEVEL_KEYS);
+
+/**
+ * One zod field per nutrient, named by `name`, in the canonical order
+ * (calories, fat, carbs, protein, then the rest -- nutrients.ts).
+ */
+export function nutrientFields<D extends NutrientDef, F extends string, S extends z.ZodType>(
+  defs: readonly D[],
+  name: (d: D) => F,
+  schema: (d: D) => S,
+): Record<F, S> {
+  return Object.fromEntries(defs.map((d) => [name(d), schema(d)])) as Record<F, S>;
+}
+
+const amountPer100g = (d: NutrientDef) => z.number().min(0).max(d.max100g);
 
 /** Every non-2xx response in the API has this shape. */
 export const errorResponse = z.object({ error: z.string() });
@@ -52,9 +74,9 @@ export const profileBody = z.object({
 
 export const goalBody = z.object({
   calories: z.number().int().min(500).max(10000),
-  proteinG: z.number().min(0).max(600),
-  carbsG: z.number().min(0).max(1500),
   fatG: z.number().min(0).max(600),
+  carbsG: z.number().min(0).max(1500),
+  proteinG: z.number().min(0).max(600),
   effectiveFrom: dateKey.optional(),
 });
 
@@ -64,12 +86,26 @@ export const goalBody = z.object({
  * Nutrition is always stored and exchanged per 100g. Serving sizes are a
  * display convenience layered on top, never the unit of storage -- that way
  * two foods are always directly comparable.
+ *
+ * The four macros are required; every other nutrient may be left out or null,
+ * which means unknown (never 0). sugarAlcoholFactor is how much of the sugar
+ * alcohols net carbs subtracts: 0 none (the default), 1 all (erythritol).
  */
-export const macrosPer100g = z.object({
-  kcal100g: z.number().min(0).max(900),
-  protein100g: z.number().min(0).max(100),
-  carbs100g: z.number().min(0).max(100),
-  fat100g: z.number().min(0).max(100),
+export const nutrientsPer100gBody = z.object({
+  ...nutrientFields(MACRO_NUTRIENTS, (d) => d.per100g, amountPer100g),
+  ...nutrientFields(
+    DETAIL_NUTRIENTS,
+    (d) => d.per100g,
+    (d) => amountPer100g(d).nullable().optional(),
+  ),
+  sugarAlcoholFactor: z.number().min(0).max(1).optional(),
+});
+
+/** A food's values per 100 g as the API returns them: null is unknown. */
+export const nutrientsPer100gResponse = z.object({
+  ...nutrientFields(MACRO_NUTRIENTS, (d) => d.per100g, () => z.number()),
+  ...nutrientFields(DETAIL_NUTRIENTS, (d) => d.per100g, () => z.number().nullable()),
+  sugarAlcoholFactor: z.number(),
 });
 
 export const servingInput = z.object({
@@ -77,7 +113,7 @@ export const servingInput = z.object({
   grams: z.number().min(0.1).max(5000),
 });
 
-export const createFoodBody = macrosPer100g.extend({
+export const createFoodBody = nutrientsPer100gBody.extend({
   name: z.string().min(1).max(200),
   brand: z.string().max(120).nullable().optional(),
   barcode: z
@@ -94,7 +130,7 @@ export const updateFoodBody = createFoodBody.partial();
 
 export const foodSource = z.enum(['off', 'custom']);
 
-export const foodResponse = macrosPer100g.extend({
+export const foodResponse = nutrientsPer100gResponse.extend({
   id: z.string(),
   source: foodSource,
   name: z.string(),
@@ -253,14 +289,25 @@ export const updateLogBody = z.object({
   eatenAt: z.iso.datetime({ offset: true }).optional(),
 });
 
-export const macrosResponse = z.object({
-  kcal: z.number(),
-  proteinG: z.number(),
-  carbsG: z.number(),
-  fatG: z.number(),
+/**
+ * The nutrients of an amount eaten -- an entry's snapshot, or a day's total.
+ * Unknown details are null; net carbs is always known.
+ */
+export const nutrientsResponse = z.object({
+  ...nutrientFields(MACRO_NUTRIENTS, (d) => d.key, () => z.number()),
+  ...nutrientFields(DETAIL_NUTRIENTS, (d) => d.key, () => z.number().nullable()),
+  netCarbsG: z.number(),
 });
 
-export const logEntryResponse = macrosResponse.extend({
+/** The day's goal: calories, fat, carbs, protein. */
+const goalResponse = z.object({
+  calories: z.number(),
+  fatG: z.number(),
+  carbsG: z.number(),
+  proteinG: z.number(),
+});
+
+export const logEntryResponse = nutrientsResponse.extend({
   id: z.string(),
   meal: mealSchema,
   grams: z.number(),
@@ -280,15 +327,16 @@ export const logEntryResponse = macrosResponse.extend({
 
 export const dayResponse = z.object({
   date: dateKey,
-  totals: macrosResponse,
-  goal: z
-    .object({
-      calories: z.number(),
-      proteinG: z.number(),
-      carbsG: z.number(),
-      fatG: z.number(),
-    })
-    .nullable(),
+  totals: nutrientsResponse,
+  /**
+   * How many of the day's entries did not know each nutrient; only the
+   * nutrients with gaps. A total beside a count here is a lower bound.
+   */
+  missing: z.partialRecord(
+    z.enum(DETAIL_KEYS as unknown as [DetailKey, ...DetailKey[]]),
+    z.number(),
+  ),
+  goal: goalResponse.nullable(),
   meals: z.record(mealSchema, z.array(logEntryResponse)),
 });
 
@@ -349,7 +397,7 @@ export const rangeQuery = z.object({ from: dateKey, to: dateKey });
 /**
  * One row per day across a range, including days with nothing on them.
  *
- * Macros are null rather than zero for a day that was never logged: a blank
+ * Nutrients are null rather than zero for a day that was never logged: a blank
  * day is an absence of data, and averaging it as a zero would quietly drag
  * every number down. The goal is the one that was in force on that day --
  * goals are append-only precisely so history keeps the target it was
@@ -357,18 +405,8 @@ export const rangeQuery = z.object({ from: dateKey, to: dateKey });
  */
 export const daySummaryResponse = z.object({
   date: dateKey,
-  kcal: z.number().nullable(),
-  proteinG: z.number().nullable(),
-  carbsG: z.number().nullable(),
-  fatG: z.number().nullable(),
-  goal: z
-    .object({
-      calories: z.number(),
-      proteinG: z.number(),
-      carbsG: z.number(),
-      fatG: z.number(),
-    })
-    .nullable(),
+  ...nutrientFields(NUTRIENTS, (d) => d.key, () => z.number().nullable()),
+  goal: goalResponse.nullable(),
 });
 
 /* ------------------------------------------------------------- weights --- */

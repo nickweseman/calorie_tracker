@@ -1,12 +1,20 @@
 import {
   addDays,
   daysBetween,
+  DETAIL_NUTRIENTS,
+  formatNutrient,
   MEALS,
-  scaleMacros,
+  netCarbsPer100g,
+  nutrientFields,
+  nutrientsPer100gBody,
+  per100gNutrients,
   servingInput,
+  STORED_NUTRIENTS,
   stripEstimateMarker,
   toDateKey,
+  type DetailKey,
   type Meal,
+  type Per100gInput,
 } from '@eats/shared';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
@@ -132,10 +140,11 @@ export const logArgs = z.object({
   gramsEstimated: z.boolean().optional(),
   /** When it was eaten, ISO 8601 with offset; now if left out. */
   eatenAt: z.iso.datetime({ offset: true }).optional(),
-  kcal100g: z.number().min(0).max(900).optional(),
-  protein100g: z.number().min(0).max(100).optional(),
-  carbs100g: z.number().min(0).max(100).optional(),
-  fat100g: z.number().min(0).max(100).optional(),
+  /**
+   * Per-100g values for a new food: kcal100g, fat100g, carbs100g and
+   * protein100g needed, the other nutrients and sugarAlcoholFactor optional.
+   */
+  ...nutrientsPer100gBody.partial().shape,
   /** Portion sizes for a new food: "1 slice" = 35 g, and so on. */
   portions: z.array(servingInput).max(10).optional(),
 });
@@ -147,9 +156,17 @@ export const dishArgs = z.object({
   /** The whole amount eaten, and the macros of all of it. */
   grams: z.number().positive().max(5000),
   kcal: z.number().min(0).max(20000),
-  proteinG: z.number().min(0).max(2000),
-  carbsG: z.number().min(0).max(2000),
   fatG: z.number().min(0).max(2000),
+  carbsG: z.number().min(0).max(2000),
+  proteinG: z.number().min(0).max(2000),
+  /** Any other nutrients of the whole amount that are known; left out is unknown. */
+  ...nutrientFields(
+    DETAIL_NUTRIENTS,
+    (d) => d.key,
+    // At most what 5 kg of the richest food could hold.
+    (d) => z.number().min(0).max(d.max100g * 50).optional(),
+  ),
+  sugarAlcoholFactor: z.number().min(0).max(1).optional(),
   /** Guesses unless said otherwise: that is what a dish nearly always is. */
   estimated: z.boolean().default(true),
   gramsEstimated: z.boolean().default(true),
@@ -159,10 +176,10 @@ export const dishArgs = z.object({
 
 /** Why a dish can't be what was described, or null. */
 export function refuseDish(a: z.infer<typeof dishArgs>): string | null {
-  if (a.proteinG + a.carbsG + a.fatG > a.grams * 1.05 || a.kcal > a.grams * 9.05)
+  if (a.fatG + a.carbsG + a.proteinG > a.grams * 1.05 || a.kcal > a.grams * 9.05)
     return (
       `${a.grams} g of food cannot hold that much. grams is the weight of the ` +
-      'whole dish, and kcal, proteinG, carbsG and fatG are for all of it, not ' +
+      'whole dish, and kcal, fatG, carbsG and proteinG are for all of it, not ' +
       'per 100 g. Nothing was logged.'
     );
   return null;
@@ -199,6 +216,35 @@ export const mergeArgs = z.object({
   targetId: z.uuid(),
 });
 
+/** The optional per-100g nutrients log_food takes for a new food. */
+const DETAIL_PER100G_PROPS = Object.fromEntries(
+  DETAIL_NUTRIENTS.map((d) => [
+    d.per100g,
+    {
+      type: 'number',
+      description: `${d.label}, ${d.unit} per 100g. Optional: leave it out when unknown, never guess 0.`,
+    },
+  ]),
+);
+
+/** The optional nutrients of a whole dish that log_dish takes. */
+const DETAIL_DISH_PROPS = Object.fromEntries(
+  DETAIL_NUTRIENTS.map((d) => [
+    d.key,
+    {
+      type: 'number',
+      description: `${d.label} in all of it, in ${d.unit}. Optional: leave it out when unknown.`,
+    },
+  ]),
+);
+
+const SUGAR_ALCOHOL_FACTOR_PROP = {
+  type: 'number',
+  description:
+    'How much of the sugar alcohols net carbs subtracts: 0 none (the default), ' +
+    '1 all (erythritol), between for a mix. Optional.',
+} as const;
+
 /** The shape of a portion list, written once for both tools that take one. */
 const PORTIONS_SCHEMA = {
   type: 'array',
@@ -226,7 +272,8 @@ export const TOOLS = [
       'something already there is worse than a search that finds nothing. ' +
       'Covers foods the ' +
       'user created and products cached ' +
-      'from Open Food Facts. Returns each match with its id and per-100g macros. ' +
+      'from Open Food Facts. Returns each match with its id and per-100g ' +
+      'nutrients: calories, fat, carbs (and net carbs), protein, then any others known. ' +
       'Use this before log_food so you can log an existing food by id rather ' +
       'than inventing macros.',
     inputSchema: {
@@ -246,8 +293,9 @@ export const TOOLS = [
     description:
       "Add food to today's log. Either pass foodId from search_foods, or " +
       'describe a food not in the database by giving name plus all four per-100g ' +
-      'values (kcal100g, protein100g, carbs100g, fat100g) — a new food is then ' +
-      'created and logged. Amount is always in grams; when you judged it ' +
+      'values (kcal100g, fat100g, carbs100g, protein100g) — a new food is then ' +
+      'created and logged; add any other per-100g nutrients the label gives ' +
+      '(sodium, fiber, sugars...) and leave the rest out. Amount is always in grams; when you judged it ' +
       'yourself, from a photo or from words like "a big handful", ' +
       'set gramsEstimated: true. That is about the weight, and estimated is about the per-100g values: set either, both ' +
       'or neither. Only give macros you are ' +
@@ -294,12 +342,14 @@ export const TOOLS = [
             'already exists, because it genuinely is a different food.',
         },
         kcal100g: { type: 'number', description: 'Calories per 100g' },
-        protein100g: { type: 'number', description: 'Protein grams per 100g' },
+        fat100g: { type: 'number', description: 'Fat grams per 100g' },
         carbs100g: {
           type: 'number',
-          description: 'Carbohydrate grams per 100g',
+          description: 'Total carbohydrate grams per 100g',
         },
-        fat100g: { type: 'number', description: 'Fat grams per 100g' },
+        protein100g: { type: 'number', description: 'Protein grams per 100g' },
+        ...DETAIL_PER100G_PROPS,
+        sugarAlcoholFactor: SUGAR_ALCOHOL_FACTOR_PROP,
         estimated: {
           type: 'boolean',
           description:
@@ -365,9 +415,14 @@ export const TOOLS = [
           description: 'Weight of everything eaten, in grams; your best estimate.',
         },
         kcal: { type: 'number', description: 'Calories in all of it' },
-        proteinG: { type: 'number', description: 'Grams of protein in all of it' },
-        carbsG: { type: 'number', description: 'Grams of carbohydrate in all of it' },
         fatG: { type: 'number', description: 'Grams of fat in all of it' },
+        carbsG: {
+          type: 'number',
+          description: 'Grams of total carbohydrate in all of it',
+        },
+        proteinG: { type: 'number', description: 'Grams of protein in all of it' },
+        ...DETAIL_DISH_PROPS,
+        sugarAlcoholFactor: SUGAR_ALCOHOL_FACTOR_PROP,
         date: {
           type: 'string',
           description: 'YYYY-MM-DD, today or yesterday. Defaults to today.',
@@ -392,14 +447,15 @@ export const TOOLS = [
             'user weighed it.',
         },
       },
-      required: ['name', 'meal', 'grams', 'kcal', 'proteinG', 'carbsG', 'fatG'],
+      required: ['name', 'meal', 'grams', 'kcal', 'fatG', 'carbsG', 'proteinG'],
     },
   },
   {
     name: 'get_day',
     title: 'Read a day of the log',
     description:
-      "Read back a day: totals, the day's goal if one is set, and every entry " +
+      "Read back a day: totals (calories, fat, carbs and net carbs, protein, then " +
+      'the other nutrients known), the day\'s goal if one is set, and every entry ' +
       'grouped by meal, each with the id that move_entry and delete_entry take. ' +
       'Defaults to today. Marks estimated weights and estimated values. Days ' +
       'before yesterday can be read when the user asks about them, if they ' +
@@ -599,9 +655,9 @@ const statedGrams = (label: string): number | null => {
  */
 export function refusePerPortion(a: {
   name: string;
-  protein100g: number;
-  carbs100g: number;
   fat100g: number;
+  carbs100g: number;
+  protein100g: number;
   portions?: readonly { label: string; grams: number }[] | undefined;
 }): string | null {
   const fix =
@@ -611,10 +667,10 @@ export function refusePerPortion(a: {
   if (statedGrams(a.name) !== null)
     return `A food's name must not contain a weight ("${a.name}"). ${fix}`;
   // A little over 100 is rounding; more is a whole portion's values.
-  const sum = a.protein100g + a.carbs100g + a.fat100g;
+  const sum = a.fat100g + a.carbs100g + a.protein100g;
   if (sum > 105)
     return (
-      `Those values add up to ${Math.round(sum)} g of protein, carbs and fat in ` +
+      `Those values add up to ${Math.round(sum)} g of fat, carbs and protein in ` +
       `100 g, which is impossible; they look like a whole portion's. ${fix}`
     );
   for (const p of a.portions ?? []) {
@@ -625,11 +681,46 @@ export function refusePerPortion(a: {
   return null;
 }
 
+/**
+ * "310 kcal, 12g fat, 42g carbs (net 31g), 20g protein": always calories,
+ * fat, carbs, protein, in that order.
+ */
+export const describeMacros = (n: {
+  kcal: number;
+  fatG: number;
+  carbsG: number;
+  proteinG: number;
+  netCarbsG?: number | undefined;
+}): string =>
+  `${Math.round(n.kcal)} kcal, ${n.fatG}g fat, ${n.carbsG}g carbs` +
+  (n.netCarbsG === undefined ? '' : ` (net ${n.netCarbsG}g)`) +
+  `, ${n.proteinG}g protein`;
+
+/**
+ * The other nutrients that are known, in order: "Sodium 400 mg, Fiber 3 g".
+ * With `missing` (a day's), says how many entries lacked one. Empty when
+ * nothing beyond the macros is known.
+ */
+export function describeDetails(
+  n: Partial<Record<DetailKey, number | null>>,
+  missing: Partial<Record<DetailKey, number>> = {},
+): string {
+  return DETAIL_NUTRIENTS.flatMap((d) => {
+    const v = n[d.key];
+    if (v === null || v === undefined) return [];
+    const gaps = missing[d.key];
+    return [
+      `${d.label} ${formatNutrient(d.key, v)}` +
+        (gaps ? ` (${gaps} ${gaps === 1 ? 'entry' : 'entries'} unknown)` : ''),
+    ];
+  }).join(', ');
+}
+
 /** "~150g (weight estimated)": a guess never reads as a measurement. */
 export const describeGrams = (grams: number, estimated: boolean): string =>
   estimated ? `~${grams}g (weight estimated)` : `${grams}g`;
 
-async function callTool(
+export async function callTool(
   db: Database,
   owner: TokenOwner,
   name: string,
@@ -651,17 +742,20 @@ async function callTool(
     }
     return text(
       found
-        .map(
-          (f) =>
+        .map((f) => {
+          const per100 = per100gNutrients(f);
+          const details = describeDetails(per100);
+          return (
             `${f.name}${f.brand ? ` (${f.brand})` : ''} — id ${f.id} — ` +
             (f.estimated ? 'values estimated — ' : '') +
             'per 100g: ' +
-            `${Math.round(f.kcal100g)} kcal, ${f.protein100g}g protein, ` +
-            `${f.carbs100g}g carbs, ${f.fat100g}g fat` +
+            describeMacros({ ...per100, netCarbsG: netCarbsPer100g(f) }) +
+            (details ? `; ${details}` : '') +
             (f.servings.length
               ? ` — portions: ${f.servings.map((s) => `${s.label} ${s.grams}g`).join(', ')}`
-              : ''),
-        )
+              : '')
+          );
+        })
         .join('\n'),
     );
   }
@@ -680,13 +774,17 @@ async function callTool(
     const per100 = 100 / a.grams;
     // Values per 100g are kept so that correcting the weight later can rescale
     // the entry, which is what an entry's food is for.
+    const values = Object.fromEntries(
+      STORED_NUTRIENTS.map((n) => {
+        const whole = a[n.key];
+        return [n.per100g, whole === undefined ? null : whole * per100];
+      }),
+    ) as Per100gInput;
     const macros = await db.transaction(async (tx) => {
       const dish = await insertCustomFood(tx, owner.id, {
         name: plain,
-        kcal100g: a.kcal * per100,
-        protein100g: a.proteinG * per100,
-        carbs100g: a.carbsG * per100,
-        fat100g: a.fatG * per100,
+        ...values,
+        sugarAlcoholFactor: a.sugarAlcoholFactor,
         estimated: a.estimated,
         oneOff: true,
       });
@@ -705,8 +803,7 @@ async function callTool(
     });
     return text(
       `Logged ${describeGrams(a.grams, a.gramsEstimated)} of ${plain} to ${a.meal} on ` +
-        `${loggedOn}, as a one-off: ${macros.kcal} kcal, ${macros.proteinG}g ` +
-        `protein, ${macros.carbsG}g carbs, ${macros.fatG}g fat. Not saved as a food.`,
+        `${loggedOn}, as a one-off: ${describeMacros(macros)}. Not saved as a food.`,
     );
   }
 
@@ -737,22 +834,22 @@ async function callTool(
       const complete =
         a.name !== undefined &&
         a.kcal100g !== undefined &&
-        a.protein100g !== undefined &&
+        a.fat100g !== undefined &&
         a.carbs100g !== undefined &&
-        a.fat100g !== undefined;
+        a.protein100g !== undefined;
       if (!complete) {
         return text(
           'To log a food that is not in the database, give name plus all four ' +
-            'of kcal100g, protein100g, carbs100g and fat100g. Otherwise pass a ' +
+            'of kcal100g, fat100g, carbs100g and protein100g. Otherwise pass a ' +
             'foodId from search_foods.',
           true,
         );
       }
       const refusal = refusePerPortion({
         name: a.name as string,
-        protein100g: a.protein100g as number,
-        carbs100g: a.carbs100g as number,
         fat100g: a.fat100g as number,
+        carbs100g: a.carbs100g as number,
+        protein100g: a.protein100g as number,
         portions: a.portions,
       });
       if (refusal) return text(refusal, true);
@@ -802,12 +899,13 @@ async function callTool(
 
       food = await db.transaction(async (tx) => {
         const row = await insertCustomFood(tx, owner.id, {
+          ...a,
           name: a.name as string,
           brand: a.brand ?? null,
           kcal100g: a.kcal100g as number,
-          protein100g: a.protein100g as number,
-          carbs100g: a.carbs100g as number,
           fat100g: a.fat100g as number,
+          carbs100g: a.carbs100g as number,
+          protein100g: a.protein100g as number,
           estimated: a.estimated ?? false,
           servings: a.portions?.map((p) => ({ label: p.label.trim(), grams: p.grams })),
         });
@@ -830,16 +928,12 @@ async function callTool(
       grams: a.grams,
       gramsEstimated: a.gramsEstimated ?? false,
       ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
-      kcal: macros.kcal,
-      proteinG: macros.proteinG,
-      carbsG: macros.carbsG,
-      fatG: macros.fatG,
+      ...macros,
     });
 
     return text(
       `Logged ${describeGrams(a.grams, a.gramsEstimated ?? false)} of ${food.name} to ${a.meal} on ${loggedOn}: ` +
-        `${macros.kcal} kcal, ${macros.proteinG}g protein, ` +
-        `${macros.carbsG}g carbs, ${macros.fatG}g fat.` +
+        `${describeMacros(macros)}.` +
         (created && a.portions?.length
           ? `\nPortions saved: ${a.portions.map((p) => `${p.label.trim()} ${p.grams}g`).join(', ')}.`
           : '') +
@@ -870,7 +964,7 @@ async function callTool(
     if (!isReadableDay(date, history)) return text(refuseRead(date, history), true);
     const editable = isEditableDay(date);
     const entries = await entriesForRange(db, owner.id, date, date);
-    const totals = totalsOf(entries);
+    const { totals, missing } = totalsOf(entries);
     const goal = await goalOn(db, owner.id, date);
 
     if (entries.length === 0) {
@@ -884,20 +978,21 @@ async function callTool(
         .map(
           (e) =>
             `  ${e.food.name}${e.food.oneOff ? ' (one-off)' : ''}${e.food.estimated ? ' (values estimated)' : ''} — ` +
-            `${describeGrams(e.grams, e.gramsEstimated)}, ${Math.round(e.kcal)} kcal, eaten ${e.eatenAt}` +
+            `${describeGrams(e.grams, e.gramsEstimated)}, ${describeMacros(e)}, eaten ${e.eatenAt}` +
             (editable ? ` [id ${e.id}]` : ''),
         )
         .join('\n')}`;
     }).filter(Boolean);
 
+    const details = describeDetails(totals, missing);
     const summary =
-      `${date}: ${totals.kcal} kcal, ${totals.proteinG}g protein, ` +
-      `${totals.carbsG}g carbs, ${totals.fatG}g fat` +
+      `${date}: ${describeMacros(totals)}` +
       (goal
-        ? ` (goal ${goal.calories} kcal, ${goal.proteinG}g protein, ` +
-          `${goal.carbsG}g carbs, ${goal.fatG}g fat — ` +
+        ? ` (goal ${goal.calories} kcal, ${goal.fatG}g fat, ` +
+          `${goal.carbsG}g carbs, ${goal.proteinG}g protein — ` +
           `${Math.round(goal.calories - totals.kcal)} kcal left)`
-        : ' (no goal set)');
+        : ' (no goal set)') +
+      (details ? `\nAlso: ${details}` : '');
 
     return text(`${summary}\n\n${byMeal.join('\n')}`);
   }
@@ -920,8 +1015,14 @@ async function callTool(
         .map((d) =>
           d.kcal === null
             ? `${d.date}: nothing logged`
-            : `${d.date}: ${Math.round(d.kcal)} kcal, ${Math.round(d.proteinG ?? 0)}g protein, ` +
-              `${Math.round(d.carbsG ?? 0)}g carbs, ${Math.round(d.fatG ?? 0)}g fat` +
+            : `${d.date}: ` +
+              describeMacros({
+                kcal: d.kcal,
+                fatG: Math.round(d.fatG ?? 0),
+                carbsG: Math.round(d.carbsG ?? 0),
+                netCarbsG: Math.round(d.netCarbsG ?? 0),
+                proteinG: Math.round(d.proteinG ?? 0),
+              }) +
               (d.goal ? ` (goal ${d.goal.calories} kcal)` : ''),
         )
         .join('\n'),
@@ -1036,9 +1137,10 @@ async function callTool(
     const grams = move.grams ?? row.entry.grams;
     const gramsEstimated =
       move.gramsEstimated ?? (grams === row.entry.grams && row.entry.gramsEstimated);
-    // Re-snapshotted from the food, the same as the app does, so a corrected
-    // amount carries corrected macros rather than the old ones scaled.
-    const macros = snapshotFor(row.food, grams);
+    // Re-snapshotted from the food when the amount changes, the same as the
+    // app does, so a corrected amount carries corrected nutrients rather than
+    // the old ones scaled. A move alone keeps what it was logged with.
+    const snapshot = grams !== row.entry.grams ? snapshotFor(row.food, grams) : null;
 
     await db
       .update(logEntries)
@@ -1048,14 +1150,13 @@ async function callTool(
         grams,
         gramsEstimated,
         ...(move.eatenAt ? { eatenAt: new Date(move.eatenAt) } : {}),
-        ...macros,
+        ...snapshot,
       })
       .where(eq(logEntries.id, a.entryId));
 
     return text(
       `${row.food.name} is now ${describeGrams(grams, gramsEstimated)} in ${meal} on ${loggedOn}: ` +
-        `${macros.kcal} kcal, ${macros.proteinG}g protein, ` +
-        `${macros.carbsG}g carbs, ${macros.fatG}g fat.`,
+        `${describeMacros(snapshot ?? row.entry)}.`,
     );
   }
 

@@ -7,6 +7,8 @@ import {
 import {
   addDays,
   guessMeal,
+  missingNutrients,
+  sumNutrients,
   toDateKey,
   type DayResponse,
   type Meal,
@@ -245,37 +247,19 @@ export function useLogMutations(date: string) {
       const previous = qc.getQueryData(keys.day(date));
       qc.setQueryData(keys.day(date), (old: unknown) => {
         if (!old || typeof old !== 'object') return old;
-        const day = old as {
-          totals: Record<string, number>;
-          meals: Record<
-            string,
-            {
-              id: string;
-              kcal: number;
-              proteinG: number;
-              carbsG: number;
-              fatG: number;
-            }[]
-          >;
-        };
+        const day = old as DayResponse;
         const meals = Object.fromEntries(
           Object.entries(day.meals).map(([m, list]) => [
             m,
-            list.filter((e) => e.id !== id),
+            (list ?? []).filter((e) => e.id !== id),
           ]),
-        );
-        const all = Object.values(meals).flat();
-        const sum = (k: 'kcal' | 'proteinG' | 'carbsG' | 'fatG') =>
-          Math.round(all.reduce((a, e) => a + e[k], 0) * 10) / 10;
+        ) as DayResponse['meals'];
+        const all = Object.values(meals).flatMap((l) => l ?? []);
         return {
           ...day,
           meals,
-          totals: {
-            kcal: Math.round(sum('kcal')),
-            proteinG: sum('proteinG'),
-            carbsG: sum('carbsG'),
-            fatG: sum('fatG'),
-          },
+          totals: sumNutrients(all),
+          missing: missingNutrients(all),
         };
       });
       return { previous };

@@ -178,10 +178,10 @@ export function Trends() {
           <Card>
             <h2 className="text-ink mb-1 text-[15px]">Macros</h2>
             <p className="text-muted mb-3 text-[13px]">
-              Grams a day. Averages: {stats.avgProtein} protein, {stats.avgCarbs} carbs,{' '}
-              {stats.avgFat} fat
+              Grams a day. Averages: {stats.avgFat} fat, {stats.avgCarbs} carbs (net{' '}
+              {stats.avgNetCarbs}), {stats.avgProtein} protein
               {stats.goal &&
-                ` — targets ${round(stats.goal.proteinG)}, ${round(stats.goal.carbsG)} and ${round(stats.goal.fatG)}`}
+                ` — targets ${round(stats.goal.fatG)}, ${round(stats.goal.carbsG)} and ${round(stats.goal.proteinG)}`}
               .
             </p>
             <div className="-ml-2 h-52 lg:h-64">
@@ -302,10 +302,10 @@ function IntakeChart({
   );
 }
 
-const MACRO_KEYS = ['proteinG', 'carbsG', 'fatG'] as const;
+const MACRO_KEYS = ['fatG', 'carbsG', 'proteinG'] as const;
 type MacroKey = (typeof MACRO_KEYS)[number];
 
-/** "proteinG" -> "proteinTarget": the day's target for that macro. */
+/** "fatG" -> "fatTarget": the day's target for that macro. */
 const targetKey = (k: MacroKey) => `${k.slice(0, -1)}Target` as const;
 
 /**
@@ -319,9 +319,9 @@ const targetKey = (k: MacroKey) => `${k.slice(0, -1)}Target` as const;
 function MacroChart({ rows, asBars }: { rows: DaySummaryResponse[]; asBars: boolean }) {
   const data = rows.map((r) => ({
     ...r,
-    proteinTarget: r.goal?.proteinG ?? null,
-    carbsTarget: r.goal?.carbsG ?? null,
     fatTarget: r.goal?.fatG ?? null,
+    carbsTarget: r.goal?.carbsG ?? null,
+    proteinTarget: r.goal?.proteinG ?? null,
   }));
 
   const nameOf = (key: string) => {
@@ -448,9 +448,10 @@ function summarise(rows: DaySummaryResponse[]) {
     logged: logged.length,
     missing: rows.length - logged.length,
     avgKcal: Math.round(mean((r) => r.kcal)),
-    avgProtein: round(mean((r) => r.proteinG)),
-    avgCarbs: round(mean((r) => r.carbsG)),
     avgFat: round(mean((r) => r.fatG)),
+    avgCarbs: round(mean((r) => r.carbsG)),
+    avgNetCarbs: round(mean((r) => r.netCarbsG)),
+    avgProtein: round(mean((r) => r.proteinG)),
     goalKcal: rows.find((r) => r.goal)?.goal?.calories ?? null,
     /** The most recent goal in the range: the one the averages answer to. */
     goal: rows.findLast((r) => r.goal)?.goal ?? null,

@@ -1,6 +1,7 @@
 import {
   addDays,
   MEALS,
+  netCarbsPer100g,
   round,
   toDateKey,
   type LogEntryResponse,
@@ -169,15 +170,20 @@ export function EntrySheet({
 
         {food.data && (
           <dl className="bg-surface figure grid grid-cols-4 gap-2 rounded-xl p-3 text-center">
-            {[
-              ['kcal', Math.round(food.data.kcal100g * factor)],
-              ['protein', round(food.data.protein100g * factor)],
-              ['carbs', round(food.data.carbs100g * factor)],
-              ['fat', round(food.data.fat100g * factor)],
-            ].map(([label, v]) => (
+            {(
+              [
+                ['kcal', Math.round(food.data.kcal100g * factor)],
+                ['fat', round(food.data.fat100g * factor)],
+                ['carbs', round(food.data.carbs100g * factor), round(netCarbsPer100g(food.data) * factor)],
+                ['protein', round(food.data.protein100g * factor)],
+              ] as const
+            ).map(([label, v, net]) => (
               <div key={label}>
                 <dt className="text-faint text-[11px]">{label}</dt>
                 <dd className="text-ink text-sm font-medium">{v}</dd>
+                {net !== undefined && (
+                  <dd className="text-faint text-[10px]">net {net}</dd>
+                )}
               </div>
             ))}
           </dl>

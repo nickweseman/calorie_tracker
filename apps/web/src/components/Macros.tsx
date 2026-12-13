@@ -5,16 +5,16 @@ import { round } from '@eats/shared';
  * summary and applied down the whole screen, so "where is my protein coming
  * from" is answered by the list you are already looking at.
  */
-export type MacroFocus = 'kcal' | 'proteinG' | 'carbsG' | 'fatG';
+export type MacroFocus = 'kcal' | 'fatG' | 'carbsG' | 'proteinG';
 
 export const MACRO_META: Record<
   MacroFocus,
   { label: string; color: string; unit: string }
 > = {
   kcal: { label: 'Calories', color: 'var(--color-mark)', unit: 'kcal' },
-  proteinG: { label: 'Protein', color: 'var(--color-protein)', unit: 'g' },
-  carbsG: { label: 'Carbs', color: 'var(--color-carbs)', unit: 'g' },
   fatG: { label: 'Fat', color: 'var(--color-fat)', unit: 'g' },
+  carbsG: { label: 'Carbs', color: 'var(--color-carbs)', unit: 'g' },
+  proteinG: { label: 'Protein', color: 'var(--color-protein)', unit: 'g' },
 };
 
 /**
@@ -29,20 +29,20 @@ export const MACRO_META: Record<
  * numbers for anyone who cannot use the colours.
  */
 export function MacroSplit({
-  proteinG,
-  carbsG,
   fatG,
+  carbsG,
+  proteinG,
   className = '',
 }: {
-  proteinG: number;
-  carbsG: number;
   fatG: number;
+  carbsG: number;
+  proteinG: number;
   className?: string;
 }) {
   const parts = [
-    { key: 'proteinG' as const, kcal: proteinG * 4 },
-    { key: 'carbsG' as const, kcal: carbsG * 4 },
     { key: 'fatG' as const, kcal: fatG * 9 },
+    { key: 'carbsG' as const, kcal: carbsG * 4 },
+    { key: 'proteinG' as const, kcal: proteinG * 4 },
   ];
   const total = parts.reduce((a, p) => a + p.kcal, 0);
   if (total <= 0) return null;
@@ -112,6 +112,7 @@ function MacroTile({
   warnOver,
   over: overGiven,
   unit = 'g',
+  note,
   selected,
   onSelect,
 }: {
@@ -125,6 +126,8 @@ function MacroTile({
   /** Decided by the caller instead, as calories are. */
   over?: boolean;
   unit?: string;
+  /** A second figure under the bar, such as net carbs. */
+  note?: string | undefined;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -135,9 +138,10 @@ function MacroTile({
       onClick={onSelect}
       aria-pressed={selected}
       aria-label={
-        target === null
+        (target === null
           ? `${label}: ${round(value)} ${unit}`
-          : `${label}: ${round(value)} of ${round(target)} ${unit}`
+          : `${label}: ${round(value)} of ${round(target)} ${unit}`) +
+        (note ? `, ${note}` : '')
       }
       className={`press min-w-0 rounded-xl px-2 py-2.5 text-left ${
         selected ? 'bg-raised' : ''
@@ -166,14 +170,17 @@ function MacroTile({
         color={over ? 'var(--color-danger)' : color}
         className="h-1.5"
       />
+      {note && (
+        <span className="figure text-faint mt-1 block truncate text-[10px]">{note}</span>
+      )}
     </button>
   );
 }
 
-const MACROS = ['proteinG', 'carbsG', 'fatG'] as const;
+const MACROS = ['fatG', 'carbsG', 'proteinG'] as const;
 
 /**
- * Calories and the three macros, side by side on one line, each with a bar
+ * Calories, fat, carbs (with net carbs) and protein, side by side on one line, each with a bar
  * towards its target; how much is left of the day's calories above them.
  */
 export function DaySummary({
@@ -183,8 +190,14 @@ export function DaySummary({
   focus,
   onFocus,
 }: {
-  totals: { kcal: number; proteinG: number; carbsG: number; fatG: number };
-  goal: { calories: number; proteinG: number; carbsG: number; fatG: number } | null;
+  totals: {
+    kcal: number;
+    fatG: number;
+    carbsG: number;
+    proteinG: number;
+    netCarbsG: number;
+  };
+  goal: { calories: number; fatG: number; carbsG: number; proteinG: number } | null;
   /** What holds your weight steady; null when it cannot be worked out. */
   maintenance: number | null;
   focus: MacroFocus;
@@ -246,6 +259,7 @@ export function DaySummary({
             scale={goal?.[key] ?? Math.max(...MACROS.map((k) => totals[k]), 1)}
             color={MACRO_META[key].color}
             warnOver={key !== 'proteinG'}
+            note={key === 'carbsG' ? `net ${Math.round(totals.netCarbsG)} g` : undefined}
             selected={focus === key}
             onSelect={() => onFocus(key)}
           />

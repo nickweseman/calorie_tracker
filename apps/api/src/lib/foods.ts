@@ -1,4 +1,10 @@
-import { searchWords, type FoodResponse, type Meal } from '@eats/shared';
+import {
+  per100gFields,
+  searchWords,
+  type FoodResponse,
+  type Meal,
+  type Per100gInput,
+} from '@eats/shared';
 import {
   and,
   desc,
@@ -34,10 +40,8 @@ export function toFoodResponse(
     barcode: food.barcode,
     estimated: food.estimated,
     oneOff: food.oneOff,
-    kcal100g: food.kcal100g,
-    protein100g: food.protein100g,
-    carbs100g: food.carbs100g,
-    fat100g: food.fat100g,
+    ...per100gFields(food),
+    sugarAlcoholFactor: food.sugarAlcoholFactor,
     servings: servings.map((s) => ({ id: s.id, label: s.label, grams: s.grams })),
   };
 }
@@ -441,10 +445,7 @@ export async function upsertOffFood(
       barcode: product.barcode,
       name: product.name,
       brand: product.brand,
-      kcal100g: product.macros.kcal100g,
-      protein100g: product.macros.protein100g,
-      carbs100g: product.macros.carbs100g,
-      fat100g: product.macros.fat100g,
+      ...product.per100g,
       offFetchedAt: new Date(),
     })
     .onConflictDoUpdate({
@@ -452,10 +453,7 @@ export async function upsertOffFood(
       set: {
         name: product.name,
         brand: product.brand,
-        kcal100g: product.macros.kcal100g,
-        protein100g: product.macros.protein100g,
-        carbs100g: product.macros.carbs100g,
-        fat100g: product.macros.fat100g,
+        ...product.per100g,
         offFetchedAt: new Date(),
       },
     })
@@ -600,9 +598,9 @@ export async function searchLocal(
         or(
           eq(foods.createdBy, userId),
           gt(foods.kcal100g, 0),
-          gt(foods.protein100g, 0),
-          gt(foods.carbs100g, 0),
           gt(foods.fat100g, 0),
+          gt(foods.carbs100g, 0),
+          gt(foods.protein100g, 0),
         ),
       ),
     )
@@ -751,14 +749,11 @@ export async function setPortions(
 export async function insertCustomFood(
   tx: Executor,
   userId: string,
-  input: {
+  input: Per100gInput & {
     name: string;
     brand?: string | null | undefined;
     barcode?: string | null | undefined;
-    kcal100g: number;
-    protein100g: number;
-    carbs100g: number;
-    fat100g: number;
+    sugarAlcoholFactor?: number | undefined;
     servings?: { label: string; grams: number }[] | undefined;
     estimated?: boolean | undefined;
     oneOff?: boolean | undefined;
@@ -771,10 +766,8 @@ export async function insertCustomFood(
       name: input.name,
       brand: input.brand ?? null,
       barcode: input.barcode ?? null,
-      kcal100g: input.kcal100g,
-      protein100g: input.protein100g,
-      carbs100g: input.carbs100g,
-      fat100g: input.fat100g,
+      ...per100gFields(input),
+      sugarAlcoholFactor: input.sugarAlcoholFactor ?? 0,
       estimated: input.estimated ?? false,
       oneOff: input.oneOff ?? false,
       createdBy: userId,

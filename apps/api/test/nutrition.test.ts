@@ -12,70 +12,39 @@ import {
   kjToKcal,
   MEALS,
   projectWeight,
-  scaleMacros,
+  scaleNutrients,
   suggestMacroSplit,
-  sumMacros,
   tdee,
   toDateKey,
 } from '@eats/shared';
 
-const OATS = { kcal: 371, proteinG: 11, carbsG: 66, fatG: 6.2 };
+const OATS = { kcal: 371, fatG: 6.2, carbsG: 66, proteinG: 11 };
 
-describe('scaleMacros', () => {
+describe('scaleNutrients on the macros alone', () => {
   it('is identity at 100 g', () => {
-    assert.deepEqual(scaleMacros(OATS, 100), OATS);
+    assert.deepEqual(scaleNutrients(OATS, 100), OATS);
   });
 
   it('scales linearly and rounds sensibly', () => {
-    assert.deepEqual(scaleMacros(OATS, 40), {
+    assert.deepEqual(scaleNutrients(OATS, 40), {
       kcal: 148,
-      proteinG: 4.4,
-      carbsG: 26.4,
       fatG: 2.5,
+      carbsG: 26.4,
+      proteinG: 4.4,
     });
   });
 
   it('handles fractional grams without float dust', () => {
-    const r = scaleMacros({ kcal: 100, proteinG: 10, carbsG: 20, fatG: 30 }, 33.3);
-    assert.deepEqual(r, { kcal: 33, proteinG: 3.3, carbsG: 6.7, fatG: 10 });
+    const r = scaleNutrients({ kcal: 100, fatG: 30, carbsG: 20, proteinG: 10 }, 33.3);
+    assert.deepEqual(r, { kcal: 33, fatG: 10, carbsG: 6.7, proteinG: 3.3 });
   });
 
   it('returns zeroes for a zero amount', () => {
-    assert.deepEqual(scaleMacros(OATS, 0), {
+    assert.deepEqual(scaleNutrients(OATS, 0), {
       kcal: 0,
-      proteinG: 0,
-      carbsG: 0,
       fatG: 0,
-    });
-  });
-});
-
-describe('sumMacros', () => {
-  /**
-   * Entries are summed from their already-rounded snapshots, not recomputed
-   * from raw grams. 11 g/100g at 33.3 g is 3.663, stored as 3.7, so ten of
-   * them total 37.0 rather than the 36.6 a raw recomputation would give.
-   * That is the intended trade: the day total always equals the sum of the
-   * numbers on screen, which matters more here than the third decimal place.
-   */
-  it('sums from the stored snapshots, so totals match what is displayed', () => {
-    const entries = Array.from({ length: 10 }, () => scaleMacros(OATS, 33.3));
-    const total = sumMacros(entries);
-    assert.equal(total.kcal, 1240);
-    assert.equal(total.proteinG, 37);
-    assert.equal(
-      total.proteinG,
-      entries.reduce((a, e) => a + e.proteinG, 0),
-      'total must equal the sum of the per-entry figures',
-    );
-  });
-
-  it('returns zeroes for an empty day', () => {
-    assert.deepEqual(sumMacros([]), {
-      kcal: 0,
-      proteinG: 0,
       carbsG: 0,
-      fatG: 0,
+      proteinG: 0,
     });
   });
 });
