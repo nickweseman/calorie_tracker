@@ -35,6 +35,8 @@ CAPTURES = Path(__file__).resolve().parent.parent / "captures"
 NAME_HINT = re.compile(r"etekcity|esn|nutrition|scale|^qn-|esf|efs|fit-?8", re.I)
 # 0xFFF0 is the service the Etekcity nutrition scales are reported to use.
 FFF0 = "0000fff0-0000-1000-8000-00805f9b34fb"
+# The user's food scale advertised this service in the 2026-12-13 scan.
+NUTRITION_SERVICE = "00001910-0000-1000-8000-00805f9b34fb"
 
 
 @dataclass
@@ -63,6 +65,8 @@ class Seen:
             why.append(f"name '{self.name}'")
         if FFF0 in self.service_uuids:
             why.append("service 0xFFF0")
+        if NUTRITION_SERVICE in self.service_uuids:
+            why.append("service 0x1910 (Etekcity Nutrition Scale)")
         return why
 
 

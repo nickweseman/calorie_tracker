@@ -16,6 +16,13 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
 - **Phase 1 (Bluetooth feasibility): IN PROGRESS.** Standalone bleak script(s) in `listener/` that find
   both Etekcity scales, identify their models, and print stable weights; confirm range from the PC.
   Does not depend on the fork. The PC has a Realtek Bluetooth adapter (status OK).
+  - 2026-12-13 scan (`listener/scan.py`): both scales seen from the PC.
+    - Body scale: advertises "Etekcity Smart Fitness Scale", manufacturer ID 1744 with a registered model
+      code, so the library identifies it as **ESF-551** (fully supported). Best signal -38 dBm.
+    - Food scale: advertises "Etekcity Nutrition Scale", manufacturer ID 0xA2C0 (payload = reversed MAC
+      + `02 01`), service UUID **0x1910** (not the 0xFFF0 some write-ups mention). Best signal -34 dBm.
+    - Signals that strong mean the scales were close to the PC; range from their usual spots is still
+      unconfirmed. Next: connect and read weights from each.
 - **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
 - Open questions are listed at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
   sensible default and note it here.
