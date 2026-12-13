@@ -25,3 +25,9 @@ C:\programs\Python\Python312\python.exe -m venv .venv
 ```
 
 App setup instructions come once the fork is chosen in Phase 0.
+
+## Credits
+
+The app is a fork of [eats](https://github.com/johnste/eats) by John Sterling (MIT; see `LICENSE`),
+merged with its full history on 2026-12-13. eats' original README is kept at
+[docs/eats-upstream-README.md](docs/eats-upstream-README.md).

@@ -1,0 +1,1264 @@
+import {
+  addDays,
+  daysBetween,
+  MEALS,
+  scaleMacros,
+  servingInput,
+  stripEstimateMarker,
+  toDateKey,
+  type Meal,
+} from '@eats/shared';
+import { and, eq } from 'drizzle-orm';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { AppDeps } from '../app.ts';
+import type { Database } from '../db/client.ts';
+import { foods, logEntries, users } from '../db/schema.ts';
+import {
+  foodSources,
+  insertCustomFood,
+  recordFoodView,
+  searchLocal,
+  setPortions,
+  withServings,
+} from '../lib/foods.ts';
+import {
+  daySummaries,
+  entriesForRange,
+  goalOn,
+  deleteEntry,
+  snapshotFor,
+  totalsOf,
+} from '../lib/log.ts';
+import { AttemptLimiter } from '../lib/attempts.ts';
+import { findDuplicates, mergeFoods, type MergeFailure } from '../lib/dedupe.ts';
+import { resolveAccessToken, SCOPE } from '../lib/oauth.ts';
+import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
+
+/**
+ * A Model Context Protocol server, so an AI assistant can log food for you.
+ *
+ * Streamable HTTP transport: one endpoint, JSON-RPC over POST. Responses are
+ * plain JSON rather than SSE -- the spec allows either, and nothing here
+ * streams or pushes, so a session layer would be machinery with no purpose.
+ *
+ * Deliberately narrow: search, log, and read back or correct today and
+ * yesterday. An agent cannot see your weight or your profile, and older days
+ * only if you have switched that on in Settings, and then only to read. A
+ * token pasted into a chat is a token given to that provider, so the worst
+ * case is kept small: changes to the last two days, visible and fixable.
+ */
+
+const PROTOCOL_VERSION = '2025-06-18';
+const SUPPORTED_VERSIONS = new Set([PROTOCOL_VERSION, '2025-03-26']);
+
+const JSONRPC_PARSE_ERROR = -32700;
+const JSONRPC_INVALID_REQUEST = -32600;
+const JSONRPC_METHOD_NOT_FOUND = -32601;
+const JSONRPC_INVALID_PARAMS = -32602;
+const JSONRPC_INTERNAL_ERROR = -32603;
+
+type Id = string | number | null;
+
+const rpcResult = (id: Id, result: unknown) => ({ jsonrpc: '2.0', id, result });
+const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
+  jsonrpc: '2.0',
+  id,
+  error: data === undefined ? { code, message } : { code, message, data },
+});
+
+/** A tool outcome. isError reports a failure the model should read and retry. */
+interface ToolResult {
+  content: { type: 'text'; text: string }[];
+  isError: boolean;
+}
+
+const text = (body: string, isError = false): ToolResult => ({
+  content: [{ type: 'text', text: body }],
+  isError,
+});
+
+/* ------------------------------------------------------------------ tools --- */
+
+/**
+ * The window an agent may touch: today and yesterday.
+ *
+ * Older days are history. An agent correcting a mistake is working from what
+ * it remembers of this conversation, and that memory reaches about as far
+ * back as last night -- beyond it, a confident edit is a guess, and a guess
+ * that rewrites a week-old day is worse than no edit at all.
+ */
+export const isEditableDay = (date: string, today = toDateKey()): boolean =>
+  date === today || date === addDays(today, -1);
+
+/**
+ * The days an agent may read: the editable ones, and with the owner's
+ * agentHistory switch on, any day before them. Reading back far is safe in
+ * the way editing is not, but it shows a whole diary to whoever runs the
+ * agent, so it is the owner's to turn on rather than part of connecting.
+ */
+export const isReadableDay = (
+  date: string,
+  history: boolean,
+  today = toDateKey(),
+): boolean => isEditableDay(date, today) || (history && date < today);
+
+/** The longest run of days get_days returns at once. */
+export const MAX_RANGE_DAYS = 31;
+
+const dayArg = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
+  .optional();
+
+export const searchArgs = z.object({
+  query: z.string().min(1).max(100),
+});
+
+export const logArgs = z.object({
+  grams: z.number().positive().max(5000),
+  meal: z.enum(MEALS),
+  /** Today if omitted; yesterday is the furthest back allowed. */
+  date: dayArg,
+  foodId: z.uuid().optional(),
+  /** For food not in the database: supply a name and per-100g macros. */
+  name: z.string().min(1).max(200).optional(),
+  brand: z.string().max(120).optional(),
+  /** Log a second food under a name that already exists. */
+  createNew: z.boolean().optional(),
+  /** The per-100g values are a guess, not read off a label. */
+  estimated: z.boolean().optional(),
+  /** The weight is a guess, not weighed. */
+  gramsEstimated: z.boolean().optional(),
+  /** When it was eaten, ISO 8601 with offset; now if left out. */
+  eatenAt: z.iso.datetime({ offset: true }).optional(),
+  kcal100g: z.number().min(0).max(900).optional(),
+  protein100g: z.number().min(0).max(100).optional(),
+  carbs100g: z.number().min(0).max(100).optional(),
+  fat100g: z.number().min(0).max(100).optional(),
+  /** Portion sizes for a new food: "1 slice" = 35 g, and so on. */
+  portions: z.array(servingInput).max(10).optional(),
+});
+
+export const dishArgs = z.object({
+  name: z.string().trim().min(1).max(200),
+  meal: z.enum(MEALS),
+  date: dayArg,
+  /** The whole amount eaten, and the macros of all of it. */
+  grams: z.number().positive().max(5000),
+  kcal: z.number().min(0).max(20000),
+  proteinG: z.number().min(0).max(2000),
+  carbsG: z.number().min(0).max(2000),
+  fatG: z.number().min(0).max(2000),
+  /** Guesses unless said otherwise: that is what a dish nearly always is. */
+  estimated: z.boolean().default(true),
+  gramsEstimated: z.boolean().default(true),
+  /** When it was eaten, ISO 8601 with offset; now if left out. */
+  eatenAt: z.iso.datetime({ offset: true }).optional(),
+});
+
+/** Why a dish can't be what was described, or null. */
+export function refuseDish(a: z.infer<typeof dishArgs>): string | null {
+  if (a.proteinG + a.carbsG + a.fatG > a.grams * 1.05 || a.kcal > a.grams * 9.05)
+    return (
+      `${a.grams} g of food cannot hold that much. grams is the weight of the ` +
+      'whole dish, and kcal, proteinG, carbsG and fatG are for all of it, not ' +
+      'per 100 g. Nothing was logged.'
+    );
+  return null;
+}
+
+export const portionArgs = z.object({
+  foodId: z.uuid(),
+  portions: z.array(servingInput).min(1).max(10),
+});
+
+export const dayArgs = z.object({ date: dayArg });
+
+export const daysArgs = z.object({
+  from: dayArg.unwrap(),
+  to: dayArg,
+});
+
+export const moveArgs = z.object({
+  entryId: z.uuid(),
+  meal: z.enum(MEALS).optional(),
+  date: dayArg,
+  grams: z.number().positive().max(5000).optional(),
+  gramsEstimated: z.boolean().optional(),
+  /** When it was eaten, ISO 8601 with offset; now if left out. */
+  eatenAt: z.iso.datetime({ offset: true }).optional(),
+});
+
+export const deleteArgs = z.object({ entryId: z.uuid() });
+
+export const mergeArgs = z.object({
+  /** The food that disappears. Must be one you added. */
+  sourceId: z.uuid(),
+  /** The food it folds into. */
+  targetId: z.uuid(),
+});
+
+/** The shape of a portion list, written once for both tools that take one. */
+const PORTIONS_SCHEMA = {
+  type: 'array',
+  maxItems: 10,
+  items: {
+    type: 'object',
+    properties: {
+      label: {
+        type: 'string',
+        description: 'What the portion is, e.g. "1 slice", "1 dl", "1 bar"',
+      },
+      grams: { type: 'number', description: 'What one of it weighs, in grams' },
+    },
+    required: ['label', 'grams'],
+  },
+} as const;
+
+export const TOOLS = [
+  {
+    name: 'search_foods',
+    title: 'Search foods',
+    description:
+      'Find a food already known to the app, by name or brand. Always try ' +
+      'this first: logging by name creates a new food, and a second copy of ' +
+      'something already there is worse than a search that finds nothing. ' +
+      'Covers foods the ' +
+      'user created, Swedish staples from Livsmedelsverket, and products cached ' +
+      'from Open Food Facts. Returns each match with its id and per-100g macros. ' +
+      'Use this before log_food so you can log an existing food by id rather ' +
+      'than inventing macros.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Name or brand, e.g. "havregryn"',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'log_food',
+    title: 'Log food',
+    description:
+      "Add food to today's log. Either pass foodId from search_foods, or " +
+      'describe a food not in the database by giving name plus all four per-100g ' +
+      'values (kcal100g, protein100g, carbs100g, fat100g) — a new food is then ' +
+      'created and logged. Amount is always in grams; when you judged it ' +
+      'yourself, from a photo or from words like "a big handful", ' +
+      'set gramsEstimated: true. That is about the weight, and estimated is about the per-100g values: set either, both ' +
+      'or neither. Only give macros you are ' +
+      'confident about; ask the user rather than guessing at a packet you cannot see. ' +
+      'A dish -- home cooking, a meal out, a photo of a plate -- goes to ' +
+      'log_dish instead, which saves no food. For a product or ingredient ' +
+      'with no label to read, a reasoned estimate is fine: set estimated: ' +
+      'true, and keep the name plain (no "(estimated)" in it; the app marks ' +
+      'estimates itself). ' +
+      'Always log the real weight with true per-100g values: never a whole ' +
+      'portion as 100 g, and never a weight in the name. ' +
+      'A new food is something to log again, so name the food, never the ' +
+      'occasion: no counts, refills, add-ons or mixes in the name. Three ' +
+      'pieces of Tutti Frutti is "Tutti Frutti" at their weight; a refill of ' +
+      'chocolate is the chocolate again; a mix of sweets is one entry per ' +
+      'kind; "extra for a larger size" is just more grams of the same food.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        grams: {
+          type: 'number',
+          description:
+            'The real weight eaten, in grams, estimated if need be. Never 100 ' +
+            'as a stand-in for "one whole portion".',
+        },
+        meal: {
+          type: 'string',
+          enum: [...MEALS],
+          description:
+            'Which meal this belongs to. Unless the user says, by local time: ' +
+            'breakfast until 10:00, lunch 12:00-13:30, dinner 17:30-18:30, ' +
+            'otherwise snack.',
+        },
+        foodId: {
+          type: 'string',
+          description: 'id from search_foods. Omit when describing a new food.',
+        },
+        name: { type: 'string', description: 'Name, when creating a new food' },
+        brand: { type: 'string', description: 'Brand, optional' },
+        createNew: {
+          type: 'boolean',
+          description:
+            'Only after a refusal: log a second food under a name that ' +
+            'already exists, because it genuinely is a different food.',
+        },
+        kcal100g: { type: 'number', description: 'Calories per 100g' },
+        protein100g: { type: 'number', description: 'Protein grams per 100g' },
+        carbs100g: {
+          type: 'number',
+          description: 'Carbohydrate grams per 100g',
+        },
+        fat100g: { type: 'number', description: 'Fat grams per 100g' },
+        estimated: {
+          type: 'boolean',
+          description:
+            'When creating a food: true if the per-100g values are your ' +
+            'estimate rather than read from a label or a database.',
+        },
+        eatenAt: {
+          type: 'string',
+          description:
+            "When it was eaten, ISO 8601 with the user's UTC offset, e.g. " +
+            '"2026-12-12T15:30:00+01:00". Leave out to mean now. Give it when ' +
+            'the user says when they ate, or it was clearly earlier.',
+        },
+        gramsEstimated: {
+          type: 'boolean',
+          description:
+            'True if the weight is a guess -- judged from a photo, or from a ' +
+            'description like "a bowl of" or "a handful". False or left out when the user ' +
+            'gave grams, or a counted portion of known weight.',
+        },
+        portions: {
+          ...PORTIONS_SCHEMA,
+          description:
+            'When creating a food: its natural portions, so the app can offer ' +
+            'them as shortcuts -- "1 slice" 35 g, "1 bar" 40 g. The first is ' +
+            'the amount the app suggests by default. Optional; skip it for ' +
+            'food that is only ever weighed.',
+        },
+      },
+      required: ['grams', 'meal'],
+    },
+  },
+  {
+    name: 'log_dish',
+    title: 'Log a one-off dish',
+    description:
+      'Log a dish once without saving it as a food: a restaurant meal, home ' +
+      'cooking, anything from a photo or a description that is not a product. ' +
+      'It shows on the day with its name and macros, and never appears in ' +
+      'search, suggestions or the list of foods. Give the weight and macros of ' +
+      'the WHOLE amount eaten, not per 100g. No search is needed first. One ' +
+      'call for the whole dish; do not split it into ingredients unless the ' +
+      'user asks. Use log_food instead for a packaged product, a plain ' +
+      'ingredient, or a food the user has saved and names.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description:
+            'What the dish is, short and plain, e.g. "Cheeseburger with fries". ' +
+            'No weight, and no "(estimated)".',
+        },
+        meal: {
+          type: 'string',
+          enum: [...MEALS],
+          description:
+            'Which meal. Unless the user says, by local time: breakfast until ' +
+            '10:00, lunch 12:00-13:30, dinner 17:30-18:30, otherwise snack.',
+        },
+        grams: {
+          type: 'number',
+          description: 'Weight of everything eaten, in grams; your best estimate.',
+        },
+        kcal: { type: 'number', description: 'Calories in all of it' },
+        proteinG: { type: 'number', description: 'Grams of protein in all of it' },
+        carbsG: { type: 'number', description: 'Grams of carbohydrate in all of it' },
+        fatG: { type: 'number', description: 'Grams of fat in all of it' },
+        date: {
+          type: 'string',
+          description: 'YYYY-MM-DD, today or yesterday. Defaults to today.',
+        },
+        estimated: {
+          type: 'boolean',
+          description:
+            'Whether the macros are a guess. Defaults to true; false when they ' +
+            'were stated, as on a menu.',
+        },
+        eatenAt: {
+          type: 'string',
+          description:
+            "When it was eaten, ISO 8601 with the user's UTC offset, e.g. " +
+            '"2026-12-12T15:30:00+01:00". Leave out to mean now. Give it when ' +
+            'the user says when they ate, or it was clearly earlier.',
+        },
+        gramsEstimated: {
+          type: 'boolean',
+          description:
+            'Whether the weight is a guess. Defaults to true; false when the ' +
+            'user weighed it.',
+        },
+      },
+      required: ['name', 'meal', 'grams', 'kcal', 'proteinG', 'carbsG', 'fatG'],
+    },
+  },
+  {
+    name: 'get_day',
+    title: 'Read a day of the log',
+    description:
+      "Read back a day: totals, the day's goal if one is set, and every entry " +
+      'grouped by meal, each with the id that move_entry and delete_entry take. ' +
+      'Defaults to today. Marks estimated weights and estimated values. Days ' +
+      'before yesterday can be read when the user asks about them, if they ' +
+      'have allowed it in Settings; those come without ids, being read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: {
+          type: 'string',
+          description: 'YYYY-MM-DD. Today if omitted.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_days',
+    title: 'Read totals for several days',
+    description:
+      'Totals and goal for each day in a range, for questions about a week or ' +
+      `a month. At most ${MAX_RANGE_DAYS} days at a time; use get_day for what was ` +
+      'eaten on one of them. Only when the user asks about earlier days, and ' +
+      'only if they have allowed it in Settings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'First day, YYYY-MM-DD' },
+        to: { type: 'string', description: 'Last day, YYYY-MM-DD. Today if omitted.' },
+      },
+      required: ['from'],
+    },
+  },
+  {
+    name: 'move_entry',
+    title: 'Move or correct an entry',
+    description:
+      'Change which meal an entry belongs to, which day it is on, or how many ' +
+      'grams it was. Use it to put right something logged to the wrong meal or ' +
+      'day. Get the id from get_day. Only today and yesterday can be changed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        entryId: { type: 'string', description: 'The entry id from get_day' },
+        meal: {
+          type: 'string',
+          enum: [...MEALS],
+          description: 'Move it to this meal',
+        },
+        date: { type: 'string', description: 'Move it to this day (YYYY-MM-DD)' },
+        grams: { type: 'number', description: 'Correct the amount' },
+        eatenAt: {
+          type: 'string',
+          description:
+            "When it was eaten, ISO 8601 with the user's UTC offset, e.g. " +
+            '"2026-12-12T15:30:00+01:00". Leave out to mean now. Give it when ' +
+            'the user says when they ate, or it was clearly earlier.',
+        },
+        gramsEstimated: {
+          type: 'boolean',
+          description:
+            'Whether the weight is a guess. A corrected amount counts as ' +
+            'weighed unless this is true.',
+        },
+      },
+      required: ['entryId'],
+    },
+  },
+  {
+    name: 'set_portions',
+    title: 'Set portion sizes for a food',
+    description:
+      'Give one of the user\'s own foods portion sizes -- "1 slice" 35 g, ' +
+      '"1 glass" 200 g -- which the app offers as shortcuts when logging it, ' +
+      'the first one as the default amount. A label the food already has is ' +
+      're-weighed rather than added twice; nothing is removed. Only foods the ' +
+      'user added can be changed; Livsmedelsverket and Open Food Facts foods ' +
+      'are shared. Get the id from search_foods.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        foodId: { type: 'string', description: 'id from search_foods' },
+        portions: { ...PORTIONS_SCHEMA, description: 'The portions to add or correct' },
+      },
+      required: ['foodId', 'portions'],
+    },
+  },
+  {
+    name: 'find_duplicates',
+    title: 'Find foods logged twice',
+    description:
+      'List foods that share a name, with how many entries point at each. ' +
+      'Use it to tidy up after the same thing was added more than once, then ' +
+      'merge_foods to fold the extras into whichever one to keep.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'merge_foods',
+    title: 'Fold one food into another',
+    description:
+      'Move every entry pointing at one food onto another, then delete the ' +
+      'first. Past days keep their numbers: each entry carries the macros it ' +
+      'was logged with, so only the name shown changes. Cannot be undone. ' +
+      'Only a food the user added can be merged away; Livsmedelsverket and ' +
+      'Open Food Facts entries are shared and can only be kept. Confirm ' +
+      'which one is being kept before calling this.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceId: { type: 'string', description: 'The food that disappears' },
+        targetId: { type: 'string', description: 'The food it folds into' },
+      },
+      required: ['sourceId', 'targetId'],
+    },
+  },
+  {
+    name: 'delete_entry',
+    title: 'Remove an entry',
+    description:
+      'Take an entry off the log entirely -- something logged twice, or that ' +
+      'was not eaten. Get the id from get_day. Only today and yesterday can be ' +
+      'changed. This cannot be undone, so confirm before using it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        entryId: { type: 'string', description: 'The entry id from get_day' },
+      },
+      required: ['entryId'],
+    },
+  },
+] as const;
+
+/* -------------------------------------------------------------- execution --- */
+
+/**
+ * Same food, loosely. Case and spacing differ between how a person types a
+ * name and how it was stored; nothing else is folded, because "Agg" and "Ägg"
+ * being the same word is a guess and merging two foods is not reversible.
+ */
+export const sameName = (a: string, b: string): boolean =>
+  a.trim().toLowerCase().replace(/\s+/g, ' ') ===
+  b.trim().toLowerCase().replace(/\s+/g, ' ');
+
+const describe = (f: {
+  name: string;
+  brand: string | null;
+  id: string;
+  kcal100g: number;
+  estimated: boolean;
+}) =>
+  `${f.name}${f.brand ? ` (${f.brand})` : ''} — id ${f.id}, ` +
+  `${Math.round(f.kcal100g)} kcal/100g${f.estimated ? ' (values estimated)' : ''}`;
+
+const MERGE_REFUSALS: Record<MergeFailure, string> = {
+  'same-food': 'Those are the same food.',
+  'source-missing': 'No such food to merge away. Try find_duplicates.',
+  'target-missing': 'No such food to merge into. Try find_duplicates.',
+  'source-not-yours':
+    'Only a food the user added can be merged away. Livsmedelsverket and ' +
+    'Open Food Facts entries are shared, so pass the other one as sourceId.',
+};
+
+/** Said the same way everywhere, so the limit reads as a rule not a glitch. */
+const refuseDay = (date: string): string =>
+  `${date} is outside what can be changed from here. Only ${toDateKey()} ` +
+  `(today) and ${addDays(toDateKey(), -1)} (yesterday) are editable — older ` +
+  'days have to be edited in the app.';
+
+const refuseRead = (date: string, history: boolean): string =>
+  history
+    ? `${date} is in the future.`
+    : `${date} cannot be read from here. Only today and yesterday can, unless ` +
+      'the user turns on "Read earlier days" under Agent access in the ' +
+      "app's Settings.";
+
+async function readsHistory(db: Database, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ agentHistory: users.agentHistory })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row?.agentHistory ?? false;
+}
+
+const NAME_WEIGHT =
+  /(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gram|grams)\b(?!\s*protein)/i;
+
+const statedGrams = (label: string): number | null => {
+  const m = NAME_WEIGHT.exec(label);
+  if (!m) return null;
+  const n = Number(m[1]!.replace(',', '.'));
+  return m[2]!.toLowerCase() === 'kg' ? n * 1000 : n;
+};
+
+/**
+ * Why a new food can't be right as described, or null. All three catch the
+ * same mistake: a whole dish passed off as 100 g of itself, so a 443 g burger
+ * is logged as 100 g and every later amount of it is wrong.
+ */
+export function refusePerPortion(a: {
+  name: string;
+  protein100g: number;
+  carbs100g: number;
+  fat100g: number;
+  portions?: readonly { label: string; grams: number }[] | undefined;
+}): string | null {
+  const fix =
+    'Pass the real weight eaten as grams, the values for 100 g of it ' +
+    '(whole-dish value / weight x 100), and a plain name. For a one-off dish, ' +
+    'use log_dish, which takes the values of the whole. Nothing was logged.';
+  if (statedGrams(a.name) !== null)
+    return `A food's name must not contain a weight ("${a.name}"). ${fix}`;
+  // A little over 100 is rounding; more is a whole portion's values.
+  const sum = a.protein100g + a.carbs100g + a.fat100g;
+  if (sum > 105)
+    return (
+      `Those values add up to ${Math.round(sum)} g of protein, carbs and fat in ` +
+      `100 g, which is impossible; they look like a whole portion's. ${fix}`
+    );
+  for (const p of a.portions ?? []) {
+    const said = statedGrams(p.label);
+    if (said !== null && Math.abs(said - p.grams) > 1)
+      return `Portion "${p.label}" is given as ${p.grams} g. ${fix}`;
+  }
+  return null;
+}
+
+/** "~150g (weight estimated)": a guess never reads as a measurement. */
+export const describeGrams = (grams: number, estimated: boolean): string =>
+  estimated ? `~${grams}g (weight estimated)` : `${grams}g`;
+
+async function callTool(
+  db: Database,
+  owner: TokenOwner,
+  name: string,
+  args: unknown,
+): Promise<ToolResult> {
+  if (name === 'search_foods') {
+    const parsed = searchArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+
+    const sources = await foodSources(db, owner.id);
+    const rows = await searchLocal(db, owner.id, parsed.data.query, 10, sources);
+    const found = await withServings(db, rows);
+    if (found.length === 0) {
+      return text(
+        `No food matching "${parsed.data.query}". If it is a dish, log it with log_dish. ` +
+          'Otherwise use log_food with a name and per-100g macros.',
+      );
+    }
+    return text(
+      found
+        .map(
+          (f) =>
+            `${f.name}${f.brand ? ` (${f.brand})` : ''} — id ${f.id} — ` +
+            (f.estimated ? 'values estimated — ' : '') +
+            'per 100g: ' +
+            `${Math.round(f.kcal100g)} kcal, ${f.protein100g}g protein, ` +
+            `${f.carbs100g}g carbs, ${f.fat100g}g fat` +
+            (f.servings.length
+              ? ` — portions: ${f.servings.map((s) => `${s.label} ${s.grams}g`).join(', ')}`
+              : ''),
+        )
+        .join('\n'),
+    );
+  }
+
+  if (name === 'log_dish') {
+    const parsed = dishArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+    const refusal = refuseDish(a);
+    if (refusal) return text(refusal, true);
+    const loggedOn = a.date ?? toDateKey();
+    if (!isEditableDay(loggedOn)) return text(refuseDay(loggedOn), true);
+
+    const plain = stripEstimateMarker(a.name).name || a.name;
+    const per100 = 100 / a.grams;
+    // Values per 100g are kept so that correcting the weight later can rescale
+    // the entry, which is what an entry's food is for.
+    const macros = await db.transaction(async (tx) => {
+      const dish = await insertCustomFood(tx, owner.id, {
+        name: plain,
+        kcal100g: a.kcal * per100,
+        protein100g: a.proteinG * per100,
+        carbs100g: a.carbsG * per100,
+        fat100g: a.fatG * per100,
+        estimated: a.estimated,
+        oneOff: true,
+      });
+      const snapshot = snapshotFor(dish, a.grams);
+      await tx.insert(logEntries).values({
+        userId: owner.id,
+        foodId: dish.id,
+        loggedOn,
+        meal: a.meal as Meal,
+        grams: a.grams,
+        gramsEstimated: a.gramsEstimated,
+        ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
+        ...snapshot,
+      });
+      return snapshot;
+    });
+    return text(
+      `Logged ${describeGrams(a.grams, a.gramsEstimated)} of ${plain} to ${a.meal} on ` +
+        `${loggedOn}, as a one-off: ${macros.kcal} kcal, ${macros.proteinG}g ` +
+        `protein, ${macros.carbsG}g carbs, ${macros.fatG}g fat. Not saved as a food.`,
+    );
+  }
+
+  if (name === 'log_food') {
+    const parsed = logArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+    // The habit from before foods had an estimated field: a guess said so in
+    // its name. Read the marker back out into the flag, so a plain name is
+    // what gets matched against the database and what gets stored.
+    if (a.name !== undefined) {
+      const plain = stripEstimateMarker(a.name);
+      a.name = plain.name;
+      if (plain.estimated) a.estimated = true;
+    }
+
+    let food: typeof foods.$inferSelect | undefined;
+    let created = false;
+    // Not identical, but close enough to mention once the entry is in: a nudge
+    // towards search_foods next time rather than a refusal of a fair call.
+    let nearby: string[] = [];
+
+    if (a.foodId) {
+      [food] = await db.select().from(foods).where(eq(foods.id, a.foodId)).limit(1);
+      if (!food) return text(`No food with id ${a.foodId}. Try search_foods.`, true);
+    } else {
+      const complete =
+        a.name !== undefined &&
+        a.kcal100g !== undefined &&
+        a.protein100g !== undefined &&
+        a.carbs100g !== undefined &&
+        a.fat100g !== undefined;
+      if (!complete) {
+        return text(
+          'To log a food that is not in the database, give name plus all four ' +
+            'of kcal100g, protein100g, carbs100g and fat100g. Otherwise pass a ' +
+            'foodId from search_foods.',
+          true,
+        );
+      }
+      const refusal = refusePerPortion({
+        name: a.name as string,
+        protein100g: a.protein100g as number,
+        carbs100g: a.carbs100g as number,
+        fat100g: a.fat100g as number,
+        portions: a.portions,
+      });
+      if (refusal) return text(refusal, true);
+      // Logging by name is how duplicates get made: an agent that skips
+      // search_foods invents macros for something already in the database,
+      // and a week later there are four Havregryn with four different
+      // numbers. Refuse the obvious case and hand back the ids instead.
+      // Deliberately unfiltered: a source you have hidden is still a
+      // place this food already exists, and creating a second copy of it
+      // would be a duplicate the moment you switched the source back on.
+      // Hidden foods count too: hiding one is not an invitation to make it
+      // again under the same name.
+      const existing = await searchLocal(
+        db,
+        owner.id,
+        a.name as string,
+        10,
+        undefined,
+        true,
+      );
+      const already = existing.filter((f) => sameName(f.name, a.name as string));
+      let similar = existing.filter((f) => !sameName(f.name, a.name as string));
+      if (similar.length === 0) {
+        // searchLocal needs every word to match, so "Havregryn grov" finds
+        // nothing when no Havregryn is grov, even with three Havregryn in the
+        // table. Try the longest word alone, which carries the meaning.
+        const word = (a.name as string)
+          .split(/\s+/)
+          .filter((w) => w.length >= 4)
+          .sort((x, y) => y.length - x.length)[0];
+        if (word && word !== a.name) {
+          similar = await searchLocal(db, owner.id, word, 5);
+        }
+      }
+      nearby = similar.slice(0, 3).map(describe);
+
+      if (already.length > 0 && !a.createNew) {
+        return text(
+          `"${a.name}" is already in the database:\n` +
+            already.map((f) => `  ${describe(f)}`).join('\n') +
+            '\n\nLog it with foodId so the amounts stay consistent with what ' +
+            'is already there. If this really is a different food, repeat the ' +
+            'call with createNew: true.',
+          true,
+        );
+      }
+
+      food = await db.transaction(async (tx) => {
+        const row = await insertCustomFood(tx, owner.id, {
+          name: a.name as string,
+          brand: a.brand ?? null,
+          kcal100g: a.kcal100g as number,
+          protein100g: a.protein100g as number,
+          carbs100g: a.carbs100g as number,
+          fat100g: a.fat100g as number,
+          estimated: a.estimated ?? false,
+          servings: a.portions?.map((p) => ({ label: p.label.trim(), grams: p.grams })),
+        });
+        await recordFoodView(tx, owner.id, row.id);
+        return row;
+      });
+      created = true;
+    }
+
+    const loggedOn = a.date ?? toDateKey();
+    if (!isEditableDay(loggedOn)) {
+      return text(refuseDay(loggedOn), true);
+    }
+    const macros = snapshotFor(food, a.grams);
+    await db.insert(logEntries).values({
+      userId: owner.id,
+      foodId: food.id,
+      loggedOn,
+      meal: a.meal as Meal,
+      grams: a.grams,
+      gramsEstimated: a.gramsEstimated ?? false,
+      ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
+      kcal: macros.kcal,
+      proteinG: macros.proteinG,
+      carbsG: macros.carbsG,
+      fatG: macros.fatG,
+    });
+
+    return text(
+      `Logged ${describeGrams(a.grams, a.gramsEstimated ?? false)} of ${food.name} to ${a.meal} on ${loggedOn}: ` +
+        `${macros.kcal} kcal, ${macros.proteinG}g protein, ` +
+        `${macros.carbsG}g carbs, ${macros.fatG}g fat.` +
+        (created && a.portions?.length
+          ? `\nPortions saved: ${a.portions.map((p) => `${p.label.trim()} ${p.grams}g`).join(', ')}.`
+          : '') +
+        // Portions are only taken when a food is created; for one that
+        // already exists, say where they go rather than dropping them --
+        // and do not point at set_portions for a food it would refuse.
+        (!created && a.portions?.length
+          ? food.source === 'custom' && food.createdBy === owner.id
+            ? '\nPortions were not saved: this food already existed. Use ' +
+              'set_portions to add them to it.'
+            : `\nPortions were not saved: ${food.name} is shared reference ` +
+              'data, so its portions cannot be changed.'
+          : '') +
+        (nearby.length > 0
+          ? '\n\nSimilar foods were already here:\n' +
+            nearby.map((n) => `  ${n}`).join('\n') +
+            '\nSearch first next time, and log by foodId when one of them is it.'
+          : ''),
+    );
+  }
+
+  if (name === 'get_day') {
+    const parsed = dayArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const date = parsed.data.date ?? toDateKey();
+    const history = await readsHistory(db, owner.id);
+    if (!isReadableDay(date, history)) return text(refuseRead(date, history), true);
+    const editable = isEditableDay(date);
+    const entries = await entriesForRange(db, owner.id, date, date);
+    const totals = totalsOf(entries);
+    const goal = await goalOn(db, owner.id, date);
+
+    if (entries.length === 0) {
+      return text(`Nothing logged yet on ${date}.`);
+    }
+
+    const byMeal = MEALS.map((meal) => {
+      const rows = entries.filter((e) => e.meal === meal);
+      if (rows.length === 0) return null;
+      return `${meal}:\n${rows
+        .map(
+          (e) =>
+            `  ${e.food.name}${e.food.oneOff ? ' (one-off)' : ''}${e.food.estimated ? ' (values estimated)' : ''} — ` +
+            `${describeGrams(e.grams, e.gramsEstimated)}, ${Math.round(e.kcal)} kcal, eaten ${e.eatenAt}` +
+            (editable ? ` [id ${e.id}]` : ''),
+        )
+        .join('\n')}`;
+    }).filter(Boolean);
+
+    const summary =
+      `${date}: ${totals.kcal} kcal, ${totals.proteinG}g protein, ` +
+      `${totals.carbsG}g carbs, ${totals.fatG}g fat` +
+      (goal
+        ? ` (goal ${goal.calories} kcal, ${goal.proteinG}g protein, ` +
+          `${goal.carbsG}g carbs, ${goal.fatG}g fat — ` +
+          `${Math.round(goal.calories - totals.kcal)} kcal left)`
+        : ' (no goal set)');
+
+    return text(`${summary}\n\n${byMeal.join('\n')}`);
+  }
+
+  if (name === 'get_days') {
+    const parsed = daysArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const { from, to = toDateKey() } = parsed.data;
+    if (from > to) return text('`from` must not be after `to`.', true);
+    if (daysBetween(from, to) > MAX_RANGE_DAYS)
+      return text(`At most ${MAX_RANGE_DAYS} days at a time.`, true);
+    const history = await readsHistory(db, owner.id);
+    for (const date of [from, to]) {
+      if (!isReadableDay(date, history)) return text(refuseRead(date, history), true);
+    }
+    const days = await daySummaries(db, owner.id, from, to);
+    return text(
+      days
+        .map((d) =>
+          d.kcal === null
+            ? `${d.date}: nothing logged`
+            : `${d.date}: ${Math.round(d.kcal)} kcal, ${Math.round(d.proteinG ?? 0)}g protein, ` +
+              `${Math.round(d.carbsG ?? 0)}g carbs, ${Math.round(d.fatG ?? 0)}g fat` +
+              (d.goal ? ` (goal ${d.goal.calories} kcal)` : ''),
+        )
+        .join('\n'),
+    );
+  }
+
+  if (name === 'set_portions') {
+    const parsed = portionArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const { foodId, portions } = parsed.data;
+
+    const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
+    if (!food) return text(`No food with id ${foodId}. Try search_foods.`, true);
+    if (food.source !== 'custom' || food.createdBy !== owner.id) {
+      return text(
+        `${food.name} is shared reference data from ` +
+          `${food.source === 'slv' ? 'Livsmedelsverket' : 'Open Food Facts'}, ` +
+          'so its portions cannot be changed. Portions can be set on foods the ' +
+          'user added.',
+        true,
+      );
+    }
+
+    const now = await setPortions(db, food.id, portions);
+    return text(
+      `${food.name} now has these portions: ` +
+        now.map((s) => `${s.label} ${s.grams}g`).join(', ') +
+        '. The first is the amount the app suggests by default.',
+    );
+  }
+
+  if (name === 'find_duplicates') {
+    const groups = await findDuplicates(db, owner.id);
+    if (groups.length === 0) return text('No foods share a name. Nothing to tidy.');
+    return text(
+      groups
+        .map(
+          (g) =>
+            `${g.name}:\n` +
+            g.foods
+              .map(
+                (f) =>
+                  `  ${describe(f)} — ${f.entries} ${
+                    f.entries === 1 ? 'entry' : 'entries'
+                  }${f.removable ? '' : ', shared (can only be kept)'}`,
+              )
+              .join('\n'),
+        )
+        .join('\n\n') +
+        '\n\nMerge with merge_foods, keeping whichever the user wants. Ask ' +
+        'before merging: it cannot be undone.',
+    );
+  }
+
+  if (name === 'merge_foods') {
+    const parsed = mergeArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const result = await mergeFoods(
+      db,
+      owner.id,
+      parsed.data.sourceId,
+      parsed.data.targetId,
+    );
+    if (typeof result === 'string') return text(MERGE_REFUSALS[result], true);
+    return text(
+      `Merged. ${result.moved} ${result.moved === 1 ? 'entry' : 'entries'} ` +
+        'now point at the food you kept, carrying the same numbers they ' +
+        'were logged with.',
+    );
+  }
+
+  if (name === 'move_entry' || name === 'delete_entry') {
+    const parsed =
+      name === 'move_entry'
+        ? moveArgs.safeParse(args ?? {})
+        : deleteArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+
+    // Scoped to the owner as well as the id: a token must not be able to
+    // reach a row by guessing at a uuid from another account.
+    const [row] = await db
+      .select({ entry: logEntries, food: foods })
+      .from(logEntries)
+      .innerJoin(foods, eq(foods.id, logEntries.foodId))
+      .where(and(eq(logEntries.id, a.entryId), eq(logEntries.userId, owner.id)))
+      .limit(1);
+
+    if (!row) return text(`No entry with id ${a.entryId}. Try get_day.`, true);
+    // Where it is now has to be in range too, or an old day could be emptied
+    // one entry at a time without ever naming its date.
+    if (!isEditableDay(row.entry.loggedOn)) {
+      return text(refuseDay(row.entry.loggedOn), true);
+    }
+
+    if (name === 'delete_entry') {
+      await deleteEntry(db, owner.id, a.entryId);
+      return text(
+        `Removed ${row.entry.grams}g of ${row.food.name} from ` +
+          `${row.entry.meal} on ${row.entry.loggedOn}.`,
+      );
+    }
+
+    const move = a as z.infer<typeof moveArgs>;
+    const loggedOn = move.date ?? row.entry.loggedOn;
+    if (!isEditableDay(loggedOn)) return text(refuseDay(loggedOn), true);
+
+    const meal = move.meal ?? row.entry.meal;
+    const grams = move.grams ?? row.entry.grams;
+    const gramsEstimated =
+      move.gramsEstimated ?? (grams === row.entry.grams && row.entry.gramsEstimated);
+    // Re-snapshotted from the food, the same as the app does, so a corrected
+    // amount carries corrected macros rather than the old ones scaled.
+    const macros = snapshotFor(row.food, grams);
+
+    await db
+      .update(logEntries)
+      .set({
+        loggedOn,
+        meal,
+        grams,
+        gramsEstimated,
+        ...(move.eatenAt ? { eatenAt: new Date(move.eatenAt) } : {}),
+        ...macros,
+      })
+      .where(eq(logEntries.id, a.entryId));
+
+    return text(
+      `${row.food.name} is now ${describeGrams(grams, gramsEstimated)} in ${meal} on ${loggedOn}: ` +
+        `${macros.kcal} kcal, ${macros.proteinG}g protein, ` +
+        `${macros.carbsG}g carbs, ${macros.fatG}g fat.`,
+    );
+  }
+
+  return text(`Unknown tool: ${name}`, true);
+}
+
+/**
+ * Access tokens are 43-character base64url; secret phrases are words a person
+ * chose. The distinction only decides whether a failure counts as a guess.
+ */
+const looksLikeOAuthToken = (value: string): boolean =>
+  /^[A-Za-z0-9_-]{43}$/.test(value);
+
+/* --------------------------------------------------------------- handler --- */
+
+export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
+  const { db } = deps;
+
+  // The spec's GET is for server-initiated messages over SSE. Nothing here
+  // pushes, so 405 is the correct answer.
+  app.get('/mcp', async (_req, reply) => reply.status(405).send());
+
+  // The secret is a memorable phrase, so wrong guesses -- not request volume
+  // -- are the threat. Fastify's limiter keys on the address, which is the
+  // right key for a flood but the wrong one for guessing: behind a reverse
+  // proxy every client shares an address. The guessing budget is enforced
+  // separately, below, and counts only failures.
+  const attempts = new AttemptLimiter();
+  const mcpUrl = `${deps.env.PUBLIC_URL}/mcp`;
+  const resourceMetadataUrl = `${deps.env.PUBLIC_URL}/.well-known/oauth-protected-resource`;
+
+  app.post(
+    '/mcp',
+    { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const header = req.headers.authorization ?? '';
+      const presented = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+
+      // Two ways in. An OAuth access token is what Claude's connector flow
+      // produces and is checked first because it is the common case and the
+      // cheaper lookup; a secret phrase is the manual route, for Claude Code
+      // and scripts. Both land on the same owner.
+      let owner: TokenOwner | null = null;
+      if (presented) {
+        const bearer = await resolveAccessToken(db, presented, mcpUrl);
+        owner = bearer
+          ? {
+              id: bearer.id,
+              email: bearer.email,
+              displayName: bearer.displayName,
+              tokenId: bearer.tokenId,
+            }
+          : await resolveToken(db, presented);
+      }
+
+      if (!owner) {
+        if (attempts.blocked(req.ip)) {
+          return reply
+            .status(429)
+            .header('retry-after', String(attempts.retryAfter(req.ip)))
+            .send({ error: 'Too many failed attempts. Try again later.' });
+        }
+        // Only a wrong phrase counts against the guessing budget. An expired
+        // access token is an ordinary event -- Claude refreshes reactively on
+        // a 401 -- and must never push anyone towards a lockout.
+        if (!looksLikeOAuthToken(presented)) attempts.fail(req.ip);
+        req.log.warn({ ip: req.ip }, 'mcp auth failed');
+        return (
+          reply
+            .status(401)
+            // RFC 9728: this pointer is how a client discovers where to sign
+            // in. Without it Claude has nothing to go on and falls back to
+            // guessing well-known paths.
+            .header(
+              'www-authenticate',
+              `Bearer realm="eats", ` +
+                `resource_metadata="${resourceMetadataUrl}", ` +
+                `scope="${SCOPE}"`,
+            )
+            .send({ error: 'Authorization required.' })
+        );
+      }
+
+      // Absent means the pre-header protocol version, which is still supported.
+      const version = req.headers['mcp-protocol-version'];
+      if (typeof version === 'string' && !SUPPORTED_VERSIONS.has(version)) {
+        return reply.status(400).send({ error: `Unsupported MCP version ${version}.` });
+      }
+
+      const body = req.body;
+      if (typeof body !== 'object' || body === null) {
+        return reply
+          .status(400)
+          .send(rpcError(null, JSONRPC_PARSE_ERROR, 'Parse error'));
+      }
+
+      const message = body as {
+        jsonrpc?: string;
+        id?: Id;
+        method?: string;
+        params?: unknown;
+      };
+
+      // No id means a notification or a response: acknowledge, return nothing.
+      if (message.id === undefined) return reply.status(202).send();
+
+      const id = message.id ?? null;
+      if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+        return rpcError(id, JSONRPC_INVALID_REQUEST, 'Invalid Request');
+      }
+
+      try {
+        switch (message.method) {
+          case 'initialize': {
+            const asked = (message.params as { protocolVersion?: string } | undefined)
+              ?.protocolVersion;
+            return rpcResult(id, {
+              // Echo the client's version when we speak it, else offer ours.
+              protocolVersion:
+                asked && SUPPORTED_VERSIONS.has(asked) ? asked : PROTOCOL_VERSION,
+              capabilities: { tools: { listChanged: false } },
+              serverInfo: { name: 'eats', title: 'Eats', version: '1.0.0' },
+              instructions:
+                `Food and macro tracking for ${owner.displayName}. Amounts ` +
+                'are always grams.\n\n' +
+                'First decide what it is. A dish -- a photo of a plate, a ' +
+                'restaurant meal, home cooking -- is logged once with log_dish ' +
+                'and not saved: give its name, weight and the macros of the ' +
+                'whole. A packaged product, a plain ingredient, or a food the ' +
+                'user has saved and names goes through log_food, with values ' +
+                'per 100g. If in doubt whether they would log the very same ' +
+                'thing again, use log_dish.\n\n' +
+                'Call search_foods before log_food, every time. Logging by ' +
+                'name creates a new food, so inventing macros for something ' +
+                'already in the database leaves two copies of it carrying ' +
+                'different numbers. Log by foodId whenever a search finds the ' +
+                'thing you mean.\n\n' +
+                'Only create foods worth reusing. A food is a thing, not ' +
+                'something that happened: "Tutti Frutti", not "Tutti Frutti, 3 ' +
+                'bitar"; the same chocolate again, not "Choklad, påfyllning"; ' +
+                'each kind in a mix as its own entry, not "Blandat godis: ...". ' +
+                'Counts and sizes are grams, and the occasion is the meal.\n\n' +
+                "When the user doesn't name the meal, go by when they ate, in " +
+                'their local time: breakfast until 10:00, lunch 12:00-13:30, ' +
+                'dinner 17:30-18:30, and any other time is snack.\n\n' +
+                'grams is always the real weight eaten, guessed or not: never ' +
+                '100 g standing for one whole portion.\n\n' +
+                'When a food has a natural portion -- a slice, a bar, a ' +
+                'glass -- give it with portions when creating the food, or ' +
+                'set_portions later; the app offers portions as shortcuts.\n\n' +
+                'There are two kinds of guess, marked separately. ' +
+                'gramsEstimated: you judged the weight, from a photo or a ' +
+                'description. estimated: you judged the per-100g values of a ' +
+                'new food. A photo of a known food is usually only the first; ' +
+                'a dish is usually both, so log_dish assumes both.\n\n' +
+                'Only today and yesterday can be changed. Earlier days can be ' +
+                'read with get_day and get_days when the user asks about ' +
+                'them, if they have allowed it in Settings.',
+            });
+          }
+
+          case 'ping':
+            return rpcResult(id, {});
+
+          case 'tools/list':
+            return rpcResult(id, { tools: TOOLS });
+
+          case 'tools/call': {
+            const params = message.params as
+              { name?: unknown; arguments?: unknown } | undefined;
+            if (typeof params?.name !== 'string') {
+              return rpcError(id, JSONRPC_INVALID_PARAMS, 'Missing tool name');
+            }
+            if (!TOOLS.some((t) => t.name === params.name)) {
+              return rpcError(
+                id,
+                JSONRPC_INVALID_PARAMS,
+                `Unknown tool: ${params.name}`,
+              );
+            }
+            const result = await callTool(db, owner, params.name, params.arguments);
+            req.log.info(
+              {
+                tool: params.name,
+                tokenId: owner.tokenId,
+                isError: result.isError,
+              },
+              'mcp tool call',
+            );
+            return rpcResult(id, result);
+          }
+
+          default:
+            return rpcError(
+              id,
+              JSONRPC_METHOD_NOT_FOUND,
+              `Method not found: ${message.method}`,
+            );
+        }
+      } catch (err) {
+        req.log.error({ err, method: message.method }, 'mcp request failed');
+        return rpcError(id, JSONRPC_INTERNAL_ERROR, 'Internal error');
+      }
+    },
+  );
+};

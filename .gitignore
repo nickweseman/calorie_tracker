@@ -1,15 +1,25 @@
+# Node / app
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+apps/api/uploads/
+
+# Python (listener)
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.env
-.env.*
-!.env.example
+
+# Data and captures (personal; never commit)
 *.db
 *.db-wal
 *.db-shm
-*.log
-node_modules/
-dist/
-.vscode/
 captures/
+backups/
+
+.vscode/

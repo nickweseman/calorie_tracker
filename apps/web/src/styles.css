@@ -1,0 +1,249 @@
+@import 'tailwindcss';
+
+/**
+ * Space Grotesk for words, JetBrains Mono for figures, both self-hosted.
+ *
+ * Nunito's rounded terminals made the app read as a children's app against a
+ * palette that is moody rather than cheerful, and the two never settled. Space
+ * Grotesk keeps some character -- the open a, the squared curves -- without
+ * the softness, and its geometry matches the line-drawn charts.
+ *
+ * Figures get a monospace of their own. The numbers are what you actually
+ * look at, a mono makes them read as measurements rather than prose, and
+ * every digit being one width means nothing shifts as they count up.
+ *
+ * Latin only, one variable file each (22KB and 40KB). Swedish needs nothing
+ * beyond latin -- a, a and o all live in U+00E0-00FF. The service worker
+ * precaches woff2, so both are downloaded once and then available offline.
+ */
+@font-face {
+  font-family: 'Space Grotesk';
+  src: url('./fonts/space-grotesk-latin.woff2') format('woff2');
+  font-weight: 300 700;
+  font-style: normal;
+  /* swap, not optional: the numbers matter more than one reflow. */
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('./fonts/jetbrains-mono-latin.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+/**
+ * One scheme, dark, whatever the phone is set to: a food diary is mostly
+ * opened in a kitchen in the evening, and the colours were chosen against
+ * this background rather than flipped onto it. Plain, soft-edged panels on a
+ * near-black slate; the only strong colour is the data and what you press.
+ *
+ * Two cyans, on purpose. --color-accent is the bright one, for buttons, links
+ * and anything you press. --color-mark is the same hue stepped down into the
+ * lightness band chart marks share (OKLCH L 0.48-0.67), for calories wherever
+ * calories are drawn as data, so it sits evenly beside the macros instead of
+ * glowing over them.
+ *
+ * Calories, protein, carbs and fat are one categorical set and were picked by
+ * a search over the dataviz validator against this surface, not by eye: cyan,
+ * violet, amber, raspberry. Every adjacent pair holds apart under colour-blind
+ * simulation (worst dE 13.5; target 8) and in normal vision (worst 18.3), and
+ * all four clear 3:1 against the background. Cyan and violet are the pair to
+ * watch: protein lighter than L 0.55 or calories bluer than hue 220 and they
+ * start to merge. Re-run the validator before moving any of the four.
+ */
+@theme {
+  --font-sans:
+    'Space Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --color-surface: oklch(0.185 0.018 260);
+  --color-card: oklch(0.222 0.021 260);
+  --color-raised: oklch(0.27 0.024 260);
+  --color-ink: oklch(0.97 0.006 250);
+  --color-muted: oklch(0.8 0.018 255);
+  --color-faint: oklch(0.69 0.022 255);
+  --color-line: oklch(0.345 0.024 260);
+
+  --color-accent: oklch(0.85 0.11 225);
+  --color-accent-soft: oklch(0.34 0.07 232);
+  --color-mark: oklch(0.66 0.12 220);
+
+  --color-protein: oklch(0.55 0.17 290);
+  --color-carbs: oklch(0.66 0.15 65);
+  --color-fat: oklch(0.58 0.18 5);
+
+  /* What a food is marked as, each its own hue: clear of the accent, the four
+     data colours and danger, so none reads as one of those. */
+  --color-estimated: oklch(0.88 0.15 100);
+  --color-shared: oklch(0.79 0.14 155);
+  --color-one-off: oklch(0.8 0.13 48);
+  --color-hidden: oklch(0.78 0.12 325);
+
+  /* The dot beside an entry whose calories are mostly protein. */
+  --color-lean: oklch(0.78 0.15 150);
+
+  --color-danger: oklch(0.7 0.17 22);
+
+  --radius-card: 1.25rem;
+
+  /*
+   * Motion. Short, and only transform and opacity, which the browser can
+   * animate without redoing layout or paint. Nothing plays when a screen
+   * merely loads: content that fades in is content you wait for.
+   */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-sheet-in: sheet-in 200ms var(--ease-out) both;
+  --animate-sheet-out: sheet-out 140ms ease-in both;
+  --animate-fade-in: fade-in 150ms ease-out both;
+  --animate-fade-out: fade-out 140ms ease-in both;
+  --animate-toast-in: toast-in 200ms var(--ease-out) both;
+  --animate-entry-in: entry-in 500ms ease-out backwards;
+  --animate-row-out: row-out 130ms ease-in both;
+  --animate-drift: drift 4s ease-in-out infinite alternate;
+
+  @keyframes sheet-in {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes sheet-out {
+    to {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+  }
+  /* What you just logged starts out faint, so your eye lands on it. */
+  @keyframes entry-in {
+    from {
+      opacity: 0.15;
+    }
+  }
+  /* A name too long for its pill: there, a pause, and back. */
+  @keyframes drift {
+    0%,
+    15% {
+      transform: none;
+    }
+    85%,
+    100% {
+      transform: translateX(var(--drift));
+    }
+  }
+  @keyframes row-out {
+    to {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+  }
+}
+
+@layer theme {
+  :root {
+    color-scheme: dark;
+  }
+}
+
+html {
+  /* Room for the scrollbar whether or not there is one, so the column does
+     not shift sideways between a short screen and a long one, or when a
+     sheet stops the page scrolling. No effect on phones' overlay bars. */
+  scrollbar-gutter: stable;
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  /* Stop the whole page rubber-banding on iOS while sheets scroll, and stop
+     horizontal overscroll from becoming a browser back/forward gesture --
+     which drags the entire page, fixed tab bar included. */
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/**
+ * Areas with their own horizontal gesture. Declaring pan-y tells the browser
+ * this element scrolls vertically only, so it stops treating a sideways drag
+ * as page navigation and leaves the gesture to us.
+ */
+.swipe-area {
+  touch-action: pan-y;
+}
+
+/**
+ * Medium and tracked in. Space Grotesk is wide-set, and at heading sizes the
+ * default spacing lets the letters drift apart; 600 would be shouting.
+ */
+h1,
+h2 {
+  letter-spacing: -0.02em;
+  font-weight: 500;
+}
+
+/* While an entry is being dragged the page must hold still under it. The
+   touchmove handler does the real work; this is the belt to its braces. */
+html.dragging,
+html.dragging body {
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+}
+
+/* Digits all one width, so numbers hold still as they update. Safe on any
+   text: Space Grotesk has tabular figures of its own, so this changes the
+   digits and nothing else about a sentence. */
+.nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A figure standing on its own -- a total, an amount, a weight -- is set in
+   the mono, which makes it read as a measurement rather than prose. Only
+   ever the number itself and its unit: put on a whole sentence, the mono
+   reads as code. Pulled in a touch because a mono's spacing is set for code. */
+.figure {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+/**
+ * Anything you press gives a little under your thumb. Scale rather than a
+ * colour change because the colour is usually carrying meaning already.
+ */
+.press {
+  transition: transform 100ms ease-out;
+}
+.press:active {
+  transform: scale(0.97);
+  transition-duration: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

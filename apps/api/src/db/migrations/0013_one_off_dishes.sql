@@ -1,0 +1,1 @@
+ALTER TABLE "foods" ADD COLUMN "one_off" boolean DEFAULT false NOT NULL;
