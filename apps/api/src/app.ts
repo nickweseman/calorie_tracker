@@ -124,13 +124,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       // has no OAuth, it tried to parse a web page as metadata.
       const isData =
         req.url.startsWith('/api/') ||
+        req.url.startsWith('/assets/') ||
         req.url.startsWith('/.well-known/') ||
         req.url.startsWith('/oauth/') ||
         req.url.startsWith('/mcp') ||
         // Not a page, and the path an OAuth client guesses at when it cannot
         // find metadata. Answering it with the SPA is what turned a missing
         // endpoint into "couldn't register with Eats's sign-in service".
-        req.url.startsWith('/register');
+        req.url.startsWith('/register') ||
+        /\.(?:js|css|wasm|map|png|ico|webmanifest|woff2)(?:\?|$)/i.test(req.url);
       if (isData) return reply.status(404).send({ error: 'Not found' });
       return reply.sendFile('index.html');
     });
