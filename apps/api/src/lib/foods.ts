@@ -454,7 +454,7 @@ export async function companionFoods(
 ): Promise<FoodRow[]> {
   const mine = alias(logEntries, 'mine');
   const other = alias(logEntries, 'other');
-  const meals = sql<number>`count(distinct (${other.loggedOn}, ${other.meal}))`;
+  const meals = sql<number>`count(distinct (${other.loggedOn}, ${other.slotId}))`;
 
   const ranked = await db
     .select({ foodId: other.foodId })
@@ -464,7 +464,7 @@ export async function companionFoods(
       and(
         eq(other.userId, mine.userId),
         eq(other.loggedOn, mine.loggedOn),
-        eq(other.meal, mine.meal),
+        eq(other.slotId, mine.slotId),
       ),
     )
     .where(
@@ -527,7 +527,7 @@ const SUGGEST_DAYS = 90;
 export async function suggestionStats(
   db: Database,
   userId: string,
-  meal: Meal,
+  slotId: string,
   date: string,
   picked: string[] = [],
   limit = 40,
@@ -549,12 +549,12 @@ export async function suggestionStats(
 }> {
   // w is how much a day counts: 1 for yesterday, halving every half-life.
   const history = sql`
-    select food_id, logged_on, meal, created_at,
+    select food_id, logged_on, slot_id, created_at,
       power(0.5, (${date}::date - logged_on)::real / ${HALF_LIFE_DAYS})::real as w
     from log_entries
     where user_id = ${userId}
       and logged_on >= ${date}::date - ${SUGGEST_DAYS}::int
-      and logged_on <> ${date}::date`;
+      and logged_on < ${date}::date`;
   const logged = await db
     .selectDistinct({ id: foods.id, name: foods.name })
     .from(logEntries)
@@ -563,7 +563,7 @@ export async function suggestionStats(
       and(
         eq(logEntries.userId, userId),
         eq(logEntries.loggedOn, date),
-        eq(logEntries.meal, meal),
+        eq(logEntries.slotId, slotId),
         // A one-off has no history for anything to go with.
         eq(foods.oneOff, false),
       ),
@@ -594,8 +594,8 @@ export async function suggestionStats(
     recent_context_meals: number;
   }>(sql`
     with h as (${history}),
-    days as (select distinct logged_on, w from h where meal = ${meal}),
-    ctx as (select distinct logged_on, meal, w from h where food_id in (${ctxList}))
+    days as (select distinct logged_on, w from h where slot_id = ${slotId}::uuid),
+    ctx as (select distinct logged_on, slot_id, w from h where food_id in (${ctxList}))
     select
       (select count(*)::int from days) as meal_days,
       (select count(*)::int from ctx) as context_meals,
@@ -615,7 +615,7 @@ export async function suggestionStats(
     this_meal as (
       select food_id, logged_on, w,
         row_number() over (partition by logged_on order by created_at) = 1 as is_first
-      from h where meal = ${meal}
+      from h where slot_id = ${slotId}::uuid
     ),
     per_day as (
       select food_id, logged_on, max(w) as w, bool_or(is_first) as is_first
@@ -632,13 +632,13 @@ export async function suggestionStats(
     -- Each meal counts once however many context foods were in it, as in
     -- companionFoods: bread and butter together are one sandwich.
     ctx_meals as (
-      select distinct logged_on, meal from h where food_id in (${ctxList})
+      select distinct logged_on, slot_id from h where food_id in (${ctxList})
     ),
     together as (
       select food_id, count(*)::int as together, sum(w)::real as recent_together
       from (
-        select distinct h.food_id, h.logged_on, h.meal, h.w
-        from h join ctx_meals c on c.logged_on = h.logged_on and c.meal = h.meal
+        select distinct h.food_id, h.logged_on, h.slot_id, h.w
+        from h join ctx_meals c on c.logged_on = h.logged_on and c.slot_id = h.slot_id
       ) shared
       group by food_id
     )
@@ -1060,12 +1060,12 @@ export async function recentFoods(
   db: Database,
   userId: string,
   limit: number,
-  meal?: Meal,
+  slotId?: string,
 ): Promise<FoodRow[]> {
-  // When a meal is named, what you reach for at breakfast is almost never
-  // what you reach for at dinner, so anything you have logged to that meal
+  // When a meal slot is named, what you reach for at breakfast is almost never
+  // what you reach for at dinner, so anything you have logged to that slot
   // sorts above everything else -- each group still in recency order.
-  const inMeal = meal ? sql`meal = ${meal}` : sql`false`;
+  const inMeal = slotId ? sql`slot_id = ${slotId}::uuid` : sql`false`;
 
   const rows = await db
     .select({ food: foods })

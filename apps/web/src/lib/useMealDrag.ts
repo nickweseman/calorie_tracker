@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Meal } from '@eats/shared';
 
 /** Long enough not to fire while you are starting a scroll or a day swipe. */
 const LONG_PRESS_MS = 350;
@@ -12,30 +11,17 @@ const EDGE_SPEED = 12;
 export interface MealDragState {
   entryId: string;
   label: string;
-  from: Meal;
-  over: Meal | null;
+  from: string;
+  over: string | null;
 }
 
 /**
- * Drag an entry from one meal to another.
- *
- * Long press to pick up, rather than drag-on-touch: this list already spends
- * vertical movement on scrolling and horizontal on changing the day, so a
- * drag has to announce itself in time rather than compete with either. A
- * press that moves before it lands is a scroll and is abandoned.
- *
- * Nothing here is the only way to move an entry -- tapping one opens a sheet
- * with the meals as buttons. That is the path that works with a keyboard and
- * a screen reader; this is a shortcut over the top of it.
+ * Drag an entry from one meal slot to another.
  */
-export function useMealDrag(onDrop: (entryId: string, meal: Meal) => void) {
+export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
   const [state, setState] = useState<MealDragState | null>(null);
-  // Mirrored, so pointerup can read the current drag without putting side
-  // effects in a state updater -- those run twice under StrictMode, and
-  // dropping an entry twice would move it and then move it again.
   const live = useRef<MealDragState | null>(null);
-  // By section rather than by meal: snacks are several sections, one a sitting.
-  const sections = useRef(new Map<string, { meal: Meal; el: HTMLElement }>());
+  const sections = useRef(new Map<string, { slotId: string; el: HTMLElement }>());
   const dragged = useRef(false);
   // Where the finger is, and the label under it. Moved directly rather than
   // through state, so a drag does not render the whole day every frame.
@@ -69,25 +55,25 @@ export function useMealDrag(onDrop: (entryId: string, meal: Meal) => void) {
   }, []);
 
   const register = useCallback(
-    (key: string, meal: Meal) => (el: HTMLElement | null) => {
-      if (el) sections.current.set(key, { meal, el });
+    (key: string, slotId: string) => (el: HTMLElement | null) => {
+      if (el) sections.current.set(key, { slotId, el });
       else sections.current.delete(key);
     },
     [],
   );
 
   /** Measured live: the page can scroll under the finger while dragging. */
-  const mealAt = (y: number): Meal | null => {
-    for (const { meal, el } of sections.current.values()) {
+  const mealAt = (y: number): string | null => {
+    for (const { slotId, el } of sections.current.values()) {
       const r = el.getBoundingClientRect();
-      if (y >= r.top && y <= r.bottom) return meal;
+      if (y >= r.top && y <= r.bottom) return slotId;
     }
     return null;
   };
 
   const start = (
     e: React.PointerEvent,
-    entry: { id: string; label: string; meal: Meal },
+    entry: { id: string; label: string; slotId: string },
   ) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const startX = e.clientX;
@@ -108,7 +94,7 @@ export function useMealDrag(onDrop: (entryId: string, meal: Meal) => void) {
       document.documentElement.classList.remove('dragging');
     };
 
-    const hover = (over: Meal | null) => {
+    const hover = (over: string | null) => {
       if (live.current && live.current.over !== over) apply({ ...live.current, over });
     };
 
@@ -132,8 +118,8 @@ export function useMealDrag(onDrop: (entryId: string, meal: Meal) => void) {
       apply({
         entryId: entry.id,
         label: entry.label,
-        from: entry.meal,
-        over: entry.meal,
+        from: entry.slotId,
+        over: entry.slotId,
       });
       raf = requestAnimationFrame(creep);
     };
@@ -185,7 +171,7 @@ export function useMealDrag(onDrop: (entryId: string, meal: Meal) => void) {
     ghost,
     register,
     /** Spread onto the row that should be draggable. */
-    rowProps: (entry: { id: string; label: string; meal: Meal }) => ({
+    rowProps: (entry: { id: string; label: string; slotId: string }) => ({
       onPointerDown: (e: React.PointerEvent) => start(e, entry),
     }),
     /** True once per drag, so the click it ends with can be ignored. */

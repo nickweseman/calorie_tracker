@@ -50,6 +50,9 @@ if (typeof sessionStorage !== 'undefined') {
 const loadAdd = () => import('./routes/Add.tsx');
 const loadFoods = () => import('./routes/Foods.tsx');
 const loadTrends = () => import('./routes/Trends.tsx');
+const loadWeek = () => import('./routes/Week.tsx');
+const loadDefaults = () => import('./routes/Defaults.tsx');
+const loadFavorites = () => import('./routes/Favorites.tsx');
 
 /**
  * Fetched once the first screen has settled, so the first tap on a tab shows
@@ -62,13 +65,20 @@ function usePreloadedRoutes() {
     if (connection?.saveData) return;
     const timer = setTimeout(() => {
       // Failing here costs nothing: the tap loads it again, and reports it.
-      for (const load of [loadAdd, loadFoods, loadTrends]) load().catch(() => {});
+      for (const load of [loadAdd, loadFoods, loadTrends, loadWeek]) load().catch(() => {});
     }, 1500);
     return () => clearTimeout(timer);
   }, []);
 }
 
 const Add = lazyRoute(() => loadAdd().then((m) => ({ default: m.Add })));
+const Week = lazyRoute(() => loadWeek().then((m) => ({ default: m.Week })));
+const Defaults = lazyRoute(() =>
+  loadDefaults().then((m) => ({ default: m.Defaults })),
+);
+const Favorites = lazyRoute(() =>
+  loadFavorites().then((m) => ({ default: m.Favorites })),
+);
 const NewFood = lazyRoute(() =>
   import('./routes/NewFood.tsx').then((m) => ({ default: m.NewFood })),
 );
@@ -108,6 +118,11 @@ function Shell() {
           <Routes>
             <Route path="/" element={<Today />} />
             <Route path="/day/:date" element={<Today />} />
+            <Route path="/week" element={<Week />} />
+            <Route path="/week/:date" element={<Week />} />
+            <Route path="/defaults" element={<Defaults />} />
+            <Route path="/defaults/:slotId" element={<Defaults />} />
+            <Route path="/favorites" element={<Favorites />} />
             <Route path="/add" element={<Add />} />
             <Route path="/foods/new" element={<NewFood />} />
             {/* Same form, populated. */}

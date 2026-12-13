@@ -25,6 +25,7 @@ import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import { goals, users, weights } from '../db/schema.ts';
 import { goalOf, goalOn } from '../lib/log.ts';
+import { freezePastAutoEatenDefaults } from '../lib/planning.ts';
 import { listGrants, revokeGrant } from '../lib/oauth.ts';
 import {
   createToken,
@@ -45,6 +46,7 @@ const profileShape = z.object({
   useUsda: z.boolean(),
   useFatsecret: z.boolean(),
   agentHistory: z.boolean(),
+  defaultsAutoEaten: z.boolean(),
 });
 
 const weightShape = z.object({ measuredOn: dateKey, weightKg: z.number() });
@@ -70,6 +72,7 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       useUsda: row.useUsda,
       useFatsecret: row.useFatsecret,
       agentHistory: row.agentHistory,
+      defaultsAutoEaten: row.defaultsAutoEaten,
     };
   });
 
@@ -78,6 +81,18 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     { schema: { body: profileBody, response: { 200: profileShape } } },
     async (req) => {
       const user = await requireUser(req);
+      const [before] = await db
+        .select({ defaultsAutoEaten: users.defaultsAutoEaten })
+        .from(users)
+        .where(eq(users.id, user.id))
+        .limit(1);
+
+      // Turning auto-eaten defaults OFF applies from today onward: materialize
+      // past un-overridden days as eaten so history never disappears retroactively.
+      if (before?.defaultsAutoEaten === true && req.body.defaultsAutoEaten === false) {
+        await freezePastAutoEatenDefaults(db, user.id);
+      }
+
       const [row] = await db
         .update(users)
         .set(req.body)
@@ -95,6 +110,7 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         useUsda: row.useUsda,
         useFatsecret: row.useFatsecret,
         agentHistory: row.agentHistory,
+        defaultsAutoEaten: row.defaultsAutoEaten,
       };
     },
   );

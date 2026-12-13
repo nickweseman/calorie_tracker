@@ -115,7 +115,8 @@ describe('logging against the database', { skip }, () => {
     assert.equal(edited.statusCode, 200, edited.body);
 
     const day = (await call('GET', `/api/log?date=${today}`)).json();
-    const after = day.meals.snack.find((e: { id: string }) => e.id === entry.id);
+    const snackSlot = day.slots.find((s: { slug: string | null }) => s.slug === 'snack');
+    const after = snackSlot.entries.find((e: { id: string }) => e.id === entry.id);
     assert.equal(after.kcal, 175, 'past entries keep their snapshot');
     assert.equal(after.fiberG, 10);
     assert.equal(after.netCarbsG, 5);
@@ -143,7 +144,8 @@ describe('logging against the database', { skip }, () => {
       'proteinG',
     ]);
     assert.ok('netCarbsG' in day.totals);
-    const entry = day.meals.lunch[0];
+    const lunchSlot = day.slots.find((s: { slug: string | null }) => s.slug === 'lunch');
+    const entry = lunchSlot.entries[0];
     assert.deepEqual(Object.keys(entry).slice(0, 4), ['kcal', 'fatG', 'carbsG', 'proteinG']);
     assert.equal(day.missing.ironMg, 1, 'one entry did not know iron');
     assert.equal(day.totals.ironMg, null);
@@ -197,7 +199,9 @@ describe('logging against the database', { skip }, () => {
 
   it('records where each write came from', async () => {
     const day = (await call('GET', `/api/log?date=${today}`)).json();
-    const all = Object.values(day.meals).flat() as { origin: string; food: { name: string } }[];
+    const all = day.slots.flatMap(
+      (s: { entries: { origin: string; food: { name: string } }[] }) => s.entries,
+    ) as { origin: string; food: { name: string } }[];
     assert.equal(all.find((e) => e.food.name === 'Keto bar')?.origin, 'web');
     assert.equal(all.find((e) => e.food.name === 'Pad thai')?.origin, 'claude');
     const [dish] = await conn.db

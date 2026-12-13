@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { addDays, DAY_ZONE, toDateKey } from '@eats/shared';
+import { addDays, DAY_ZONE, dayOfWeek, toDateKey, weekDates, weekStart } from '@eats/shared';
 import { isEditableDay } from '../src/routes/mcp.ts';
 
 const at = (iso: string) => toDateKey(new Date(iso));
@@ -94,9 +94,31 @@ describe('the MCP edit window on Chicago days', () => {
     // 01:00Z on Dec 14 is still the evening of Dec 13 in Chicago.
     const today = at('2026-12-14T01:00:00Z');
     assert.equal(today, '2026-12-13');
-    assert.ok(isEditableDay('2026-12-13', today));
-    assert.ok(isEditableDay('2026-12-12', today));
-    assert.equal(isEditableDay('2026-12-14', today), false);
-    assert.equal(isEditableDay('2026-12-11', today), false);
+    assert.ok(isEditableDay('2026-12-13', false, today));
+    assert.ok(isEditableDay('2026-12-12', false, today));
+    assert.equal(isEditableDay('2026-12-14', false, today), false);
+    assert.equal(isEditableDay('2026-12-11', false, today), false);
+    assert.ok(isEditableDay('2026-12-11', true, today));
+    assert.equal(isEditableDay('2026-12-14', true, today), false);
+  });
+});
+
+describe('Sun–Sat week helpers', () => {
+  it('computes Sunday start and 7 days across month and year boundaries', () => {
+    // 2026-12-13 is a Sunday.
+    assert.equal(dayOfWeek('2026-12-13'), 0);
+    assert.equal(weekStart('2026-12-13'), '2026-12-13');
+    assert.equal(weekStart('2026-12-16'), '2026-12-13'); // Wednesday
+    assert.equal(weekStart('2026-12-19'), '2026-12-13'); // Saturday
+    assert.equal(weekStart('2026-12-20'), '2026-12-20'); // Next Sunday
+    assert.deepEqual(weekDates('2026-12-30'), [
+      '2026-12-27',
+      '2026-12-28',
+      '2026-12-29',
+      '2026-12-30',
+      '2026-12-31',
+      '2027-01-01',
+      '2027-01-02',
+    ]);
   });
 });

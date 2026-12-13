@@ -111,9 +111,9 @@ const STATUS = {
     color: 'text-one-off',
     d: 'M4 3v5a3 3 0 0 0 6 0V3M7 3v18M17 21v-7h-3V8c0-3 1.5-5 3-5z',
   },
-  // Books on a shelf: from a library everyone here uses.
+  // Books on a shelf: from a public nutrition database (FatSecret, USDA, Open Food Facts).
   shared: {
-    label: 'Shared',
+    label: 'Public',
     color: 'text-shared',
     d: 'M4 4v16M9 4v16M13.5 4.5l5 15M2.5 20h19',
   },

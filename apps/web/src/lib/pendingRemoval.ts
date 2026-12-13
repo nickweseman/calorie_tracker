@@ -1,4 +1,10 @@
-import { missingNutrients, sumNutrients, type DayResponse } from '@eats/shared';
+import {
+  goalRemaining,
+  missingNutrients,
+  sumNutrients,
+  type DayResponse,
+  type LogEntryResponse,
+} from '@eats/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { api } from './api.ts';
@@ -11,6 +17,9 @@ interface Pending {
   id: string;
   food: string;
   date: string;
+  fromDefault: boolean;
+  slotId: string;
+  defaultItemId: string | null;
   timer: ReturnType<typeof setTimeout>;
   /** The delete has been sent; too late to undo. */
   sent: boolean;
@@ -20,9 +29,8 @@ interface Pending {
  * Entries removed from the log but not yet deleted on the server.
  *
  * Removing hides the entry at once and deletes it only after UNDO_MS, so Undo
- * just cancels the timer. Nothing has to be recreated, which matters for a
- * one-off dish: the server drops the dish itself with its last entry.
- * Leaving the app sends the delete straight away instead of losing it.
+ * just cancels the timer. Works for both real entries and virtual default-meal
+ * items (which materialize on commit).
  */
 let pending: Pending[] = [];
 let client: QueryClient | null = null;
@@ -42,10 +50,18 @@ async function commit(p: Pending) {
   p.sent = true;
   emit();
   try {
-    await api.deleteEntry(p.id);
-    // Kept hidden until the refetched day no longer has it, so it doesn't
-    // flash back in between.
+    if (p.fromDefault && p.defaultItemId) {
+      await api.materializeDefaultItem({
+        slotId: p.slotId,
+        date: p.date,
+        defaultItemId: p.defaultItemId,
+        action: 'delete',
+      });
+    } else {
+      await api.deleteEntry(p.id);
+    }
     await client?.invalidateQueries({ queryKey: keys.day(p.date) });
+    void client?.invalidateQueries({ queryKey: ['summary'] });
     void client?.invalidateQueries({ queryKey: ['recent'] });
   } finally {
     pending = pending.filter((q) => q !== p);
@@ -55,7 +71,10 @@ async function commit(p: Pending) {
 
 export function removeEntry(
   qc: QueryClient,
-  entry: { id: string; food: { name: string } },
+  entry: Pick<
+    LogEntryResponse,
+    'id' | 'slotId' | 'fromDefault' | 'defaultItemId' | 'food'
+  >,
   date: string,
 ) {
   client = qc;
@@ -64,6 +83,9 @@ export function removeEntry(
     id: entry.id,
     food: entry.food.name,
     date,
+    fromDefault: entry.fromDefault,
+    slotId: entry.slotId,
+    defaultItemId: entry.defaultItemId,
     sent: false,
     timer: setTimeout(() => void commit(p), UNDO_MS),
   };
@@ -103,20 +125,29 @@ export function useHiddenOn(date: string): string {
   );
 }
 
-/** The day without the given entries, totals summed again. */
+/** The day without the given entries, eaten & planned totals summed again. */
 export function without(day: DayResponse, ids: string): DayResponse {
   const hide = new Set(ids.split(','));
-  const meals = Object.fromEntries(
-    Object.entries(day.meals).map(([m, list]) => [
-      m,
-      (list ?? []).filter((e) => !hide.has(e.id)),
-    ]),
-  ) as DayResponse['meals'];
-  const all = Object.values(meals).flatMap((l) => l ?? []);
+  const slots = day.slots.map((slot) => ({
+    ...slot,
+    entries: slot.entries.filter((e) => !hide.has(e.id)),
+  }));
+  const all = slots.flatMap((s) => s.entries);
+  const eaten = sumNutrients(all.filter((e) => e.status === 'eaten'));
+  const planned = sumNutrients(all);
   return {
     ...day,
-    meals,
-    totals: sumNutrients(all),
+    slots,
+    totals: planned,
+    eaten,
+    planned,
     missing: missingNutrients(all),
+    goal: day.goal
+      ? {
+          ...day.goal,
+          remaining: goalRemaining(day.goal.targets, planned),
+          eatenRemaining: goalRemaining(day.goal.targets, eaten),
+        }
+      : null,
   };
 }

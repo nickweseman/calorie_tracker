@@ -27,10 +27,6 @@ export const MACRO_META: Record<
 
 /**
  * Where a food's energy comes from, as one small strip.
- *
- * Split by calories rather than by grams: a gram of fat carries nine and a
- * gram of carbohydrate four, so grams would draw an oat as mostly carbohydrate
- * and an olive oil as mostly nothing.
  */
 export function MacroSplit({
   fatG,
@@ -83,27 +79,45 @@ export function MacroSplit({
 }
 
 /**
- * A track and how much of it is filled, with an optional min-bound tick for
- * range goals.
+ * Dual-layer progress meter: solid bar for eaten, translucent extension for
+ * planned total, plus optional min-bound tick for range goals.
  */
-function Meter({
-  fill,
+export function Meter({
+  eatenFill,
+  plannedFill,
   color,
   minMark,
   className,
 }: {
-  fill: number;
+  eatenFill: number;
+  plannedFill?: number | undefined;
   color: string;
   /** Fraction (0..1) where a range goal's minimum sits. */
   minMark?: number | undefined;
   className: string;
 }) {
+  const eatenClamped = Math.max(0, Math.min(eatenFill, 1));
+  const plannedClamped = Math.max(
+    eatenClamped,
+    Math.min(plannedFill ?? eatenFill, 1),
+  );
   return (
-    <span className={`bg-line relative block w-full overflow-hidden rounded-full ${className}`}>
+    <span
+      className={`bg-line relative block w-full overflow-hidden rounded-full ${className}`}
+    >
+      {plannedClamped > eatenClamped && (
+        <span
+          className="absolute inset-y-0 left-0 block w-full origin-left opacity-35 transition-transform duration-200 ease-(--ease-out)"
+          style={{
+            transform: `scaleX(${plannedClamped})`,
+            background: color,
+          }}
+        />
+      )}
       <span
-        className="block h-full w-full origin-left transition-transform duration-200 ease-(--ease-out)"
+        className="relative block h-full w-full origin-left transition-transform duration-200 ease-(--ease-out)"
         style={{
-          transform: `scaleX(${Math.max(0, Math.min(fill, 1))})`,
+          transform: `scaleX(${eatenClamped})`,
           background: color,
         }}
       />
@@ -118,7 +132,7 @@ function Meter({
   );
 }
 
-function goalSubtitle(goal: GoalTarget | null): string {
+export function goalSubtitle(goal: GoalTarget | null): string {
   if (!goal) return '\u00a0';
   if (goal.kind === 'range' && goal.min !== undefined) {
     return `${Math.round(goal.min)}–${Math.round(goal.amount)}`;
@@ -127,14 +141,41 @@ function goalSubtitle(goal: GoalTarget | null): string {
   return `≤ ${Math.round(goal.amount)}`;
 }
 
+/** Compact remaining figure for one macro tile against its goal. */
+function remainingChip(
+  value: number,
+  goal: GoalTarget | null,
+): { text: string; tone: 'muted' | 'danger' | 'ok' } | null {
+  if (!goal) return null;
+  if (goal.kind === 'range' && goal.min !== undefined) {
+    if (value > goal.amount) {
+      return { text: `+${Math.round(value - goal.amount)}`, tone: 'danger' };
+    }
+    if (value < goal.min) {
+      return { text: `${Math.round(goal.min - value)} min`, tone: 'muted' };
+    }
+    return { text: `${Math.round(goal.amount - value)} left`, tone: 'ok' };
+  }
+  if (goal.kind === 'target') {
+    const left = Math.round(goal.amount - value);
+    return left > 0
+      ? { text: `${left} to go`, tone: 'muted' }
+      : { text: 'met ✓', tone: 'ok' };
+  }
+  const left = Math.round(goal.amount - value);
+  return left < 0
+    ? { text: `+${Math.abs(left)}`, tone: 'danger' }
+    : { text: `${left} left`, tone: 'muted' };
+}
+
 /**
- * One macro: its name, how much, and a bar towards its target, limit, or range.
- * Passing a limit or range ceiling turns red; passing a target floor (like
- * protein 180+) is always fine.
+ * One macro tile: shows planned, eaten, and remaining side by side with a
+ * dual-layer meter towards its limit, target, or range.
  */
 function MacroTile({
   label,
-  value,
+  eaten,
+  planned,
   goal,
   scale,
   color,
@@ -145,25 +186,24 @@ function MacroTile({
   onSelect,
 }: {
   label: string;
-  value: number;
+  eaten: number;
+  planned: number;
   goal: GoalTarget | null;
-  /** What a full bar stands for: the goal max/amount, or the day's largest. */
   scale: number;
   color: string;
-  /** Decided by the caller instead, as calories are. */
   over?: boolean;
   unit?: string;
-  /** A second figure under the bar, such as total carbs. */
   note?: string | undefined;
   selected: boolean;
   onSelect: () => void;
 }) {
   const capped = goal?.kind === 'limit' || goal?.kind === 'range';
-  const over = overGiven ?? (Boolean(capped) && goal !== null && value > goal.amount);
+  const over = overGiven ?? (Boolean(capped) && goal !== null && planned > goal.amount);
   const minMark =
     goal?.kind === 'range' && goal.min !== undefined && scale > 0
       ? goal.min / scale
       : undefined;
+  const rem = remainingChip(planned, goal);
 
   return (
     <button
@@ -171,37 +211,58 @@ function MacroTile({
       onClick={onSelect}
       aria-pressed={selected}
       aria-label={
-        (goal === null
-          ? `${label}: ${round(value)} ${unit}`
-          : `${label}: ${round(value)} ${unit}, goal ${goalSubtitle(goal)} ${unit}`) +
+        `${label}: eaten ${round(eaten)} ${unit}, planned ${round(planned)} ${unit}` +
+        (goal ? `, goal ${goalSubtitle(goal)} ${unit}` : '') +
+        (rem ? `, ${rem.text}` : '') +
         (note ? `, ${note}` : '')
       }
-      className={`press min-w-0 rounded-xl px-2 py-2.5 text-left ${
+      className={`press min-w-0 rounded-xl px-1.5 py-2 text-left ${
         selected ? 'bg-raised' : ''
       }`}
     >
       <span
-        className={`block truncate text-[13px] ${selected ? 'text-ink' : 'text-muted'}`}
+        className={`block truncate text-[12px] font-medium ${selected ? 'text-ink' : 'text-muted'}`}
       >
         {label}
       </span>
-      <span
-        className={`figure mt-0.5 block text-[15px] leading-tight whitespace-nowrap ${
-          over ? 'text-danger' : 'text-ink'
-        }`}
-      >
-        {Math.round(value)}
-        <span className="text-faint text-[10px]"> {unit}</span>
-      </span>
-      <span className="figure text-faint mb-2 block truncate text-[10px]">
+      <span className="figure text-faint mb-1.5 block truncate text-[10px]">
         {goalSubtitle(goal)}
       </span>
       <Meter
-        fill={scale > 0 ? value / scale : 0}
+        eatenFill={scale > 0 ? eaten / scale : 0}
+        plannedFill={scale > 0 ? planned / scale : 0}
         color={over ? 'var(--color-danger)' : color}
         minMark={minMark}
-        className="h-1.5"
+        className="mb-2 h-1.5"
       />
+      <div className="figure space-y-0.5 text-[11px] leading-tight">
+        <div className="flex items-baseline justify-between gap-1">
+          <span className="text-faint text-[10px]">Plan</span>
+          <span className={`font-semibold ${over ? 'text-danger' : 'text-ink'}`}>
+            {Math.round(planned)}
+          </span>
+        </div>
+        <div className="flex items-baseline justify-between gap-1">
+          <span className="text-faint text-[10px]">Eaten</span>
+          <span className="text-muted">{Math.round(eaten)}</span>
+        </div>
+        {rem && (
+          <div className="flex items-baseline justify-between gap-1">
+            <span className="text-faint text-[10px]">Left</span>
+            <span
+              className={`truncate text-[10px] font-medium ${
+                rem.tone === 'danger'
+                  ? 'text-danger'
+                  : rem.tone === 'ok'
+                    ? 'text-accent'
+                    : 'text-muted'
+              }`}
+            >
+              {rem.text}
+            </span>
+          </div>
+        )}
+      </div>
       {note && (
         <span className="figure text-faint mt-1 block truncate text-[10px]">{note}</span>
       )}
@@ -211,43 +272,50 @@ function MacroTile({
 
 const MACROS = ['fatG', 'netCarbsG', 'proteinG'] as const;
 
+type MacroTotalsBag = {
+  kcal: number;
+  fatG: number;
+  carbsG: number;
+  proteinG: number;
+  netCarbsG: number;
+} & Partial<Record<NutrientKey, number | null>>;
+
 /**
  * Calories, fat, net carbs (with total carbs underneath) and protein, side by
- * side on one line, each with a bar towards its goal (limit, target, or range).
+ * side on one line, showing planned, eaten, and remaining for each macro.
  */
 export function DaySummary({
   totals,
+  eaten: eatenProp,
+  planned: plannedProp,
   goal,
   maintenance,
   focus,
   onFocus,
 }: {
-  totals: {
-    kcal: number;
-    fatG: number;
-    carbsG: number;
-    proteinG: number;
-    netCarbsG: number;
-  } & Partial<Record<NutrientKey, number | null>>;
+  totals: MacroTotalsBag;
+  eaten?: MacroTotalsBag | undefined;
+  planned?: MacroTotalsBag | undefined;
   goal: { targets: GoalTargets } | null;
-  /** What holds your weight steady; null when it cannot be worked out. */
   maintenance: number | null;
   focus: MacroFocus;
   onFocus: (focus: MacroFocus) => void;
 }) {
-  const kcal = Math.round(totals.kcal);
+  const planned = plannedProp ?? totals;
+  const eaten = eatenProp ?? totals;
+
+  const kcalPlan = Math.round(planned.kcal);
+  const kcalEaten = Math.round(eaten.kcal);
   const targets = goal?.targets ?? {};
-  const left = goalRemaining(targets, totals);
+  const left = goalRemaining(targets, planned);
   const kcalGoal = targets.kcal ?? null;
   const target = kcalGoal?.amount ?? null;
-  const remaining = target === null ? null : Math.round(target - kcal);
+  const remaining = target === null ? null : Math.round(target - kcalPlan);
   const overGoal =
     (kcalGoal?.kind === 'limit' || kcalGoal?.kind === 'range') &&
     target !== null &&
-    kcal > target;
+    kcalPlan > target;
 
-  // Carbs tile tracks Net Carbs; if the user only has an older `carbsG` goal,
-  // use it on the tile so nothing disappears before they edit their goals.
   const carbGoal = targets.netCarbsG ?? targets.carbsG ?? null;
   const usedCarbsFallback = !targets.netCarbsG && Boolean(targets.carbsG);
   const shownOnTiles = new Set<NutrientKey>([
@@ -258,7 +326,7 @@ export function DaySummary({
     ...(usedCarbsFallback ? (['carbsG'] as const) : []),
   ]);
   const others = NUTRIENTS.filter((n) => targets[n.key] && !shownOnTiles.has(n.key));
-  const overMaintenance = maintenance !== null && kcal > maintenance;
+  const overMaintenance = maintenance !== null && kcalPlan > maintenance;
   const alarmed = maintenance === null ? overGoal : overMaintenance;
 
   const macroGoals: Record<(typeof MACROS)[number], GoalTarget | null> = {
@@ -268,15 +336,20 @@ export function DaySummary({
   };
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       {kcalGoal && remaining !== null && (
-        <p className="figure flex flex-wrap justify-end gap-x-3 text-[12px]">
-          <span className={alarmed ? 'text-danger' : 'text-muted'}>
+        <p className="figure flex flex-wrap items-baseline justify-between gap-x-3 text-[12px]">
+          <span className="text-faint text-[11px]">
+            {kcalPlan !== kcalEaten
+              ? `${kcalEaten} eaten · ${kcalPlan} planned`
+              : `${kcalEaten} kcal eaten`}
+          </span>
+          <span className={alarmed ? 'text-danger font-medium' : 'text-muted font-medium'}>
             {kcalGoal.kind === 'range' && kcalGoal.min !== undefined
-              ? kcal < kcalGoal.min
-                ? `${Math.round(kcalGoal.min - kcal)} kcal to min`
-                : kcal > kcalGoal.amount
-                  ? `${Math.round(kcal - kcalGoal.amount)} over max`
+              ? kcalPlan < kcalGoal.min
+                ? `${Math.round(kcalGoal.min - kcalPlan)} kcal to min`
+                : kcalPlan > kcalGoal.amount
+                  ? `${Math.round(kcalPlan - kcalGoal.amount)} over max`
                   : `In range · ${remaining} left`
               : kcalGoal.kind === 'target'
                 ? remaining > 0
@@ -287,20 +360,21 @@ export function DaySummary({
                   : `${remaining} kcal left`}
           </span>
           {overGoal && maintenance !== null && (
-            <span className={overMaintenance ? 'text-danger' : 'text-faint'}>
+            <span className={`w-full text-right text-[11px] ${overMaintenance ? 'text-danger' : 'text-faint'}`}>
               {overMaintenance
-                ? `${kcal - maintenance} over maintenance`
-                : `${maintenance - kcal} under maintenance`}
+                ? `${kcalPlan - maintenance} over maintenance`
+                : `${maintenance - kcalPlan} under maintenance`}
             </span>
           )}
         </p>
       )}
-      <div className="-mx-2 grid grid-cols-4 gap-1">
+      <div className="-mx-1.5 grid grid-cols-4 gap-1">
         <MacroTile
           label="Calories"
-          value={kcal}
+          eaten={kcalEaten}
+          planned={kcalPlan}
           goal={kcalGoal}
-          scale={target ?? kcal}
+          scale={target ?? Math.max(kcalPlan, 1)}
           color="var(--color-mark)"
           over={alarmed}
           unit="kcal"
@@ -313,12 +387,13 @@ export function DaySummary({
             <MacroTile
               key={key}
               label={MACRO_META[key].label}
-              value={totals[key]}
+              eaten={eaten[key]}
+              planned={planned[key]}
               goal={g}
-              scale={g?.amount ?? Math.max(...MACROS.map((k) => totals[k]), 1)}
+              scale={g?.amount ?? Math.max(...MACROS.map((k) => planned[k]), 1)}
               color={MACRO_META[key].color}
               note={
-                key === 'netCarbsG' ? `tot ${Math.round(totals.carbsG)} g` : undefined
+                key === 'netCarbsG' ? `tot ${Math.round(planned.carbsG)} g` : undefined
               }
               selected={focus === key}
               onSelect={() => onFocus(key)}
@@ -330,18 +405,18 @@ export function DaySummary({
         <p className="figure text-faint flex flex-wrap gap-x-3 text-[11px]">
           {others.map((n) => {
             const t = targets[n.key]!;
-            const eaten = totals[n.key] ?? 0;
+            const val = planned[n.key] ?? 0;
             const r = left[n.key] ?? t.amount;
             const over = (t.kind === 'limit' || t.kind === 'range') && r < 0;
             return (
               <span key={n.key} className={over ? 'text-danger' : undefined}>
                 {n.label}{' '}
                 {t.kind === 'range' && t.min !== undefined
-                  ? eaten < t.min
-                    ? `${formatNutrient(n.key, t.min - eaten)} to min`
-                    : eaten > t.amount
-                      ? `${formatNutrient(n.key, eaten - t.amount)} over`
-                      : `in range (${formatNutrient(n.key, t.amount - eaten)} left)`
+                  ? val < t.min
+                    ? `${formatNutrient(n.key, t.min - val)} to min`
+                    : val > t.amount
+                      ? `${formatNutrient(n.key, val - t.amount)} over`
+                      : `in range (${formatNutrient(n.key, t.amount - val)} left)`
                   : t.kind === 'limit'
                     ? r < 0
                       ? `${formatNutrient(n.key, -r)} over`

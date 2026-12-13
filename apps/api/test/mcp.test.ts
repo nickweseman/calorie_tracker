@@ -158,8 +158,9 @@ describe('mcp tool arguments', () => {
     assert.ok(parsed.success);
   });
 
-  it('rejects a meal the app does not have', () => {
-    assert.ok(!logArgs.safeParse({ grams: 60, meal: 'brunch' }).success);
+  it('accepts custom meal slot names and rejects empty meal names', () => {
+    assert.ok(logArgs.safeParse({ grams: 60, meal: '4 PM Meal' }).success);
+    assert.ok(!logArgs.safeParse({ grams: 60, meal: '   ' }).success);
   });
 
   it('rejects portions that would poison the day total', () => {
@@ -292,32 +293,33 @@ describe('portion sizes from an agent', () => {
 describe('what an agent may edit', () => {
   const today = '2026-09-25';
 
-  it('allows today and yesterday', () => {
-    assert.ok(isEditableDay('2026-09-25', today));
-    assert.ok(isEditableDay('2026-09-24', today));
+  it('allows today and yesterday by default', () => {
+    assert.ok(isEditableDay('2026-09-25', false, today));
+    assert.ok(isEditableDay('2026-09-24', false, today));
   });
 
-  it('refuses anything older', () => {
-    // An agent correcting a mistake is working from what it remembers of the
-    // conversation. Past yesterday that is a guess, and a guess should not be
-    // allowed to rewrite a day.
+  it('refuses older days unless history is enabled, then allows them', () => {
     for (const old of ['2026-09-23', '2026-09-01', '2025-12-31']) {
-      assert.equal(isEditableDay(old, today), false, old);
+      assert.equal(isEditableDay(old, false, today), false, old);
+      assert.equal(isEditableDay(old, true, today), true, old);
     }
   });
 
-  it('refuses the future', () => {
-    assert.equal(isEditableDay('2026-09-26', today), false);
+  it('refuses the future even with history enabled', () => {
+    assert.equal(isEditableDay('2026-09-26', false, today), false);
+    assert.equal(isEditableDay('2026-09-26', true, today), false);
   });
 
   it('crosses a month boundary correctly', () => {
-    assert.ok(isEditableDay('2026-08-31', '2026-09-01'));
-    assert.equal(isEditableDay('2026-08-30', '2026-09-01'), false);
+    assert.ok(isEditableDay('2026-08-31', false, '2026-09-01'));
+    assert.equal(isEditableDay('2026-08-30', false, '2026-09-01'), false);
+    assert.ok(isEditableDay('2026-08-30', true, '2026-09-01'));
   });
 
   it('crosses a year boundary correctly', () => {
-    assert.ok(isEditableDay('2025-12-31', '2026-01-01'));
-    assert.equal(isEditableDay('2025-12-30', '2026-01-01'), false);
+    assert.ok(isEditableDay('2025-12-31', false, '2026-01-01'));
+    assert.equal(isEditableDay('2025-12-30', false, '2026-01-01'), false);
+    assert.ok(isEditableDay('2025-12-30', true, '2026-01-01'));
   });
 });
 

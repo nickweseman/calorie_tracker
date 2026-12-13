@@ -6,7 +6,9 @@ import {
   targetCalories,
   atwaterAgrees,
   bmr,
+  cmToFtIn,
   daysBetween,
+  ftInToCm,
   guessMeal,
   hasNutrition,
   kgToLb,
@@ -81,6 +83,21 @@ describe('kgToLb and lbToKg', () => {
     assert.equal(Math.round(lbToKg(185) * 100) / 100, 83.91);
     const kg = Math.round(lbToKg(185.4) * 10_000) / 10_000;
     assert.equal(Math.round(kgToLb(kg) * 10) / 10, 185.4);
+  });
+});
+
+describe('cmToFtIn and ftInToCm', () => {
+  it('converts feet and inches to cm and round-trips cleanly', () => {
+    assert.equal(ftInToCm(5, 10), 177.8);
+    assert.deepEqual(cmToFtIn(177.8), { feet: 5, inches: 10 });
+    assert.equal(ftInToCm(6, 0), 182.88);
+    assert.deepEqual(cmToFtIn(182.88), { feet: 6, inches: 0 });
+    assert.equal(ftInToCm(5, 11.5), 181.61);
+    assert.deepEqual(cmToFtIn(181.61), { feet: 5, inches: 11.5 });
+  });
+
+  it('carries 12.0 rounded inches up to the next foot', () => {
+    assert.deepEqual(cmToFtIn(182.8), { feet: 6, inches: 0 });
   });
 });
 

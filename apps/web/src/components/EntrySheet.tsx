@@ -1,12 +1,11 @@
 import {
   addDays,
-  MEALS,
   netCarbsPer100g,
   originLabel,
   round,
   toDateKey,
+  type EntryStatus,
   type LogEntryResponse,
-  type Meal,
 } from '@eats/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -14,21 +13,19 @@ import { Sheet } from './Sheet.tsx';
 import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, Toggle } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { removeEntry } from '../lib/pendingRemoval.ts';
-import { useLogMutations } from '../lib/queries.ts';
+import { useLogMutations, useMealSlots } from '../lib/queries.ts';
 
-/**
- * Correct a logged entry, or put a copy of it on another day.
- *
- * Changing the date moves the entry; Duplicate leaves the original where it is
- * and logs the same food again at the chosen day and meal -- which is the
- * quicker path for something eaten on several days running.
- */
 /** "15:05", in local time. */
 const clockOf = (iso: string) => {
   const d = new Date(iso);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
+/**
+ * Correct a logged or planned entry (including virtual default-meal items for
+ * this single day), mark planned -> eaten with optional gram edit, move to
+ * another slot or date (past or future), or duplicate it.
+ */
 export function EntrySheet({
   entry,
   date,
@@ -38,32 +35,27 @@ export function EntrySheet({
   date: string;
   onClose: () => void;
 }) {
-  // A food with no known weight is edited in servings: grams / 100.
   const byServing = entry.food.gramsUnknown ?? false;
   const [grams, setGrams] = useState(
     String(byServing ? round(entry.grams / 100, 2) : round(entry.grams)),
   );
   const [guessed, setGuessed] = useState(entry.gramsEstimated);
-  /** A new amount is taken as weighed, until you say it is not. */
   const changeGrams = (next: string) => {
     setGrams(next);
     setGuessed(false);
   };
-  const [meal, setMeal] = useState<Meal>(entry.meal);
+  const [slotId, setSlotId] = useState(entry.slotId);
+  const [status, setStatus] = useState<EntryStatus>(entry.status);
   const [loggedOn, setLoggedOn] = useState(entry.loggedOn);
-  // When it was eaten, as a time of day on the entry's day. Rarely exact --
-  // it is when it was logged until corrected -- but close is what is needed.
   const [time, setTime] = useState(() => clockOf(entry.eatenAt));
-  // Only sent when it would change something, so a stored time nobody
-  // touched is kept to the second.
   const retimed = time !== clockOf(entry.eatenAt) || loggedOn !== entry.loggedOn;
   const eatenAt =
     retimed && time ? new Date(`${loggedOn}T${time}`).toISOString() : undefined;
-  const { update, copy } = useLogMutations(date);
+
+  const slots = useMealSlots();
+  const { update, copy, materializeDefault } = useLogMutations(date);
   const qc = useQueryClient();
 
-  // Fetched for the portion chips and a live preview; the server recomputes
-  // the stored values from the food regardless.
   const food = useQuery({
     queryKey: ['food', entry.food.id],
     queryFn: () => api.food(entry.food.id),
@@ -71,13 +63,52 @@ export function EntrySheet({
 
   const typedValue = Number.parseFloat(grams.replace(',', '.'));
   const valid = Number.isFinite(typedValue) && typedValue > 0;
-  // Always grams from here on.
   const value = valid ? (byServing ? typedValue * 100 : typedValue) : 0;
   const factor = value / 100;
   const moved = loggedOn !== entry.loggedOn;
-  const busy = update.isPending || copy.isPending;
+  const busy = update.isPending || copy.isPending || materializeDefault.isPending;
 
-  const error = [update.error, copy.error].find((e) => e instanceof ApiError);
+  const error = [update.error, copy.error, materializeDefault.error].find(
+    (e) => e instanceof ApiError,
+  );
+
+  const saveEntry = (overrideStatus?: EntryStatus) => {
+    const nextStatus = overrideStatus ?? status;
+    if (entry.fromDefault && entry.defaultItemId) {
+      materializeDefault.mutate(
+        {
+          slotId: entry.slotId,
+          date,
+          defaultItemId: entry.defaultItemId,
+          action: overrideStatus === 'eaten' && value === entry.grams ? 'confirm' : 'update',
+          grams: value,
+          gramsEstimated: guessed,
+          status: nextStatus,
+          targetSlotId: slotId,
+          loggedOn,
+          eatenAt,
+        },
+        { onSuccess: onClose },
+      );
+      return;
+    }
+    update.mutate(
+      {
+        id: entry.id,
+        grams: value,
+        gramsEstimated: guessed,
+        slotId,
+        status: nextStatus,
+        loggedOn,
+        eatenAt,
+      },
+      { onSuccess: onClose },
+    );
+  };
+
+  const slotOptions = slots.data ?? [
+    { id: entry.slotId, name: entry.slotName, slug: null, sortOrder: 0, defaultTime: null, archivedAt: null },
+  ];
 
   return (
     <Sheet
@@ -91,9 +122,43 @@ export function EntrySheet({
       onClose={onClose}
     >
       <div className="space-y-4">
+        {entry.fromDefault && (
+          <p className="bg-surface text-muted rounded-xl px-3 py-2 text-[12px]">
+            From your default meal. Changes here apply to{' '}
+            <span className="text-ink font-medium">{date}</span> only — other days keep
+            the default.
+          </p>
+        )}
         {entry.origin !== 'web' && (
           <p className="text-faint -mt-2 text-[12px]">Logged via {originLabel(entry.origin)}</p>
         )}
+
+        <fieldset>
+          <legend className="text-muted mb-1.5 text-[13px] font-medium">Status</legend>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                ['eaten', 'Eaten'],
+                ['planned', 'Planned'],
+              ] as const
+            ).map(([s, label]) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setStatus(s)}
+                aria-pressed={status === s}
+                className={`min-h-11 rounded-lg border text-xs ${
+                  status === s
+                    ? 'border-accent bg-accent-soft text-accent font-medium'
+                    : 'border-line text-muted'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
         <Field
           label={byServing ? 'Servings' : 'Amount'}
           value={grams}
@@ -126,21 +191,21 @@ export function EntrySheet({
         />
 
         <fieldset>
-          <legend className="text-muted mb-1.5 text-[13px] font-medium">Meal</legend>
-          <div className="grid grid-cols-4 gap-1.5">
-            {MEALS.map((m) => (
+          <legend className="text-muted mb-1.5 text-[13px] font-medium">Meal slot</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {slotOptions.map((s) => (
               <button
-                key={m}
+                key={s.id}
                 type="button"
-                onClick={() => setMeal(m)}
-                aria-pressed={meal === m}
-                className={`min-h-11 rounded-lg border text-xs capitalize ${
-                  meal === m
+                onClick={() => setSlotId(s.id)}
+                aria-pressed={slotId === s.id}
+                className={`min-h-11 rounded-lg border px-3 text-xs ${
+                  slotId === s.id
                     ? 'border-accent bg-accent-soft text-accent font-medium'
                     : 'border-line text-muted'
                 }`}
               >
-                {m}
+                {s.name}
               </button>
             ))}
           </div>
@@ -151,25 +216,25 @@ export function EntrySheet({
             label="Date"
             type="date"
             value={loggedOn}
-            max={toDateKey()}
             onChange={(e) => setLoggedOn(e.target.value || entry.loggedOn)}
           />
           <Field
-            label="Eaten at"
+            label="Time"
             type="time"
             value={time}
             onChange={(e) => setTime(e.target.value)}
             className="w-28"
           />
-          <div className="col-span-2 -mt-1 flex gap-2">
+          <div className="col-span-2 -mt-1 flex flex-wrap gap-2">
             {[
               ['Yesterday', addDays(toDateKey(), -1)],
               ['Today', toDateKey()],
-            ].map(([label, value]) => (
+              ['Tomorrow', addDays(toDateKey(), 1)],
+            ].map(([label, v]) => (
               <button
                 key={label}
                 type="button"
-                onClick={() => setLoggedOn(value as string)}
+                onClick={() => setLoggedOn(v as string)}
                 className="border-line text-muted active:bg-surface rounded-full border px-3 py-1.5 text-[13px]"
               >
                 {label}
@@ -184,15 +249,19 @@ export function EntrySheet({
               [
                 ['kcal', Math.round(food.data.kcal100g * factor)],
                 ['fat', round(food.data.fat100g * factor)],
-                ['carbs', round(food.data.carbs100g * factor), round(netCarbsPer100g(food.data) * factor)],
+                [
+                  'net carbs',
+                  round(netCarbsPer100g(food.data) * factor),
+                  round(food.data.carbs100g * factor),
+                ],
                 ['protein', round(food.data.protein100g * factor)],
               ] as const
-            ).map(([label, v, net]) => (
+            ).map(([label, v, tot]) => (
               <div key={label}>
                 <dt className="text-faint text-[11px]">{label}</dt>
                 <dd className="text-ink text-sm font-medium">{v}</dd>
-                {net !== undefined && (
-                  <dd className="text-faint text-[10px]">net {net}</dd>
+                {tot !== undefined && (
+                  <dd className="text-faint text-[10px]">tot {tot}</dd>
                 )}
               </div>
             ))}
@@ -202,24 +271,29 @@ export function EntrySheet({
         {error instanceof ApiError && <ErrorNote>{error.message}</ErrorNote>}
 
         <div className="space-y-2">
+          {entry.status === 'planned' && (
+            <Button
+              className="w-full"
+              disabled={!valid || busy}
+              onClick={() => saveEntry('eaten')}
+            >
+              {busy ? 'Saving…' : 'Mark as eaten'}
+            </Button>
+          )}
+
           <Button
+            variant={entry.status === 'planned' ? 'ghost' : 'primary'}
             className="w-full"
             disabled={!valid || busy}
-            onClick={() =>
-              update.mutate(
-                {
-                  id: entry.id,
-                  grams: value,
-                  gramsEstimated: guessed,
-                  meal,
-                  loggedOn,
-                  eatenAt,
-                },
-                { onSuccess: onClose },
-              )
-            }
+            onClick={() => saveEntry()}
           >
-            {update.isPending ? 'Saving…' : moved ? 'Move entry' : 'Save changes'}
+            {busy
+              ? 'Saving…'
+              : moved
+                ? 'Move entry'
+                : entry.status === 'planned' && status === 'planned'
+                  ? 'Save plan'
+                  : 'Save changes'}
           </Button>
 
           <Button
@@ -232,9 +306,9 @@ export function EntrySheet({
                   foodId: entry.food.id,
                   grams: value,
                   gramsEstimated: guessed,
-                  meal,
+                  slotId,
+                  status,
                   loggedOn,
-                  // A copy is eaten when you say, or now.
                   ...(retimed && eatenAt ? { eatenAt } : {}),
                 },
                 { onSuccess: onClose },
@@ -244,7 +318,6 @@ export function EntrySheet({
             {copy.isPending ? 'Copying…' : 'Duplicate to this day and meal'}
           </Button>
 
-          {/* Goes at once; a notice offers Undo for a few seconds. */}
           <Button
             variant="danger"
             className="w-full"
@@ -254,7 +327,7 @@ export function EntrySheet({
               onClose();
             }}
           >
-            Remove from the log
+            {entry.fromDefault ? 'Remove from this day' : 'Remove from the log'}
           </Button>
         </div>
       </div>

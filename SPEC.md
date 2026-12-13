@@ -267,30 +267,30 @@ Run it for $0 if possible, on a public HTTPS address: the AI clients need it, an
 The app is done when every item is ticked.
 
 - [ ] Large food database (VeSync uses about 1 million Nutritionix foods)
-- [ ] Custom foods
-- [ ] Barcode scanning
+- [x] Custom foods
+- [x] Barcode scanning
 - [ ] AI photo scan of a meal
 - [ ] Saved recipes, with scaling
-- [ ] Log food for future days
-- [ ] Weigh food in grams and get calories and nutrients
+- [x] Log food for future days
+- [x] Weigh food in grams and get calories and nutrients
 - [ ] Units: g, oz, lb:oz, mL for water and milk
 - [ ] 19 nutrients with a goal on any of them
 - [ ] Daily, weekly and monthly reports
-- [ ] Body weight tracking with goals
+- [x] Body weight tracking with goals
 - [ ] Multiple user profiles
 - [ ] Share progress (export or a read-only link)
 - [ ] Apple Health sync (via Shortcut or native app)
 
 **Beats VeSync on**
 
-- [ ] Pre-planned meals with the day's totals visible immediately
-- [ ] Default meals per slot, so nothing needs copying forward (no 5-day copy limit)
+- [x] Pre-planned meals with the day's totals visible immediately
+- [x] Default meals per slot, so nothing needs copying forward (no 5-day copy limit)
 - [ ] Photo-and-discuss logging: talk a meal through with Claude, then log exactly what was agreed
 - [ ] Logging through Claude, Gemini and Muse
-- [ ] Net carbs (fiber and allulose subtracted)
+- [x] Net carbs (fiber and allulose subtracted)
 - [ ] Notes on entries and days
 - [ ] Weigh-ins that arrive without opening any app
-- [ ] Fast-food coverage
+- [x] Fast-food coverage
 
 ## Out of scope
 
@@ -306,7 +306,7 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 1. **Bluetooth feasibility on the always-on PC.** A standalone Python script (bleak) that scans for both Etekcity scales, identifies their models, and reads weights. Try the etekcity-esf551-ble library on the body scale and the published protocol on the food scale. If either fails, capture its traffic (nRF Connect, or an Android Bluetooth HCI log while VeSync is in use) and decode it. Exit: stable weights from both scales print on the PC, and the range from the PC to each scale is confirmed. If the PC can't reach a scale, decide on an ESP32 or Pi Zero 2 W near it. **Outcome 2026-12-13:** body scale (ESF-551) reads stable weigh-ins on the PC; the food scale can't be read from Windows (see Approved decisions), and its integration is on hold.
 2. **Core app.** Fork set up with US data sources, foods per 100 g, logging by grams, custom foods, goals, Today screen, net carbs. Exit: Nick logs a full day by hand on his phone. **Done 2026-12-13:** approved; body weight shown in lb, app branded **Body Tracker**.
 3. **Barcode.** Everything in the barcode section, plus nutrition-label reading by a vision API (moved here from phase 10; approved 2026-12-13). Exit: a week of groceries scans and logs without problems. **Done 2026-12-13:** approved; live ZXing-WASM scanner, multi-barcode + reassignment + scan history, Gemini vision label reader, copy-to-edit shared foods, iOS PWA safe-area polish, FatSecret-first search, range goals, Net Carbs primary, full-width Search bar.
-4. **Planning and default meals.** Planned vs eaten, week view, default meals per slot. Exit: defaults fill a month of days automatically and planned totals show on future days.
+4. **Planning and default meals.** Planned vs eaten, week view, default meals per slot. Exit: defaults fill a month of days automatically and planned totals show on future days. **Done 2026-12-13:** approved; planned vs. eaten entries + future-day totals, customizable meal slots, versioned default meals with single-day skip/override and auto-eaten setting, Sun–Sat week view, selective multi-day copy, favorite multi-item meals, 12-hour AM/PM times, height in ft/in, MCP earlier-day editing when enabled.
 5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home.
 6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day.
 7. **Live body weight.** The phase 1 script becomes a service that posts stable weigh-ins to the app; weight trends. Exit: stepping on the scale shows the weight in the app within seconds, with no phone involved.
@@ -333,6 +333,12 @@ Full reasoning in `docs/phase-0-plan.md`.
   - App is branded **Body Tracker** in the UI, PWA manifest, OAuth, MCP, and exports.
   - Removed eats' `"45 13 12"` weigh-first box beside Search on the Add screen so Search is full-width (continuous barcode scan still queues multi-item scans into the plate bar).
   - Vision nutrition-label reader uses `GEMINI_API_KEY` (`gemini-3.5-flash`) or `ANTHROPIC_API_KEY` (whichever is set in `.env`; Nick configured free-tier `GEMINI_API_KEY`).
+- **Phase 4 planning & UX decisions (2026-12-13):**
+  - When `defaultsAutoEaten` is ON (default), virtual default meals count as `eaten` on today and past days, and stay `planned` on future days (`date > today`) until that day arrives.
+  - Week view runs **Sunday–Saturday** (`America/Chicago`).
+  - Favorite (saved) multi-item meals built early in Phase 4 (`saved_meals`, `saved_meal_items`) so multi-component meals can be saved from a day and applied/planned across multiple days in one step.
+  - All clocks and times app-wide use **12-hour AM/PM**; height is entered in **feet & inches** (stored as `height_cm`); Foods defaults to **Most used** descending and calls external database foods **Public** (instead of Shared).
+  - When `agentHistory` (**Read & edit earlier days**) is turned on in Settings, MCP tools can both read and edit older days (future days stay blocked).
 
 ## Open questions
 

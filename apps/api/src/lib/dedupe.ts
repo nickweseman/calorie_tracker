@@ -1,7 +1,17 @@
 import type { BulkFoodsBody, BulkFoodsResponse, FoodSource } from '@eats/shared';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Database, Executor } from '../db/client.ts';
-import { foodHides, foods, foodServings, foodViews, logEntries } from '../db/schema.ts';
+import {
+  defaultMealItems,
+  defaultMeals,
+  foodHides,
+  foods,
+  foodServings,
+  foodViews,
+  logEntries,
+  savedMealItems,
+  savedMeals,
+} from '../db/schema.ts';
 import { SHARED_SOURCES, visibleTo } from './foods.ts';
 
 /**
@@ -146,6 +156,32 @@ export async function mergeFoods(
         .set({ foodId: targetId })
         .where(and(eq(logEntries.foodId, sourceId), eq(logEntries.userId, userId)))
         .returning({ id: logEntries.id });
+      const userDefaultIds = tx
+        .select({ id: defaultMeals.id })
+        .from(defaultMeals)
+        .where(eq(defaultMeals.userId, userId));
+      await tx
+        .update(defaultMealItems)
+        .set({ foodId: targetId })
+        .where(
+          and(
+            eq(defaultMealItems.foodId, sourceId),
+            inArray(defaultMealItems.defaultMealId, userDefaultIds),
+          ),
+        );
+      const userSavedIds = tx
+        .select({ id: savedMeals.id })
+        .from(savedMeals)
+        .where(eq(savedMeals.userId, userId));
+      await tx
+        .update(savedMealItems)
+        .set({ foodId: targetId })
+        .where(
+          and(
+            eq(savedMealItems.foodId, sourceId),
+            inArray(savedMealItems.savedMealId, userSavedIds),
+          ),
+        );
       await tx
         .insert(foodViews)
         .values({ userId, foodId: targetId })
@@ -164,6 +200,32 @@ export async function mergeFoods(
       .set({ foodId: targetId })
       .where(and(eq(logEntries.foodId, sourceId), eq(logEntries.userId, userId)))
       .returning({ id: logEntries.id });
+    const userDefaultIds = tx
+      .select({ id: defaultMeals.id })
+      .from(defaultMeals)
+      .where(eq(defaultMeals.userId, userId));
+    await tx
+      .update(defaultMealItems)
+      .set({ foodId: targetId })
+      .where(
+        and(
+          eq(defaultMealItems.foodId, sourceId),
+          inArray(defaultMealItems.defaultMealId, userDefaultIds),
+        ),
+      );
+    const userSavedIds = tx
+      .select({ id: savedMeals.id })
+      .from(savedMeals)
+      .where(eq(savedMeals.userId, userId));
+    await tx
+      .update(savedMealItems)
+      .set({ foodId: targetId })
+      .where(
+        and(
+          eq(savedMealItems.foodId, sourceId),
+          inArray(savedMealItems.savedMealId, userSavedIds),
+        ),
+      );
 
     // Only the owner can have seen their own custom food, so carrying the
     // view across is one row. Views are keyed on (user, food), and the user
@@ -247,7 +309,7 @@ export async function bulkFoods(
   if (body.action === 'delete') {
     // Table names spelled out, as Drizzle leaves hand-written column
     // references unqualified.
-    const logged = sql`exists (select 1 from log_entries le where le.food_id = foods.id)`;
+    const logged = sql`(exists (select 1 from log_entries le where le.food_id = foods.id) or exists (select 1 from default_meal_items dmi where dmi.food_id = foods.id) or exists (select 1 from saved_meal_items smi where smi.food_id = foods.id))`;
     return db.transaction(async (tx) => {
       const deleted = await tx
         .delete(foods)

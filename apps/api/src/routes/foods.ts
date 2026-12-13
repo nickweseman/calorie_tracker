@@ -44,7 +44,8 @@ const MERGE_ERRORS: Record<MergeFailure, [400 | 404, string]> = {
       'Open Food Facts, USDA or FatSecret can be kept, not removed.',
   ],
 };
-import { foods, foodServings, logEntries } from '../db/schema.ts';
+import { defaultMealItems, foods, foodServings, logEntries, savedMealItems } from '../db/schema.ts';
+import { resolveSlot } from '../lib/planning.ts';
 import {
   assignBarcodeToFood,
   barcodesOf,
@@ -162,16 +163,26 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     '/recent',
     {
       schema: {
-        querystring: z.object({ meal: mealSchema.optional() }),
+        querystring: z.object({
+          slotId: z.uuid().optional(),
+          meal: mealSchema.optional(),
+        }),
         response: { 200: z.array(foodResponse) },
       },
     },
     async (req) => {
       const user = await requireUser(req);
+      const slot =
+        req.query.slotId || req.query.meal
+          ? await resolveSlot(db, user.id, {
+              slotId: req.query.slotId,
+              meal: req.query.meal,
+            })
+          : null;
       return forPicking(
         db,
         user.id,
-        await recentFoods(db, user.id, 30, req.query.meal),
+        await recentFoods(db, user.id, 30, slot?.id),
       );
     },
   );
@@ -220,11 +231,23 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .select({ n: sql<number>`count(*)::int` })
         .from(logEntries)
         .where(eq(logEntries.foodId, food.id));
-      if (n > 0) {
+      const [{ dm } = { dm: 0 }] = await db
+        .select({ dm: sql<number>`count(*)::int` })
+        .from(defaultMealItems)
+        .where(eq(defaultMealItems.foodId, food.id));
+      const [{ sm } = { sm: 0 }] = await db
+        .select({ sm: sql<number>`count(*)::int` })
+        .from(savedMealItems)
+        .where(eq(savedMealItems.foodId, food.id));
+      if (n > 0 || dm > 0 || sm > 0) {
         return reply.status(409).send({
           error:
-            `It is on your log ${n === 1 ? 'once' : `${n} times`}, so it stays. ` +
-            'If it duplicates another food, merge it into that one under Duplicate foods.',
+            n > 0
+              ? `It is on your log ${n === 1 ? 'once' : `${n} times`}, so it stays. ` +
+                'If it duplicates another food, merge it into that one under Duplicate foods.'
+              : dm > 0
+                ? 'It is part of a default meal, so it stays. Remove it from your default meals or merge it first.'
+                : 'It is part of a favorite meal, so it stays. Remove it from your favorite meals or merge it first.',
         });
       }
       await db.delete(foods).where(eq(foods.id, food.id));
@@ -256,8 +279,19 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req) => {
       const user = await requireUser(req);
-      const { meal, date, with: picked } = req.query;
-      const stats = await suggestionStats(db, user.id, meal, date, picked);
+      const { slotId, meal, date, with: picked } = req.query;
+      const slot = await resolveSlot(db, user.id, { slotId, meal });
+      if (!slot) {
+        return {
+          mealDays: 0,
+          context: [],
+          contextMeals: 0,
+          recentMealDays: 0,
+          recentContextMeals: 0,
+          foods: [],
+        };
+      }
+      const stats = await suggestionStats(db, user.id, slot.id, date, picked);
       const ids = stats.foods.map((f) => f.id);
       const rows = ids.length
         ? await db

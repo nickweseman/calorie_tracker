@@ -66,23 +66,74 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        search, range goals (`min–max`) + Net Carbs as primary Carbs metric/goal, and full-width Search
        bar on Add screen (weigh-first input removed; continuous scan still uses the plate queue)
        (`114da6e`).
-- **Next — Phase 4 (Planning and default meals): NOT STARTED.**
-  - Scope from `SPEC.md` (Meal planning + Default meals + Customizable meal slots):
-    1. **Planned vs. eaten entries:** every entry is `planned` or `eaten`. Planned entries count toward
-       the day's planned totals immediately, including on future dates.
-    2. **Today / Day view:** show planned, eaten, and remaining side by side (in order: calories, fat,
-       net carbs/carbs, protein), with one-tap mark planned → eaten (optionally editing grams first).
-    3. **Week view:** show each day's planned/eaten totals against goals (supporting target/limit/range).
-    4. **Default meals per meal slot:** customizable meal slots (Nick often eats one meal around 4 PM —
-       don't lock to fixed breakfast/lunch/dinner); set a default for any slot that fills every day
-       automatically with no date limit; changing a default applies from an effective date forward
-       (past days keep what they had); single-day override or skip without changing the default;
-       user setting for whether defaults count as eaten automatically (on by default) or stay planned
-       until confirmed; copy a meal or day to any date range for one-offs.
-  - **Exit criterion:** defaults fill a month of days automatically and planned totals show on future days.
-  - **Current baseline:** latest migration is `0019_barcodes_and_scans.sql` (next is `0020_...`),
-    280 tests passing (`npm test` connects to local Postgres 17), `npm run typecheck` and `npm run build`
-    clean.
+- **Phase 4 (Planning and default meals): DONE, approved 2026-12-13.**
+  - Completed and pushed:
+    1. **Schema & migrations (`0020_planning_and_defaults.sql`, `0021_drop_legacy_meal.sql`, `0022_favorite_meals.sql`):**
+       added `meal_slots` (user-customizable slots, backfilled with Breakfast/Lunch/Dinner/Snacks for
+       existing users and replacing `log_entries.meal` enum with `slot_id` FK), `log_entries.status`
+       (`planned | eaten`), `users.defaults_auto_eaten` (default `true`), append-only `default_meals` +
+       `default_meal_items` (full 18 snapshotted nutrients), `default_meal_overrides` (`skip | override`),
+       and `saved_meals` + `saved_meal_items` for reusable multi-component favorite meals.
+    2. **Backend planning engine (`apps/api/src/lib/planning.ts`, `routes/planning.ts`):** CRUD + reorder
+       for `/api/meal-slots`, effective-dated `/api/default-meals`, virtual day & date-range resolution
+       (`resolveDay`, `daySummariesWithDefaults`) filling unlimited future days automatically, single-day
+       skip/restore, materialize-on-edit/confirm/delete, one-tap slot confirm, past-day freeze when
+       toggling `defaultsAutoEaten` off, selective unlimited-range copy (`POST /api/log/copy` with
+       `entryIds`), and CRUD + multi-day apply for `/api/saved-meals` (`POST /api/saved-meals/:id/apply`).
+       Updated `export.ts` (formatVersion 4), `dedupe.ts`/`foods.ts` (FK-safe merge/delete across default
+       and saved meal items), and `mcp.ts` (slot resolution + `status` + `agentHistory` enabling reading
+       AND editing older days).
+    3. **Frontend planning UI:** dual-layer eaten+planned meters & **Plan / Eaten / Left** day summary
+       (`Macros.tsx`), unlocked future-date navigation + `Day | Week` switch + `Meals` hub + one-tap
+       `✓ Eat` (`Today.tsx`), **Sun–Sat** `Week.tsx` planner, `Defaults.tsx` & `Favorites.tsx` +
+       `FavoriteMealSheets.tsx` (save a multi-item meal from Today and immediately plan it across
+       multiple days; also accessible from `Add.tsx`), selective `CopySheet.tsx` (pick specific meals or
+       items + presets up to 30 days or custom range), and `MealSlotsCard` in `Settings.tsx`.
+    4. **Phone-test polish:** 12-hour AM/PM clocks app-wide (`formatTime12h` / `formatMinutes12h` in
+       `labels.ts`), fast-food `gramsUnknown` → gram-weight conversion (`Add gram weight` in
+       `FoodPicker.tsx`, `Per serving` lock until serving weight is entered in `NewFood.tsx`), height in
+       ft & inches (`cmToFtIn`/`ftInToCm` in `nutrition.ts`, `ProfileCard` in `Settings.tsx`), clearer
+       **Secret phrases** UI + removed redundant `Data sources` card (`Settings.tsx`), Foods default sort
+       changed to **Most used** descending and external foods relabeled **Public** (`Foods.tsx`, `ui.tsx`).
+- **Next — Phase 5 (Hosting) + Phase 6 (AI access): READY TO START.**
+  - **Current baseline (2026-12-13):** latest migration is `0022_favorite_meals.sql` (next is `0023_...`),
+    `npm run db:generate` reports no changes, **291 tests passing** (`npm test` requires `BypassSandbox: true`
+    for local Postgres 17 on `127.0.0.1:5432`), `npm run typecheck` and `npm run build` clean.
+  - **Note on combining Phase 5 & Phase 6:** Nick is setting up Cloudflare DNS / Tunnel for
+    `nickweseman.com` in parallel and asked about combining Phase 5 + Phase 6. Recommended order in the
+    next session:
+    - **Phase 5 (Hosting — commit first):**
+      1. Set up Body Tracker as a permanent Windows auto-start background service / Windows Scheduled Task
+         (`Author: _Nick`, running `node --env-file-if-exists=.env apps/api/src/index.ts` with `WEB_DIST`
+         set to `apps/web/dist`, restarting on failure) so it no longer depends on an agent session.
+      2. Connect Nick's Cloudflare Tunnel (`cloudflared`) on his chosen `nickweseman.com` subdomain →
+         `http://127.0.0.1:3000`, set `PUBLIC_URL=https://<subdomain>.nickweseman.com` in `.env` (never
+         commit tunnel credentials or `.env`), and verify HTTPS + OAuth discovery (`/.well-known/...`).
+         **Reminder:** do NOT modify or reset Tailscale port 443 (`127.0.0.1:8000` is a separate app).
+      3. Automated nightly `pg_dump` backup script + Windows Scheduled Task (`Author: _Nick`) keeping
+         at least 14 days of backups (git-ignored directory).
+      4. Re-add the iPhone Home Screen PWA on the permanent `nickweseman.com` URL and verify it works
+         away from home (cellular).
+    - **Phase 6 (AI access — can build in parallel while Cloudflare propagates, test once HTTPS is live):**
+      1. Already present from eats + Phases 2–4: Streamable HTTP `/mcp`, OAuth 2.1 + PKCE + DCR, secret
+         phrases, `origin`, `search_foods`, `get_food`, `lookup_barcode`, `log_food`, `log_dish`,
+         `get_day`, `get_days`, `get_goals`, `set_goals`, `move_entry`, `delete_entry`, `set_portions`,
+         `find_duplicates`, `merge_foods`, and `agentHistory` read+edit older days.
+      2. Still needed for Phase 6 (`SPEC.md` → AI assistant access):
+         - **`log_meal` tool** for the "push it" conversational workflow (logs a whole multi-item meal in
+           one call with food IDs or explicit macros, no recalculation, returns saved items + day's new
+           totals in canonical order: calories, fat, carbs/net carbs, protein).
+         - **Update MCP schemas for Phase 4 features:** remove the legacy `enum: [...MEALS]` restriction
+           from `log_food`, `log_dish`, `move_entry` `inputSchema.properties.meal` so agents can use
+           custom meal slots; add `list_meal_slots`, `list_saved_meals`, `log_saved_meal`, and
+           `update_entry` (or confirm `move_entry` covers it), plus `status` (`planned | eaten`) in tool
+           schemas.
+         - **Weight tools (`log_weight`, `get_weight_trend`):** confirm with Nick before enabling, since
+           `SPEC.md` lists them while eats' original guardrail hid weight from agents.
+         - **REST API with API-key auth + OpenAPI spec** (for Meta Muse custom connectors, scripts, and
+           the Phase 7 scale listener).
+         - **End-to-end verification** over the live Cloudflare HTTPS URL with Claude, Gemini, and Meta
+           Muse.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
@@ -98,23 +149,25 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   the schema, nutrition math, sources or goals.** `docs/eats-upstream-README.md`: eats' original README.
 - npm workspaces (package names still `@eats/*`):
   - `packages/shared/src/`: `nutrients.ts` (THE nutrient list + math; order is the macro order),
-    `goals.ts` (target/limit/range goal math & canonical ordering), `nutrition.ts` (TDEE, lb/kg, dates),
-    `days.ts` (America/Chicago date keys), `origin.ts`, `schemas.ts` (zod request/response schemas),
-    `search.ts`, `suggest.ts`.
+    `goals.ts` (target/limit/range goal math & canonical ordering), `nutrition.ts` (TDEE, lb/kg, ft+in/cm,
+    slot guessing), `days.ts` (America/Chicago date keys & Sun–Sat week helpers), `origin.ts`,
+    `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`.
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0019_barcodes_and_scans`),
-    `lib/` (foods, log, sources, usda, fatsecret, off, label, oauth, tokens, dedupe),
-    `routes/` (REST under `/api`, `mcp.ts` at `/mcp`, `oauth.ts`).
-  - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Add, NewFood, Foods, Trends,
-    Settings, Login; `components/` including `BarcodeScanner.tsx`, `FoodPicker.tsx`, `Macros.tsx`,
-    `DayTimeline.tsx`; `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill).
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0022_favorite_meals`),
+    `lib/` (foods, log, planning, sources, usda, fatsecret, off, label, oauth, tokens, dedupe),
+    `routes/` (REST under `/api`, `planning.ts`, `mcp.ts` at `/mcp`, `oauth.ts`).
+  - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Week, Defaults, Favorites, Add,
+    NewFood, Foods, Trends, Settings, Login; `components/` including `BarcodeScanner.tsx`,
+    `FoodPicker.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
+    `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill, `lib/labels.ts` 12-hour AM/PM
+    formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
     against the local Postgres dev DB with throwaway users).
 - `listener/`: Python Bluetooth scripts (Phase 1; the Phase 7 scale service later). Own `requirements.txt`.
 
 ## Rules from the spec (do not regress)
 - **Macro order is always calories, fat, carbs, protein** — UI, REST, MCP responses, export, everything.
-- **Food is stored per 100 g;** servings are a layer on top. Grams are the primary input. Body weight in lb.
+- **Food is stored per 100 g;** servings are a layer on top. Grams are the primary input. Body weight in lb (stored kg); height in ft & in (stored cm); times in 12-hour AM/PM.
 - **Log entries snapshot nutrients** at logging time; editing a food never changes past days.
 - **Goals are append-only** with an effective-from date. Default meals likewise apply from a date forward.
 - **Unknown nutrients are null, never 0.**

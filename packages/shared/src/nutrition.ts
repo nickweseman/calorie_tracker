@@ -9,6 +9,19 @@ import { addDays, toDateKey } from './days.ts';
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
 export type Meal = (typeof MEALS)[number];
 
+export const ENTRY_STATUSES = ['planned', 'eaten'] as const;
+export type EntryStatus = (typeof ENTRY_STATUSES)[number];
+
+export const DEFAULT_OVERRIDE_MODES = ['skip', 'override'] as const;
+export type DefaultOverrideMode = (typeof DEFAULT_OVERRIDE_MODES)[number];
+
+export const SEED_MEAL_SLOTS = [
+  { slug: 'breakfast', name: 'Breakfast', sortOrder: 0, defaultTime: '08:00' },
+  { slug: 'lunch', name: 'Lunch', sortOrder: 1, defaultTime: '12:00' },
+  { slug: 'dinner', name: 'Dinner', sortOrder: 2, defaultTime: '18:00' },
+  { slug: 'snack', name: 'Snacks', sortOrder: 3, defaultTime: null },
+] as const;
+
 export const SEXES = ['male', 'female'] as const;
 export type Sex = (typeof SEXES)[number];
 
@@ -63,6 +76,19 @@ export const KG_PER_LB = 0.45359237;
 /** Body weight is stored in kg (what the scale reports) and shown in lb. */
 export const kgToLb = (kg: number): number => kg / KG_PER_LB;
 export const lbToKg = (lb: number): number => lb * KG_PER_LB;
+
+/** Exact international inch: 1 in = 2.54 cm. */
+export const CM_PER_INCH = 2.54;
+/** Height is stored in cm (for Mifflin-St Jeor) and shown in feet & inches. */
+export function cmToFtIn(cm: number): { feet: number; inches: number } {
+  const totalInches = round(cm / CM_PER_INCH, 1);
+  const feet = Math.floor(totalInches / 12);
+  const inches = round(totalInches - feet * 12, 1);
+  if (inches >= 12) return { feet: feet + 1, inches: 0 };
+  return { feet, inches };
+}
+export const ftInToCm = (feet: number, inches: number): number =>
+  round((feet * 12 + inches) * CM_PER_INCH, 2);
 
 /** Calories implied by the macros, per the Atwater factors. */
 export function kcalFromMacros(
@@ -209,6 +235,42 @@ export function guessMeal(now = new Date()): Meal {
   if (minute >= 12 * 60 && minute < 13 * 60 + 30) return 'lunch';
   if (minute >= 17 * 60 + 30 && minute < 18 * 60 + 30) return 'dinner';
   return 'snack';
+}
+
+/** Parse "HH:MM" into minutes since midnight, or null if invalid/absent. */
+export function timeToMinutes(hhmm: string | null | undefined): number | null {
+  if (!hhmm) return null;
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/**
+ * Pick the most likely active meal slot for the current time of day.
+ * Prefers the slot whose defaultTime is closest to `now` (falling back to the
+ * first slot if none have a defaultTime set).
+ */
+export function guessSlot<
+  T extends { id: string; defaultTime: string | null; slug?: string | null },
+>(slots: readonly T[], now = new Date()): T | undefined {
+  if (slots.length === 0) return undefined;
+  if (slots.length === 1) return slots[0];
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  let best: T | undefined;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const s of slots) {
+    const m = timeToMinutes(s.defaultTime);
+    if (m === null) continue;
+    const dist = Math.abs(nowMin - m);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = s;
+    }
+  }
+  return best ?? slots[0];
 }
 
 /* ------------------------------------------------------- weight projection --- */

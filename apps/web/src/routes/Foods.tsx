@@ -31,8 +31,8 @@ const FILTERS: { key: Filter; label: string; keep: (f: MyFoodResponse) => boolea
       label: 'Unused',
       keep: (f) => !f.hidden && !isShared(f) && f.entries === 0,
     },
-    // From USDA, FatSecret or Open Food Facts: can be put away or merged, not changed.
-    { key: 'shared', label: 'Shared', keep: (f) => !f.hidden && isShared(f) },
+    // From USDA, FatSecret or Open Food Facts: can be hidden or merged, not changed in place.
+    { key: 'shared', label: 'Public', keep: (f) => !f.hidden && isShared(f) },
     // Put away: kept for the days that point at them, out of every picker.
     { key: 'hidden', label: 'Hidden', keep: (f) => f.hidden },
   ];
@@ -50,7 +50,6 @@ const SORTS: {
   label: string;
   compare: (a: MyFoodResponse, b: MyFoodResponse) => number;
 }[] = [
-  { key: 'name', label: 'Name', compare: byName },
   {
     key: 'most',
     label: 'Most used',
@@ -66,6 +65,7 @@ const SORTS: {
       (a.lastLoggedOn ?? '').localeCompare(b.lastLoggedOn ?? '') ||
       byName(a, b),
   },
+  { key: 'name', label: 'Name', compare: byName },
 ];
 
 /** Every word of the query somewhere in the name or brand, as on Add. */
@@ -121,8 +121,8 @@ export function Foods() {
     () => localStorage,
   );
   const [sort, setSort] = useRemembered<Sort>(
-    'eats.foods.sort',
-    'name',
+    'eats.foods.sort.v2',
+    'most',
     () => localStorage,
   );
   const [query, setQuery] = useRemembered('eats.foods.query', '', () => sessionStorage);
@@ -244,7 +244,8 @@ export function Foods() {
         </Button>
       </div>
       <p className="text-muted mb-4 text-[13px]">
-        Tap one of yours to correct it. Shared ones can be hidden or merged.
+        Tap one of yours to edit it. Public foods (FatSecret, USDA, Open Food Facts) can
+        be hidden or merged.
       </p>
 
       <DuplicatesCard />
@@ -607,7 +608,7 @@ function SelectionBar({
         <div className="space-y-2">
           {shared > 0 && (
             <p className="text-muted text-[13px]">
-              Shared foods are hidden for you instead. You can bring them back under
+              Public foods are hidden for you instead. You can bring them back under
               Hidden.
             </p>
           )}

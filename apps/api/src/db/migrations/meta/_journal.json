@@ -141,6 +141,27 @@
       "when": 1797193578804,
       "tag": "0019_barcodes_and_scans",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797197576795,
+      "tag": "0020_planning_and_defaults",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797197598128,
+      "tag": "0021_drop_legacy_meal",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797199873343,
+      "tag": "0022_favorite_meals",
+      "breakpoints": true
     }
   ]
 }

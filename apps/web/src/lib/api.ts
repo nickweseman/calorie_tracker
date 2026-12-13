@@ -1,14 +1,22 @@
 import type {
+  ApplySavedMealBody,
   BarcodeLookupResponse,
   BarcodeScanItem,
   BulkFoodsBody,
   BulkFoodsResponse,
+  ConfirmSlotBody,
+  CopyLogBody,
   CreateFoodBody,
   CreateLogBatchBody,
   CreateLogBody,
+  CreateMealSlotBody,
+  CreateSavedMealBody,
   DayResponse,
   DaySummaryResponse,
+  DefaultMealResponse,
+  DefaultOverrideBody,
   DuplicateGroupResponse,
+  EntryStatus,
   FoodResponse,
   FoodSearchResponse,
   GoalBody,
@@ -16,11 +24,16 @@ import type {
   GoalTargets,
   LabelScanResponse,
   LogEntryResponse,
+  MaterializeDefaultItemBody,
+  MealSlotResponse,
   MyFoodResponse,
-  Meal,
   ProfileBody,
   ExternalSource,
+  SaveDefaultMealBody,
+  SavedMealResponse,
   SuggestResponse,
+  UpdateMealSlotBody,
+  UpdateSavedMealBody,
   UserResponse,
 } from '@eats/shared';
 
@@ -121,21 +134,58 @@ export const api = {
     id: string,
     body: {
       grams?: number;
+      slotId?: string;
       meal?: string;
+      status?: EntryStatus;
       loggedOn?: string;
       gramsEstimated?: boolean;
       eatenAt?: string;
     },
   ) => send<LogEntryResponse>('PATCH', `/log/${id}`, body),
   deleteEntry: (id: string) => send<{ ok: boolean }>('DELETE', `/log/${id}`),
+  confirmSlot: (body: ConfirmSlotBody) =>
+    send<{ ok: boolean }>('POST', '/log/confirm-slot', body),
+  copyLog: (body: CopyLogBody) =>
+    send<{ copied: number; days: number }>('POST', '/log/copy', body),
+  overrideDefault: (body: DefaultOverrideBody) =>
+    send<{ ok: boolean }>('POST', '/log/defaults/override', body),
+  materializeDefaultItem: (body: MaterializeDefaultItemBody) =>
+    send<{ ok: boolean; entryId: string | null }>('POST', '/log/defaults/materialize', body),
+
+  mealSlots: (includeArchived = false) =>
+    get<MealSlotResponse[]>(
+      `/meal-slots${includeArchived ? '?includeArchived=true' : ''}`,
+    ),
+  createMealSlot: (body: CreateMealSlotBody) =>
+    send<MealSlotResponse>('POST', '/meal-slots', body),
+  updateMealSlot: (id: string, body: UpdateMealSlotBody) =>
+    send<MealSlotResponse>('PATCH', `/meal-slots/${id}`, body),
+  deleteMealSlot: (id: string) =>
+    send<{ ok: boolean; archived: boolean }>('DELETE', `/meal-slots/${id}`),
+  reorderMealSlots: (ids: string[]) =>
+    send<MealSlotResponse[]>('PUT', '/meal-slots/reorder', { ids }),
+
+  defaultMeals: (date?: string) =>
+    get<DefaultMealResponse[]>(`/default-meals${date ? `?date=${date}` : ''}`),
+  saveDefaultMeal: (slotId: string, body: SaveDefaultMealBody) =>
+    send<DefaultMealResponse>('PUT', `/default-meals/${slotId}`, body),
+
+  savedMeals: () => get<SavedMealResponse[]>('/saved-meals'),
+  createSavedMeal: (body: CreateSavedMealBody) =>
+    send<SavedMealResponse>('POST', '/saved-meals', body),
+  updateSavedMeal: (id: string, body: UpdateSavedMealBody) =>
+    send<SavedMealResponse>('PATCH', `/saved-meals/${id}`, body),
+  deleteSavedMeal: (id: string) => send<{ ok: boolean }>('DELETE', `/saved-meals/${id}`),
+  applySavedMeal: (id: string, body: ApplySavedMealBody) =>
+    send<{ logged: number; days: number }>('POST', `/saved-meals/${id}/apply`, body),
 
   searchFoods: (q: string, part: 'local' | 'remote') =>
     get<FoodSearchResponse>(`/foods/search?q=${encodeURIComponent(q)}&part=${part}`),
-  recentFoods: (meal?: Meal) =>
-    get<FoodResponse[]>(`/foods/recent${meal ? `?meal=${meal}` : ''}`),
-  suggest: (meal: Meal, date: string, withIds: string[] = []) =>
+  recentFoods: (slotId?: string) =>
+    get<FoodResponse[]>(`/foods/recent${slotId ? `?slotId=${slotId}` : ''}`),
+  suggest: (slotId: string, date: string, withIds: string[] = []) =>
     get<SuggestResponse>(
-      `/foods/suggest?meal=${meal}&date=${date}` +
+      `/foods/suggest?slotId=${slotId}&date=${date}` +
         (withIds.length ? `&with=${withIds.join(',')}` : ''),
     ),
   barcode: (code: string) => get<BarcodeLookupResponse>(`/foods/barcode/${code}`),

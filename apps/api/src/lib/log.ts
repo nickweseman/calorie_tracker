@@ -1,23 +1,22 @@
 import {
-  addDays,
   goalHits,
   goalRemaining,
   missingNutrients,
   orderTargets,
   SEED_GOAL_TARGETS,
-  NUTRIENTS,
   pickNutrients,
   snapshotNutrients,
   sumNutrients,
   type DetailKey,
-  type Meal,
+  type EntryStatus,
+  type LogEntryResponse,
   type NutrientKey,
   type NutrientsWithNet,
   type Origin,
 } from '@eats/shared';
-import { and, asc, between, desc, eq, lte, sql, type SQL } from 'drizzle-orm';
+import { and, asc, between, desc, eq, lte, sql } from 'drizzle-orm';
 import type { Database, Executor } from '../db/client.ts';
-import { foods, goals, logEntries } from '../db/schema.ts';
+import { foods, goals, logEntries, mealSlots } from '../db/schema.ts';
 
 /**
  * Take an entry off the log, and with it a one-off dish that nothing else
@@ -59,17 +58,24 @@ export const snapshotFor = (food: FoodRow, grams: number): NutrientsWithNet =>
   snapshotNutrients(food, grams);
 
 type EntryRow = typeof logEntries.$inferSelect;
+type SlotInfo = Pick<typeof mealSlots.$inferSelect, 'id' | 'slug' | 'name'>;
 
 /** An entry as the API returns it, nutrients in canonical order. */
 export function toEntryResponse(
   entry: EntryRow,
   food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'estimated' | 'oneOff'> &
     Partial<Pick<FoodRow, 'gramsUnknown'>>,
-): DayEntry {
+  slot: SlotInfo,
+): LogEntryResponse {
   return {
     ...pickNutrients(entry),
     id: entry.id,
-    meal: entry.meal,
+    slotId: slot.id,
+    slotName: slot.name,
+    meal: slot.slug ?? slot.name,
+    status: entry.status as EntryStatus,
+    fromDefault: false,
+    defaultItemId: null,
     grams: entry.grams,
     gramsEstimated: entry.gramsEstimated,
     loggedOn: entry.loggedOn,
@@ -163,23 +169,7 @@ export async function goalOn(db: Database, userId: string, date: string) {
   return row ?? null;
 }
 
-export type DayEntry = NutrientsWithNet & {
-  id: string;
-  meal: Meal;
-  grams: number;
-  gramsEstimated: boolean;
-  loggedOn: string;
-  eatenAt: string;
-  origin: Origin;
-  food: {
-    id: string;
-    name: string;
-    brand: string | null;
-    estimated: boolean;
-    oneOff: boolean;
-    gramsUnknown?: boolean;
-  };
-};
+export type DayEntry = LogEntryResponse;
 
 export async function entriesForRange(
   db: Database,
@@ -188,24 +178,14 @@ export async function entriesForRange(
   to: string,
 ): Promise<DayEntry[]> {
   const rows = await db
-    .select({ entry: logEntries, food: foods })
+    .select({ entry: logEntries, food: foods, slot: mealSlots })
     .from(logEntries)
     .innerJoin(foods, eq(foods.id, logEntries.foodId))
+    .innerJoin(mealSlots, eq(mealSlots.id, logEntries.slotId))
     .where(and(eq(logEntries.userId, userId), between(logEntries.loggedOn, from, to)))
     .orderBy(asc(logEntries.loggedOn), asc(logEntries.eatenAt));
 
-  return rows.map(({ entry, food }) => toEntryResponse(entry, food));
-}
-
-export const MEAL_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
-
-/** Always emit every meal, so the day view has stable sections to render. */
-export function groupByMeal(entries: DayEntry[]): Record<Meal, DayEntry[]> {
-  const out = Object.fromEntries(
-    MEAL_ORDER.map((m) => [m, [] as DayEntry[]]),
-  ) as Record<Meal, DayEntry[]>;
-  for (const e of entries) out[e.meal].push(e);
-  return out;
+  return rows.map(({ entry, food, slot }) => toEntryResponse(entry, food, slot));
 }
 
 /**
@@ -221,72 +201,5 @@ export const totalsOf = (
   missing: missingNutrients(entries),
 });
 
-/** Per-day totals across a range, for the history view. */
-export async function dailyTotals(
-  db: Database,
-  userId: string,
-  from: string,
-  to: string,
-) {
-  // sum() skips nulls and is null when every value is: a nutrient no entry
-  // knew stays unknown for the day, as in sumNutrients.
-  const sums = Object.fromEntries(
-    NUTRIENTS.map((n) => [n.key, sql<number | null>`sum(${logEntries[n.key]})::real`]),
-  ) as Record<NutrientKey, SQL<number | null>>;
-  return db
-    .select({ date: logEntries.loggedOn, ...sums })
-    .from(logEntries)
-    .where(and(eq(logEntries.userId, userId), between(logEntries.loggedOn, from, to)))
-    .groupBy(logEntries.loggedOn)
-    .orderBy(asc(logEntries.loggedOn));
-}
-
 /** A year is plenty to chart, and keeps one request from scanning a lifetime. */
 export const MAX_SUMMARY_DAYS = 366;
-
-/**
- * Per-day totals across a range, with every day present and the goal that
- * applied on it.
- *
- * `dailyTotals` only returns days that have entries, which is right for a sum
- * and wrong for a chart: a missing day would close the gap and draw a line
- * straight over a day you never logged. Here the gaps are kept as nulls.
- */
-export async function daySummaries(
-  db: Database,
-  userId: string,
-  from: string,
-  to: string,
-) {
-  const logged = await dailyTotals(db, userId, from, to);
-  const byDate = new Map(logged.map((row) => [row.date, row]));
-
-  // Every goal that could apply, oldest first, walked alongside the dates.
-  const history = await db
-    .select()
-    .from(goals)
-    .where(and(eq(goals.userId, userId), lte(goals.effectiveFrom, to)))
-    .orderBy(asc(goals.effectiveFrom));
-
-  const out = [];
-  let g = -1;
-  for (let date = from; date <= to; date = addDays(date, 1)) {
-    while (
-      g + 1 < history.length &&
-      (history[g + 1] as (typeof history)[number]).effectiveFrom <= date
-    ) {
-      g++;
-    }
-    const applicable = g >= 0 ? (history[g] as (typeof history)[number]) : null;
-    const row = byDate.get(date);
-    const totals = Object.fromEntries(
-      NUTRIENTS.map((n) => [n.key, row?.[n.key] ?? null]),
-    ) as Record<NutrientKey, number | null>;
-    out.push({
-      date,
-      ...totals,
-      goal: applicable ? summaryGoalOf(applicable, totals, row !== undefined) : null,
-    });
-  }
-  return out;
-}

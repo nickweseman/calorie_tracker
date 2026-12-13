@@ -7,10 +7,13 @@ import {
   usualAmount,
   formatAmount,
   type BarcodeScanItem,
+  type EntryStatus,
   type ExternalCandidate,
   type FoodResponse,
   type FoodSearchResponse,
-  type Meal,
+  type MealSlotResponse,
+  type SavedMealResponse,
+  toDateKey,
 } from '@eats/shared';
 import {
   useMutation,
@@ -22,6 +25,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { BottomBar, BottomBarSpacer } from './BottomBar.tsx';
+import { ApplyFavoriteSheet } from './FavoriteMealSheets.tsx';
 import { Sheet } from './Sheet.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
@@ -34,20 +38,19 @@ import {
   useLogMutations,
   useProfile,
   useRecentFoods,
+  useSavedMeals,
   useSuggestions,
 } from '../lib/queries.ts';
-import { MEAL_LABELS } from '../lib/labels.ts';
 import { useWeighIn, type Slot } from '../lib/useWeighIn.ts';
 
 /**
  * Search, scan, recents and the amount sheet -- everything needed to put a
- * food on the log. Results fill the screen and the controls sit in the fixed
- * bar under your thumb; which day and meal it all goes to is the page's to
- * show, and it passes them in.
+ * food on the log (eaten or planned).
  */
 export function FoodPicker({
   date,
-  meal,
+  slot,
+  slots,
   autoFocusToken,
   initialFoodId,
   onInitialFoodHandled,
@@ -57,12 +60,13 @@ export function FoodPicker({
   eatenAt,
 }: {
   date: string;
-  meal: Meal;
-  /** When it was eaten, if not now: a snack added to an earlier gap. */
+  slot: MealSlotResponse;
+  slots: MealSlotResponse[];
+  /** When it was eaten, if not now. */
   eatenAt?: string;
   /** Changing this refocuses the search field; undefined never focuses. */
   autoFocusToken?: string | number;
-  /** Food ID just created from an unknown barcode: open it straight into amount entry. */
+  /** Food ID just created from an unknown barcode or copy-to-edit: open straight into amount entry. */
   initialFoodId?: string;
   onInitialFoodHandled?: () => void;
   /** The barcode scanner is open; the page has the button for it. */
@@ -77,6 +81,8 @@ export function FoodPicker({
   const [picked, setPicked] = useState<{ food: FoodResponse; barcode?: string } | null>(
     null,
   );
+  const [applyingFavorite, setApplyingFavorite] = useState<SavedMealResponse | null>(null);
+  const savedMeals = useSavedMeals();
   const weighIn = useWeighIn(date);
 
   // One-flow scan-to-log: after saving a newly created food from an unknown
@@ -118,22 +124,25 @@ export function FoodPicker({
     toSearch();
   };
 
+  const defaultStatus: EntryStatus = date > toDateKey() ? 'planned' : 'eaten';
+
   /** The whole plate onto the log in one go, guesses and all. */
-  const confirm = (slots: Slot[]) => {
+  const confirm = (plateSlots: Slot[]) => {
     addMany.mutate(
       {
-        entries: slots.map((s) => ({
+        entries: plateSlots.map((s) => ({
           foodId: s.food!.id,
           grams: s.grams,
-          meal,
+          slotId: slot.id,
+          status: defaultStatus,
           loggedOn: date,
           eatenAt,
         })),
       },
       {
         onSuccess: (entries) => {
-          setLast({ entryIds: entries.map((e) => e.id), slots });
-          weighIn.clear(slots);
+          setLast({ entryIds: entries.map((e) => e.id), slots: plateSlots });
+          weighIn.clear(plateSlots);
         },
       },
     );
@@ -153,7 +162,7 @@ export function FoodPicker({
   // picked or logged -- and what fits the weights still waiting, a number
   // half typed included, so the list settles as you type it.
   const onPlate = weighIn.slots.flatMap((s) => (s.food ? [s.food.id] : []));
-  const suggest = useSuggestions(meal, date, onPlate);
+  const suggest = useSuggestions(slot.id, date, onPlate);
   const open = weighIn.slots.filter((s) => !s.food);
   // What the open weights probably are. Worked out afresh from what is
   // picked, so filling one in updates the rest.
@@ -174,8 +183,8 @@ export function FoodPicker({
     : [];
   const suggestedIds = new Set(suggested.map((f) => f.id));
   const context = suggest.data?.context ?? [];
-  // Ranked so what you eat at this meal is at the top of the list.
-  const recent = useRecentFoods(meal);
+  // Ranked so what you eat at this meal slot is at the top of the list.
+  const recent = useRecentFoods(slot.id);
   // Recents, less what is suggested above or already on the plate: nothing
   // listed twice.
   const otherRecent = (recent.data ?? []).filter(
@@ -252,14 +261,14 @@ export function FoodPicker({
             `&brand=${encodeURIComponent(res.prefill.brand ?? '')}` +
             `&missing=${encodeURIComponent(res.prefill.missing.join(','))}` +
             (res.prefill.servingG ? `&serving=${res.prefill.servingG}` : '') +
-            `&meal=${meal}&date=${date}`,
+            `&slot=${slot.id}&date=${date}`,
         );
         return null;
       } catch (err) {
         void qc.invalidateQueries({ queryKey: keys.barcodeScans });
         if (err instanceof ApiError && err.status === 404) {
           navigate(
-            `/foods/new?barcode=${encodeURIComponent(barcode)}&notFound=1&meal=${meal}&date=${date}`,
+            `/foods/new?barcode=${encodeURIComponent(barcode)}&notFound=1&slot=${slot.id}&date=${date}`,
           );
           return null;
         }
@@ -307,7 +316,7 @@ export function FoodPicker({
     onSuccess: (food) => choose(food),
   });
 
-  const manual = () => navigate(`/foods/new?meal=${meal}&date=${date}`);
+  const manual = () => navigate(`/foods/new?slot=${slot.id}&date=${date}`);
 
   const controls = (
     <div className="space-y-2">
@@ -325,7 +334,7 @@ export function FoodPicker({
             ) : (
               <span className="text-ink">{last.slots.length} foods</span>
             )}{' '}
-            added to {MEAL_LABELS[meal].toLowerCase()}
+            added to {slot.name}
           </span>
           <button
             type="button"
@@ -368,7 +377,7 @@ export function FoodPicker({
             weighIn={weighIn}
             guesses={guesses}
             settling={suggest.isPlaceholderData}
-            mealLabel={MEAL_LABELS[meal].toLowerCase()}
+            mealLabel={slot.name}
             pending={addMany.isPending}
             onConfirm={confirm}
           />
@@ -395,14 +404,49 @@ export function FoodPicker({
     />
   ) : (
     <div className="space-y-5">
+      {(savedMeals.data?.length ?? 0) > 0 && (
+        <section>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-muted text-[13px] font-medium">Favorite meals</h2>
+            <button
+              type="button"
+              onClick={() => navigate('/favorites')}
+              className="text-accent text-[12px] underline underline-offset-4"
+            >
+              Manage
+            </button>
+          </div>
+          <ul className="divide-line divide-y">
+            {savedMeals.data?.map((m) => (
+              <li key={m.id}>
+                <button
+                  type="button"
+                  onClick={() => setApplyingFavorite(m)}
+                  className={`${ROW} justify-between gap-2`}
+                >
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    <span className="text-ink text-sm font-medium">{m.name}</span>
+                    <span className="text-faint ml-1.5 text-[12px]">
+                      {m.items.length} {m.items.length === 1 ? 'item' : 'items'}
+                    </span>
+                  </span>
+                  <span className="figure text-muted shrink-0 text-[12px]">
+                    {Math.round(m.totals.kcal)} kcal
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {suggested.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 truncate text-[13px] font-medium">
             {context.length === 0
-              ? `Usual for ${MEAL_LABELS[meal].toLowerCase()}`
+              ? `Usual for ${slot.name}`
               : context.length === 1
                 ? `Goes with ${context[0]!.name}`
-                : `Goes with this ${MEAL_LABELS[meal].toLowerCase()}`}
+                : `Goes with ${slot.name}`}
           </h2>
           <FoodList foods={suggested} onPick={choose} showUsual={waiting.length > 0} />
         </section>
@@ -411,7 +455,7 @@ export function FoodPicker({
       {(recent.isPending || recent.data?.length === 0 || otherRecent.length > 0) && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">
-            Recent · {MEAL_LABELS[meal]} first
+            Recent · {slot.name} first
           </h2>
           {recent.isPending && <Spinner />}
           {recent.data?.length === 0 && (
@@ -463,7 +507,8 @@ export function FoodPicker({
           food={picked.food}
           scannedBarcode={picked.barcode}
           date={date}
-          initialMeal={meal}
+          initialSlot={slot}
+          slots={slots}
           eatenAt={eatenAt}
           onReassigned={(nextFood) =>
             setPicked({ food: nextFood, barcode: picked.barcode })
@@ -473,6 +518,15 @@ export function FoodPicker({
             setPicked(null);
             onDone();
           }}
+        />
+      )}
+      {applyingFavorite && (
+        <ApplyFavoriteSheet
+          meal={applyingFavorite}
+          initialDate={date}
+          initialSlotId={slot.id}
+          onApplied={() => onDone()}
+          onClose={() => setApplyingFavorite(null)}
         />
       )}
     </>
@@ -713,7 +767,8 @@ function QuantitySheet({
   food,
   scannedBarcode,
   date,
-  initialMeal,
+  initialSlot,
+  slots,
   eatenAt,
   onReassigned,
   onClose,
@@ -723,7 +778,8 @@ function QuantitySheet({
   /** The barcode that resolved to this food, when opened via scan. */
   scannedBarcode?: string;
   date: string;
-  initialMeal: Meal;
+  initialSlot: MealSlotResponse;
+  slots: MealSlotResponse[];
   eatenAt?: string;
   onReassigned?: (food: FoodResponse) => void;
   onClose: () => void;
@@ -731,6 +787,9 @@ function QuantitySheet({
 }) {
   const navigate = useNavigate();
   const [reassigning, setReassigning] = useState(false);
+  const [status, setStatus] = useState<EntryStatus>(() =>
+    date > toDateKey() ? 'planned' : 'eaten',
+  );
   // A food with a portion saved is nearly always eaten by the portion -- one
   // slice, one tub, one scoop -- so offer that. 100 g is the fallback for
   // foods that have no portion worth naming.
@@ -788,7 +847,7 @@ function QuantitySheet({
         barcode={scannedBarcode}
         currentFood={food}
         date={date}
-        meal={initialMeal}
+        slotId={initialSlot.id}
         onCancel={() => setReassigning(false)}
         onAssigned={(nextFood) => {
           setReassigning(false);
@@ -834,6 +893,28 @@ function QuantitySheet({
           autoFocus
           invalid={grams !== '' && !valid}
         />
+
+        {byServing && (
+          <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">
+            <span className="text-muted">
+              No gram weight listed by source.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const code = scannedBarcode ?? food.barcode;
+                navigate(
+                  `/foods/new?copyFrom=${encodeURIComponent(food.id)}` +
+                    (code ? `&barcode=${encodeURIComponent(code)}` : '') +
+                    `&slot=${initialSlot.id}&date=${date}`,
+                );
+              }}
+              className="text-accent shrink-0 font-medium underline underline-offset-4"
+            >
+              Add gram weight
+            </button>
+          </div>
+        )}
 
         {/* The chosen portion counts itself: step it with − and +, or tap
             the number and type one -- 2, or 1,5 for half again. The others
@@ -943,20 +1024,48 @@ function QuantitySheet({
 
         {add.error instanceof ApiError && <ErrorNote>{add.error.message}</ErrorNote>}
 
+        <div
+          role="group"
+          aria-label="Log status"
+          className="bg-surface grid grid-cols-2 gap-1 rounded-xl p-1"
+        >
+          {(
+            [
+              ['eaten', 'Eaten'],
+              ['planned', 'Planned'],
+            ] as const
+          ).map(([s, label]) => (
+            <button
+              key={s}
+              type="button"
+              aria-pressed={status === s}
+              onClick={() => setStatus(s)}
+              className={`min-h-9 rounded-lg text-[13px] font-medium transition-colors ${
+                status === s
+                  ? 'bg-raised text-ink shadow-sm'
+                  : 'text-muted'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <AddSplitButton
-          meal={initialMeal}
-          label={(m) => `Add to ${m}`}
+          slot={initialSlot}
+          slots={slots}
+          label={(m) => (status === 'planned' ? `Plan for ${m}` : `Add to ${m}`)}
           disabled={!valid || (portion !== null && !(counted > 0))}
           pending={add.isPending}
-          onAdd={(to) =>
+          onAdd={(toSlotId) =>
             add.mutate(
-              // The time only means something for the snack it was asked for.
               {
                 foodId: food.id,
                 grams: value,
-                meal: to,
+                slotId: toSlotId,
+                status,
                 loggedOn: date,
-                ...(to === initialMeal ? { eatenAt } : {}),
+                ...(toSlotId === initialSlot.id ? { eatenAt } : {}),
               },
               { onSuccess: onDone },
             )
@@ -968,7 +1077,7 @@ function QuantitySheet({
         {food.source === 'custom' ? (
           <button
             type="button"
-            onClick={() => navigate(`/foods/${food.id}/edit?date=${date}`)}
+            onClick={() => navigate(`/foods/${food.id}/edit?date=${date}&slot=${initialSlot.id}`)}
             className="text-muted min-h-11 w-full text-center text-[13px] underline underline-offset-4"
           >
             Edit this food
@@ -981,12 +1090,14 @@ function QuantitySheet({
               navigate(
                 `/foods/new?copyFrom=${encodeURIComponent(food.id)}` +
                   (code ? `&barcode=${encodeURIComponent(code)}` : '') +
-                  `&meal=${initialMeal}&date=${date}`,
+                  `&slot=${initialSlot.id}&date=${date}`,
               );
             }}
             className="text-muted min-h-11 w-full text-center text-[13px] underline underline-offset-4"
           >
-            Edit a copy (fix nutrition)
+            {byServing
+              ? 'Edit a copy (add gram weight)'
+              : 'Edit a copy (fix nutrition)'}
           </button>
         )}
       </div>
@@ -1002,14 +1113,14 @@ function ReassignBarcodeSheet({
   barcode,
   currentFood,
   date,
-  meal,
+  slotId,
   onCancel,
   onAssigned,
 }: {
   barcode: string;
   currentFood: FoodResponse;
   date: string;
-  meal: Meal;
+  slotId: string;
   onCancel: () => void;
   onAssigned: (food: FoodResponse) => void;
 }) {
@@ -1066,7 +1177,7 @@ function ReassignBarcodeSheet({
             onClick={() =>
               navigate(
                 `/foods/new?copyFrom=${encodeURIComponent(currentFood.id)}` +
-                  `&barcode=${encodeURIComponent(barcode)}&meal=${meal}&date=${date}`,
+                  `&barcode=${encodeURIComponent(barcode)}&slot=${slotId}&date=${date}`,
               )
             }
           >
@@ -1077,7 +1188,7 @@ function ReassignBarcodeSheet({
             className="w-full"
             onClick={() =>
               navigate(
-                `/foods/new?barcode=${encodeURIComponent(barcode)}&meal=${meal}&date=${date}`,
+                `/foods/new?barcode=${encodeURIComponent(barcode)}&slot=${slotId}&date=${date}`,
               )
             }
           >

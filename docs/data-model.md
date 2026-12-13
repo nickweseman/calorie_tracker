@@ -91,8 +91,35 @@ is stored normally (per-serving values scaled to per 100 g) with that serving ad
 ## Log entries
 
 - Snapshot every nutrient at logging time (the most important rule; eats' own comment says so).
+- `slot_id`: references `meal_slots` (user-customizable meal slots; seeded on registration with
+  Breakfast, Lunch, Dinner, Snacks, and freely renamed, reordered, added, or archived — archiving
+  preserves past days).
+- `status`: `planned` or `eaten` (`entry_status` enum, default `eaten`; future-date logs default to
+  `planned`). Planned entries count toward the day's planned totals immediately on any date.
 - `origin`: `web`, `claude`, `gemini`, `muse`, `api`, `scale` (enum `origin`). Also on `foods`,
-  `goals` and `weights`. MCP writes take it from the OAuth client name or API token name.
+  `goals`, `default_meals` and `weights`. MCP writes take it from the OAuth client name or API token name.
+
+## Default meals (Phase 4)
+
+- `default_meals` is append-only per `(user_id, slot_id, effective_from)`, matching `goals`. Its items
+  live in `default_meal_items` with full nutrient snapshots frozen when saved, so later food edits
+  never rewrite history. An empty version (`0` items) turns a default off from `effective_from` forward.
+- Defaults are resolved virtually on read (`resolveDay`, `daySummariesWithDefaults`) across any date
+  range with no date limit — nothing needs bulk copying.
+- `default_meal_overrides` stores single-day `skip` or `override` records per `(user_id, slot_id, date)`.
+  Editing, confirming, or deleting a virtual default item on one day materializes that day's slot into
+  real `log_entries` (`mode = 'override'`) without altering any other day.
+- `users.defaults_auto_eaten` (default `true`): virtual defaults resolve as `eaten` automatically on
+  today and past days, and as `planned` on future days until the day arrives. Switching it from `true`
+  to `false` materializes past un-overridden days as `eaten` so history is preserved.
+
+## Favorite / saved meals (Phase 4)
+
+- `saved_meals` (per user, optional `default_slot_id` + `origin`) and `saved_meal_items` (`food_id`,
+  `grams`, `sort_order`) store reusable multi-item meal templates (e.g., a 3-component dinner).
+- Applying a saved meal (`POST /api/saved-meals/:id/apply`) writes snapshotted `log_entries` into any
+  chosen meal slot across any date range (`from..to`) as `planned` or `eaten`. Deleting or merging a
+  food keeps `saved_meal_items` consistent (repoints on merge, clears cleanly on delete).
 
 ## Goals
 
@@ -110,5 +137,7 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
 ## Days and units
 
 - Days are America/Chicago: the API forces `process.env.TZ = 'America/Chicago'` at startup (before any
-  date work), so `toDateKey()` and Postgres `current_date` comparisons agree.
-- Food in grams; body weight stored in kg (what the scale reports), shown in lb.
+  date work), so `toDateKey()` and Postgres `current_date` comparisons agree. Week view is Sunday–Saturday.
+- Times are displayed in 12-hour AM/PM format app-wide (stored internally as `HH:MM` or timestamps).
+- Food in grams; body weight stored in kg (what the scale reports), shown in lb; height stored in cm
+  (for Mifflin-St Jeor), shown in feet & inches.

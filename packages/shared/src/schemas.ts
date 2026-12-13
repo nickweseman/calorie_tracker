@@ -10,13 +10,26 @@ import {
   type NutrientKey,
 } from './nutrients.ts';
 import { GOAL_KINDS } from './goals.ts';
-import { ACTIVITY_LEVEL_KEYS, MEALS, SEXES } from './nutrition.ts';
+import {
+  ACTIVITY_LEVEL_KEYS,
+  DEFAULT_OVERRIDE_MODES,
+  ENTRY_STATUSES,
+  MEALS,
+  SEXES,
+} from './nutrition.ts';
 import { ORIGINS } from './origin.ts';
 
 /** YYYY-MM-DD, the form every date crosses the wire in. */
 export const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM-DD');
 
+/** HH:MM (24-hour local time), e.g. "16:00". */
+export const timeOfDay = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'expected HH:MM');
+
 export const mealSchema = z.enum(MEALS);
+export const entryStatusSchema = z.enum(ENTRY_STATUSES);
+export const defaultOverrideModeSchema = z.enum(DEFAULT_OVERRIDE_MODES);
 export const sexSchema = z.enum(SEXES);
 export const activityLevelSchema = z.enum(ACTIVITY_LEVEL_KEYS);
 
@@ -78,6 +91,12 @@ export const profileBody = z.object({
    * the profile leaves it as it is.
    */
   agentHistory: z.boolean().optional(),
+  /**
+   * Default meals count as eaten automatically on today and past days (on by
+   * default), or stay planned until confirmed. Future days always show as
+   * planned until the day arrives.
+   */
+  defaultsAutoEaten: z.boolean().optional(),
 });
 
 /* --------------------------------------------------------------- goals --- */
@@ -391,19 +410,22 @@ export const companionsQuery = z.object({
 });
 
 /** What to suggest for one meal on one day. */
-export const suggestQuery = z.object({
-  meal: mealSchema,
-  date: dateKey,
-  /**
-   * Foods picked for this meal but not logged yet, which count as already
-   * in it: what you have put on the plate so far.
-   */
-  with: z
-    .string()
-    .optional()
-    .transform((v) => (v ?? '').split(',').filter(Boolean))
-    .pipe(z.array(z.uuid()).max(20)),
-});
+export const suggestQuery = z
+  .object({
+    slotId: z.uuid().optional(),
+    meal: mealSchema.optional(),
+    date: dateKey,
+    /**
+     * Foods picked for this meal but not logged yet, which count as already
+     * in it: what you have put on the plate so far.
+     */
+    with: z
+      .string()
+      .optional()
+      .transform((v) => (v ?? '').split(',').filter(Boolean))
+      .pipe(z.array(z.uuid()).max(20)),
+  })
+  .refine((q) => Boolean(q.slotId || q.meal), 'provide slotId or meal');
 
 /**
  * Foods worth offering before you type anything, with the history behind
@@ -450,18 +472,85 @@ export const foodSearchQuery = z.object({
   part: z.enum(['all', 'local', 'remote', 'off']).default('all'),
 });
 
-/* ----------------------------------------------------------------- log --- */
+/* --------------------------------------------------- meal slots & defaults --- */
 
-export const createLogBody = z.object({
+export const mealSlotResponse = z.object({
+  id: z.string(),
+  slug: z.string().nullable(),
+  name: z.string(),
+  sortOrder: z.number(),
+  defaultTime: timeOfDay.nullable(),
+  archivedAt: z.string().nullable(),
+});
+
+export const createMealSlotBody = z.object({
+  name: z.string().trim().min(1).max(60),
+  defaultTime: timeOfDay.nullable().optional(),
+  sortOrder: z.number().int().min(0).max(100).optional(),
+});
+
+export const updateMealSlotBody = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  defaultTime: timeOfDay.nullable().optional(),
+  sortOrder: z.number().int().min(0).max(100).optional(),
+  archived: z.boolean().optional(),
+});
+
+export const reorderMealSlotsBody = z.object({
+  ids: z.array(z.uuid()).min(1).max(30),
+});
+
+export const defaultMealItemInput = z.object({
   foodId: z.uuid(),
   grams: z.number().min(0.1).max(5000),
-  meal: mealSchema,
-  loggedOn: dateKey,
-  /** The weight is a guess, not weighed. */
   gramsEstimated: z.boolean().optional(),
-  /** When it was eaten; now if left out. */
+});
+
+export const saveDefaultMealBody = z.object({
+  effectiveFrom: dateKey.optional(),
+  /** Empty list clears the default from effectiveFrom onward while keeping past days intact. */
+  items: z.array(defaultMealItemInput).max(40),
+});
+
+export const defaultOverrideBody = z.object({
+  slotId: z.uuid(),
+  date: dateKey,
+  /** 'skip' hides the default for this day; 'restore' deletes any skip/override row. */
+  mode: z.enum(['skip', 'restore']),
+});
+
+export const materializeDefaultItemBody = z.object({
+  slotId: z.uuid(),
+  date: dateKey,
+  defaultItemId: z.uuid(),
+  action: z.enum(['update', 'delete', 'confirm']),
+  grams: z.number().min(0.1).max(5000).optional(),
+  gramsEstimated: z.boolean().optional(),
+  status: entryStatusSchema.optional(),
+  targetSlotId: z.uuid().optional(),
+  loggedOn: dateKey.optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
 });
+
+/* ----------------------------------------------------------------- log --- */
+
+export const createLogBody = z
+  .object({
+    foodId: z.uuid(),
+    grams: z.number().min(0.1).max(5000),
+    /** Preferred: customizable meal slot id. */
+    slotId: z.uuid().optional(),
+    /** Legacy alias ('breakfast' | 'lunch' | 'dinner' | 'snack') resolved to the matching slot. */
+    meal: mealSchema.optional(),
+    loggedOn: dateKey,
+    /** Planned ahead vs already eaten. Defaults to 'planned' on future dates, 'eaten' on today/past. */
+    status: entryStatusSchema.optional(),
+    /** The weight is a guess, not weighed. */
+    gramsEstimated: z.boolean().optional(),
+    /** When it was eaten; now if left out. */
+    eatenAt: z.iso.datetime({ offset: true }).optional(),
+  })
+  .refine((b) => Boolean(b.slotId || b.meal), 'provide slotId or meal');
 
 /** Several entries at once, all or nothing -- one weighed sandwich. */
 export const createLogBatchBody = z.object({
@@ -470,13 +559,66 @@ export const createLogBatchBody = z.object({
 
 export const updateLogBody = z.object({
   grams: z.number().min(0.1).max(5000).optional(),
+  slotId: z.uuid().optional(),
   meal: mealSchema.optional(),
+  status: entryStatusSchema.optional(),
   /** Changing this moves the entry to another day. */
   loggedOn: dateKey.optional(),
   /** Left out, a changed amount counts as weighed. */
   gramsEstimated: z.boolean().optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
 });
+
+export const confirmSlotBody = z.object({
+  slotId: z.uuid(),
+  date: dateKey,
+});
+
+export const copyLogBody = z
+  .object({
+    fromDate: dateKey,
+    /** If set, copy only this slot; if omitted, copy the whole day. */
+    fromSlotId: z.uuid().optional(),
+    /** Override destination slot (only meaningful when copying a single slot). */
+    toSlotId: z.uuid().optional(),
+    /** Optional cherry-picked entry IDs (real UUIDs or virtual default IDs) to copy. */
+    entryIds: z.array(z.string().min(1)).min(1).max(200).optional(),
+    toDates: z.array(dateKey).min(1).max(366).optional(),
+    toRange: z.object({ from: dateKey, to: dateKey }).optional(),
+    /** 'auto' sets future days to planned and today/past to eaten. */
+    status: z.enum(['planned', 'eaten', 'auto']).default('auto'),
+    /** Include virtual default-meal items from the source day when copying. */
+    includeDefaults: z.boolean().default(false),
+  })
+  .refine((b) => Boolean(b.toDates || b.toRange), 'provide toDates or toRange');
+
+export const savedMealItemInput = z.object({
+  foodId: z.uuid(),
+  grams: z.number().min(0.1).max(5000),
+  gramsEstimated: z.boolean().optional(),
+});
+
+export const createSavedMealBody = z.object({
+  name: z.string().trim().min(1).max(120),
+  defaultSlotId: z.uuid().nullable().optional(),
+  items: z.array(savedMealItemInput).min(1).max(40),
+});
+
+export const updateSavedMealBody = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  defaultSlotId: z.uuid().nullable().optional(),
+  items: z.array(savedMealItemInput).min(1).max(40).optional(),
+});
+
+export const applySavedMealBody = z
+  .object({
+    slotId: z.uuid(),
+    dates: z.array(dateKey).min(1).max(366).optional(),
+    dateRange: z.object({ from: dateKey, to: dateKey }).optional(),
+    status: z.enum(['planned', 'eaten', 'auto']).default('auto'),
+    items: z.array(savedMealItemInput).min(1).max(40).optional(),
+  })
+  .refine((b) => Boolean(b.dates || b.dateRange), 'provide dates or dateRange');
 
 /**
  * The nutrients of an amount eaten -- an entry's snapshot, or a day's total.
@@ -488,12 +630,46 @@ export const nutrientsResponse = z.object({
   netCarbsG: z.number(),
 });
 
+export const defaultMealItemResponse = nutrientsResponse.extend({
+  id: z.string(),
+  sortOrder: z.number(),
+  grams: z.number(),
+  gramsEstimated: z.boolean(),
+  food: z.object({
+    id: z.string(),
+    name: z.string(),
+    brand: z.string().nullable(),
+    estimated: z.boolean(),
+    oneOff: z.boolean(),
+    gramsUnknown: z.boolean().optional(),
+  }),
+});
+
+export const defaultMealResponse = z.object({
+  slotId: z.string(),
+  effectiveFrom: dateKey.nullable(),
+  items: z.array(defaultMealItemResponse),
+  totals: nutrientsResponse,
+});
+
+export const savedMealResponse = z.object({
+  id: z.string(),
+  name: z.string(),
+  defaultSlotId: z.string().nullable(),
+  items: z.array(defaultMealItemResponse),
+  totals: nutrientsResponse,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
 /**
  * The goal in force on a day: its targets in canonical order, and how much is
- * left of each (amount - eaten; negative is over a limit or past a target).
+ * left of each (amount - planned; negative is over a limit or past a target).
+ * `eatenRemaining` is amount - eaten.
  */
 const goalResponse = goalsResponse.extend({
   remaining: z.partialRecord(nutrientKeySchema, z.number()),
+  eatenRemaining: z.partialRecord(nutrientKeySchema, z.number()),
 });
 
 /**
@@ -508,7 +684,15 @@ const daySummaryGoalResponse = goalsResponse.extend({
 
 export const logEntryResponse = nutrientsResponse.extend({
   id: z.string(),
-  meal: mealSchema,
+  slotId: z.string(),
+  slotName: z.string(),
+  /** Slot slug if seeded ('breakfast'|'lunch'|'dinner'|'snack'), else slot name. */
+  meal: z.string(),
+  status: entryStatusSchema,
+  /** True when this entry is virtually resolved from an active default meal. */
+  fromDefault: z.boolean(),
+  /** Set when fromDefault is true, identifying the default_meal_items row. */
+  defaultItemId: z.string().nullable(),
   grams: z.number(),
   gramsEstimated: z.boolean(),
   loggedOn: dateKey,
@@ -528,9 +712,26 @@ export const logEntryResponse = nutrientsResponse.extend({
   }),
 });
 
+export const daySlotResponse = z.object({
+  id: z.string(),
+  slug: z.string().nullable(),
+  name: z.string(),
+  sortOrder: z.number(),
+  defaultTime: timeOfDay.nullable(),
+  archived: z.boolean(),
+  /** State of this slot's default meal on this date. */
+  defaultState: z.enum(['none', 'active', 'overridden', 'skipped']),
+  entries: z.array(logEntryResponse),
+});
+
 export const dayResponse = z.object({
   date: dateKey,
+  /** Combined day total (eaten + planned) -- same as `planned`. */
   totals: nutrientsResponse,
+  /** Entries already eaten on this day. */
+  eaten: nutrientsResponse,
+  /** Combined day total (eaten + planned): what the day totals as planned. */
+  planned: nutrientsResponse,
   /**
    * How many of the day's entries did not know each nutrient; only the
    * nutrients with gaps. A total beside a count here is a lower bound.
@@ -540,7 +741,8 @@ export const dayResponse = z.object({
     z.number(),
   ),
   goal: goalResponse.nullable(),
-  meals: z.record(mealSchema, z.array(logEntryResponse)),
+  /** Ordered customizable meal slots for this day, with resolved entries. */
+  slots: z.array(daySlotResponse),
 });
 
 export const duplicateGroupResponse = z.object({
@@ -608,8 +810,18 @@ export const rangeQuery = z.object({ from: dateKey, to: dateKey });
  */
 export const daySummaryResponse = z.object({
   date: dateKey,
+  /** Eaten totals for this day; null when nothing was eaten on this day. */
   ...nutrientFields(NUTRIENTS, (d) => d.key, () => z.number().nullable()),
+  /** Combined planned + eaten totals for this day; null when nothing is eaten or planned. */
+  planned: nutrientsResponse.nullable(),
+  /** True when at least one unconfirmed planned entry exists on this day. */
+  hasPlanned: z.boolean(),
+  /** True when at least one active default meal filled this day. */
+  hasDefaults: z.boolean(),
+  /** Goal judged against eaten totals (used by Trends). */
   goal: daySummaryGoalResponse.nullable(),
+  /** Goal judged against combined planned + eaten totals (used by Week view). */
+  plannedGoal: daySummaryGoalResponse.nullable(),
 });
 
 /* ------------------------------------------------------------- weights --- */
@@ -633,10 +845,28 @@ export type CreateFoodBody = z.infer<typeof createFoodBody>;
 export type UpdateFoodBody = z.infer<typeof updateFoodBody>;
 export type FoodResponse = z.infer<typeof foodResponse>;
 export type MyFoodResponse = z.infer<typeof myFoodResponse>;
+export type MealSlotResponse = z.infer<typeof mealSlotResponse>;
+export type CreateMealSlotBody = z.infer<typeof createMealSlotBody>;
+export type UpdateMealSlotBody = z.infer<typeof updateMealSlotBody>;
+export type ReorderMealSlotsBody = z.infer<typeof reorderMealSlotsBody>;
+export type DefaultMealItemInput = z.infer<typeof defaultMealItemInput>;
+export type SaveDefaultMealBody = z.infer<typeof saveDefaultMealBody>;
+export type DefaultOverrideBody = z.infer<typeof defaultOverrideBody>;
+export type MaterializeDefaultItemBody = z.infer<typeof materializeDefaultItemBody>;
+export type DefaultMealItemResponse = z.infer<typeof defaultMealItemResponse>;
+export type DefaultMealResponse = z.infer<typeof defaultMealResponse>;
+export type SavedMealItemInput = z.infer<typeof savedMealItemInput>;
+export type CreateSavedMealBody = z.infer<typeof createSavedMealBody>;
+export type UpdateSavedMealBody = z.infer<typeof updateSavedMealBody>;
+export type ApplySavedMealBody = z.infer<typeof applySavedMealBody>;
+export type SavedMealResponse = z.infer<typeof savedMealResponse>;
+export type ConfirmSlotBody = z.infer<typeof confirmSlotBody>;
+export type CopyLogBody = z.infer<typeof copyLogBody>;
 export type CreateLogBody = z.infer<typeof createLogBody>;
 export type CreateLogBatchBody = z.infer<typeof createLogBatchBody>;
 export type UpdateLogBody = z.infer<typeof updateLogBody>;
 export type LogEntryResponse = z.infer<typeof logEntryResponse>;
+export type DaySlotResponse = z.infer<typeof daySlotResponse>;
 export type DayResponse = z.infer<typeof dayResponse>;
 export type DaySummaryResponse = z.infer<typeof daySummaryResponse>;
 export type DuplicateGroupResponse = z.infer<typeof duplicateGroupResponse>;

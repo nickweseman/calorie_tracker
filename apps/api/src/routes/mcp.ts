@@ -34,7 +34,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppDeps } from '../app.ts';
 import type { Database } from '../db/client.ts';
-import { foods, goals, logEntries, users } from '../db/schema.ts';
+import { foods, goals, logEntries, mealSlots, users } from '../db/schema.ts';
 import {
   foodSources,
   insertCustomFood,
@@ -45,14 +45,17 @@ import {
   withServings,
 } from '../lib/foods.ts';
 import {
-  daySummaries,
-  entriesForRange,
   goalOf,
   goalOn,
   deleteEntry,
   snapshotFor,
-  totalsOf,
 } from '../lib/log.ts';
+import {
+  daySummariesWithDefaults,
+  listMealSlots,
+  resolveDay,
+  resolveSlot,
+} from '../lib/planning.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
 import { ExternalUnavailableError } from '../lib/external.ts';
 import {
@@ -74,10 +77,8 @@ import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
  * streams or pushes, so a session layer would be machinery with no purpose.
  *
  * Deliberately narrow: search, log, and read back or correct today and
- * yesterday. An agent cannot see your weight or your profile, and older days
- * only if you have switched that on in Settings, and then only to read. A
- * token pasted into a chat is a token given to that provider, so the worst
- * case is kept small: changes to the last two days, visible and fixable.
+ * yesterday. An agent cannot see your weight or your profile; older days can
+ * be read and edited only if you have switched that on in Settings.
  */
 
 const PROTOCOL_VERSION = '2025-06-18';
@@ -112,27 +113,25 @@ const text = (body: string, isError = false): ToolResult => ({
 /* ------------------------------------------------------------------ tools --- */
 
 /**
- * The window an agent may touch: today and yesterday.
- *
- * Older days are history. An agent correcting a mistake is working from what
- * it remembers of this conversation, and that memory reaches about as far
- * back as last night -- beyond it, a confident edit is a guess, and a guess
- * that rewrites a week-old day is worse than no edit at all.
+ * The window an agent may touch: today and yesterday by default, or any
+ * earlier day when the owner has switched on `agentHistory` in Settings.
  */
-export const isEditableDay = (date: string, today = toDateKey()): boolean =>
-  date === today || date === addDays(today, -1);
+export const isEditableDay = (
+  date: string,
+  history = false,
+  today = toDateKey(),
+): boolean =>
+  date === today || date === addDays(today, -1) || (history && date < today);
 
 /**
- * The days an agent may read: the editable ones, and with the owner's
- * agentHistory switch on, any day before them. Reading back far is safe in
- * the way editing is not, but it shows a whole diary to whoever runs the
- * agent, so it is the owner's to turn on rather than part of connecting.
+ * The days an agent may read: today and yesterday by default, and with the
+ * owner's agentHistory switch on, any day before them.
  */
 export const isReadableDay = (
   date: string,
   history: boolean,
   today = toDateKey(),
-): boolean => isEditableDay(date, today) || (history && date < today);
+): boolean => isEditableDay(date, history, today);
 
 /** The longest run of days get_days returns at once. */
 export const MAX_RANGE_DAYS = 31;
@@ -160,9 +159,12 @@ export const barcodeArgs = z.object({
 
 export const logArgs = z.object({
   grams: z.number().positive().max(5000),
-  meal: z.enum(MEALS),
+  /** Meal slot name, slug (breakfast/lunch/dinner/snack), or slot UUID. */
+  meal: z.string().trim().min(1).max(60),
   /** Today if omitted; yesterday is the furthest back allowed. */
   date: dayArg,
+  /** 'planned' or 'eaten' (defaults to 'eaten'). */
+  status: z.enum(['planned', 'eaten']).optional(),
   foodId: foodIdArg.optional(),
   /** For food not in the database: supply a name and per-100g macros. */
   name: z.string().min(1).max(200).optional(),
@@ -186,8 +188,9 @@ export const logArgs = z.object({
 
 export const dishArgs = z.object({
   name: z.string().trim().min(1).max(200),
-  meal: z.enum(MEALS),
+  meal: z.string().trim().min(1).max(60),
   date: dayArg,
+  status: z.enum(['planned', 'eaten']).optional(),
   /** The whole amount eaten, and the macros of all of it. */
   grams: z.number().positive().max(5000),
   kcal: z.number().min(0).max(20000),
@@ -234,8 +237,9 @@ export const daysArgs = z.object({
 
 export const moveArgs = z.object({
   entryId: z.uuid(),
-  meal: z.enum(MEALS).optional(),
+  meal: z.string().trim().min(1).max(60).optional(),
   date: dayArg,
+  status: z.enum(['planned', 'eaten']).optional(),
   grams: z.number().positive().max(5000).optional(),
   gramsEstimated: z.boolean().optional(),
   /** When it was eaten, ISO 8601 with offset; now if left out. */
@@ -505,6 +509,11 @@ export const TOOLS = [
             'breakfast until 10:00, lunch 12:00-13:30, dinner 17:30-18:30, ' +
             'otherwise snack.',
         },
+        date: {
+          type: 'string',
+          description:
+            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+        },
         foodId: {
           type: 'string',
           description:
@@ -604,7 +613,8 @@ export const TOOLS = [
         sugarAlcoholFactor: SUGAR_ALCOHOL_FACTOR_PROP,
         date: {
           type: 'string',
-          description: 'YYYY-MM-DD, today or yesterday. Defaults to today.',
+          description:
+            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
         },
         estimated: {
           type: 'boolean',
@@ -637,8 +647,8 @@ export const TOOLS = [
       'the other nutrients known), the day\'s goal if one is set, and every entry ' +
       'grouped by meal, each with the id that move_entry and delete_entry take. ' +
       'Defaults to today. Marks estimated weights and estimated values. Days ' +
-      'before yesterday can be read when the user asks about them, if they ' +
-      'have allowed it in Settings; those come without ids, being read-only.',
+      'before yesterday can be read and edited when the user asks about them, ' +
+      'if they have allowed it in Settings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -731,7 +741,8 @@ export const TOOLS = [
     description:
       'Change which meal an entry belongs to, which day it is on, or how many ' +
       'grams it was. Use it to put right something logged to the wrong meal or ' +
-      'day. Get the id from get_day. Only today and yesterday can be changed.',
+      'day. Get the id from get_day. Today and yesterday can always be changed; ' +
+      'earlier days can also be changed if allowed in Settings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -812,8 +823,9 @@ export const TOOLS = [
     title: 'Remove an entry',
     description:
       'Take an entry off the log entirely -- something logged twice, or that ' +
-      'was not eaten. Get the id from get_day. Only today and yesterday can be ' +
-      'changed. This cannot be undone, so confirm before using it.',
+      'was not eaten. Get the id from get_day. Today and yesterday can always ' +
+      'be changed; earlier days can also be changed if allowed in Settings. ' +
+      'This cannot be undone, so confirm before using it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -855,16 +867,19 @@ const MERGE_REFUSALS: Record<MergeFailure, string> = {
 };
 
 /** Said the same way everywhere, so the limit reads as a rule not a glitch. */
-const refuseDay = (date: string): string =>
-  `${date} is outside what can be changed from here. Only ${toDateKey()} ` +
-  `(today) and ${addDays(toDateKey(), -1)} (yesterday) are editable — older ` +
-  'days have to be edited in the app.';
+const refuseDay = (date: string, history = false): string =>
+  history
+    ? `${date} is in the future.`
+    : `${date} is outside what can be changed from here. Only ${toDateKey()} ` +
+      `(today) and ${addDays(toDateKey(), -1)} (yesterday) are editable unless ` +
+      'the user turns on "Read & edit earlier days" under Agent access in the ' +
+      "app's Settings.";
 
 const refuseRead = (date: string, history: boolean): string =>
   history
     ? `${date} is in the future.`
     : `${date} cannot be read from here. Only today and yesterday can, unless ` +
-      'the user turns on "Read earlier days" under Agent access in the ' +
+      'the user turns on "Read & edit earlier days" under Agent access in the ' +
       "app's Settings.";
 
 async function readsHistory(db: Database, userId: string): Promise<boolean> {
@@ -1141,7 +1156,16 @@ export async function callTool(
     const refusal = refuseDish(a);
     if (refusal) return text(refusal, true);
     const loggedOn = a.date ?? toDateKey();
-    if (!isEditableDay(loggedOn)) return text(refuseDay(loggedOn), true);
+    const history = await readsHistory(db, owner.id);
+    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
+    const slot = await resolveSlot(db, owner.id, { meal: a.meal });
+    if (!slot) {
+      const slots = await listMealSlots(db, owner.id);
+      return text(
+        `No meal slot matching "${a.meal}". Active slots: ${slots.map((s) => s.name).join(', ')}.`,
+        true,
+      );
+    }
 
     const plain = stripEstimateMarker(a.name).name || a.name;
     const per100 = 100 / a.grams;
@@ -1166,7 +1190,8 @@ export async function callTool(
         userId: owner.id,
         foodId: dish.id,
         loggedOn,
-        meal: a.meal as Meal,
+        slotId: slot.id,
+        status: a.status ?? 'eaten',
         grams: a.grams,
         gramsEstimated: a.gramsEstimated,
         ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
@@ -1176,7 +1201,7 @@ export async function callTool(
       return snapshot;
     });
     return text(
-      `Logged ${describeGrams(a.grams, a.gramsEstimated)} of ${plain} to ${a.meal} on ` +
+      `Logged ${describeGrams(a.grams, a.gramsEstimated)} of ${plain} to ${slot.slug ?? slot.name} on ` +
         `${loggedOn}, as a one-off: ${describeMacros(macros)}. Not saved as a food.`,
     );
   }
@@ -1305,15 +1330,25 @@ export async function callTool(
     }
 
     const loggedOn = a.date ?? toDateKey();
-    if (!isEditableDay(loggedOn)) {
-      return text(refuseDay(loggedOn), true);
+    const history = await readsHistory(db, owner.id);
+    if (!isEditableDay(loggedOn, history)) {
+      return text(refuseDay(loggedOn, history), true);
+    }
+    const slot = await resolveSlot(db, owner.id, { meal: a.meal });
+    if (!slot) {
+      const slots = await listMealSlots(db, owner.id);
+      return text(
+        `No meal slot matching "${a.meal}". Active slots: ${slots.map((s) => s.name).join(', ')}.`,
+        true,
+      );
     }
     const macros = snapshotFor(food, a.grams);
     await db.insert(logEntries).values({
       userId: owner.id,
       foodId: food.id,
       loggedOn,
-      meal: a.meal as Meal,
+      slotId: slot.id,
+      status: a.status ?? 'eaten',
       grams: a.grams,
       gramsEstimated: a.gramsEstimated ?? false,
       ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
@@ -1322,7 +1357,7 @@ export async function callTool(
     });
 
     return text(
-      `Logged ${describeGrams(a.grams, a.gramsEstimated ?? false, food.gramsUnknown)} of ${food.name} to ${a.meal} on ${loggedOn}: ` +
+      `Logged ${describeGrams(a.grams, a.gramsEstimated ?? false, food.gramsUnknown)} of ${food.name} to ${slot.slug ?? slot.name} on ${loggedOn}: ` +
         `${describeMacros(macros)}.` +
         (created && a.portions?.length
           ? `\nPortions saved: ${a.portions.map((p) => `${p.label.trim()} ${p.grams}g`).join(', ')}.`
@@ -1352,33 +1387,36 @@ export async function callTool(
     const date = parsed.data.date ?? toDateKey();
     const history = await readsHistory(db, owner.id);
     if (!isReadableDay(date, history)) return text(refuseRead(date, history), true);
-    const editable = isEditableDay(date);
-    const entries = await entriesForRange(db, owner.id, date, date);
-    const { totals, missing } = totalsOf(entries);
-    const goal = await goalOn(db, owner.id, date);
+    const editable = isEditableDay(date, history);
+    const day = await resolveDay(db, owner.id, date);
+    const allEntries = day.slots.flatMap((s) => s.entries);
 
-    if (entries.length === 0) {
+    if (allEntries.length === 0) {
       return text(`Nothing logged yet on ${date}.`);
     }
 
-    const byMeal = MEALS.map((meal) => {
-      const rows = entries.filter((e) => e.meal === meal);
-      if (rows.length === 0) return null;
-      return `${meal}:\n${rows
-        .map(
-          (e) =>
-            `  ${e.food.name}${e.food.oneOff ? ' (one-off)' : ''}${e.food.estimated ? ' (values estimated)' : ''} — ` +
-            `${describeGrams(e.grams, e.gramsEstimated, e.food.gramsUnknown)}, ${describeMacros(e)}, eaten ${e.eatenAt}` +
-            (editable ? ` [id ${e.id}]` : ''),
-        )
-        .join('\n')}`;
-    }).filter(Boolean);
+    const byMeal = day.slots
+      .filter((s) => s.entries.length > 0)
+      .map(
+        (s) =>
+          `${s.slug ?? s.name}:\n${s.entries
+            .map(
+              (e) =>
+                `  ${e.food.name}${e.food.oneOff ? ' (one-off)' : ''}${e.food.estimated ? ' (values estimated)' : ''}` +
+                `${e.status === 'planned' ? ' [planned]' : ''}${e.fromDefault ? ' [default]' : ''} — ` +
+                `${describeGrams(e.grams, e.gramsEstimated, e.food.gramsUnknown)}, ${describeMacros(e)}, eaten ${e.eatenAt}` +
+                (editable && !e.fromDefault ? ` [id ${e.id}]` : ''),
+            )
+            .join('\n')}`,
+      );
 
-    const details = describeDetails(totals, missing);
+    const hasPlanned = allEntries.some((e) => e.status === 'planned');
+    const details = describeDetails(day.totals, day.missing);
     const summary =
-      `${date}: ${describeMacros(totals)}` +
-      (goal
-        ? `\nGoals: ${describeGoals(orderTargets(goal.targets), totals)}`
+      `${date}: ${describeMacros(day.totals)}` +
+      (hasPlanned ? `\nEaten so far: ${describeMacros(day.eaten)}` : '') +
+      (day.goal
+        ? `\nGoals: ${describeGoals(orderTargets(day.goal.targets), day.totals)}`
         : ' (no goal set)') +
       (details ? `\nAlso: ${details}` : '');
 
@@ -1397,7 +1435,7 @@ export async function callTool(
     for (const date of [from, to]) {
       if (!isReadableDay(date, history)) return text(refuseRead(date, history), true);
     }
-    const days = await daySummaries(db, owner.id, from, to);
+    const days = await daySummariesWithDefaults(db, owner.id, from, to);
     return text(
       days
         .map((d) =>
@@ -1544,33 +1582,47 @@ export async function callTool(
     // Scoped to the owner as well as the id: a token must not be able to
     // reach a row by guessing at a uuid from another account.
     const [row] = await db
-      .select({ entry: logEntries, food: foods })
+      .select({ entry: logEntries, food: foods, slot: mealSlots })
       .from(logEntries)
       .innerJoin(foods, eq(foods.id, logEntries.foodId))
+      .innerJoin(mealSlots, eq(mealSlots.id, logEntries.slotId))
       .where(and(eq(logEntries.id, a.entryId), eq(logEntries.userId, owner.id)))
       .limit(1);
 
     if (!row) return text(`No entry with id ${a.entryId}. Try get_day.`, true);
+    const history = await readsHistory(db, owner.id);
     // Where it is now has to be in range too, or an old day could be emptied
     // one entry at a time without ever naming its date.
-    if (!isEditableDay(row.entry.loggedOn)) {
-      return text(refuseDay(row.entry.loggedOn), true);
+    if (!isEditableDay(row.entry.loggedOn, history)) {
+      return text(refuseDay(row.entry.loggedOn, history), true);
     }
 
     if (name === 'delete_entry') {
       await deleteEntry(db, owner.id, a.entryId);
       return text(
         `Removed ${row.entry.grams}g of ${row.food.name} from ` +
-          `${row.entry.meal} on ${row.entry.loggedOn}.`,
+          `${row.slot.slug ?? row.slot.name} on ${row.entry.loggedOn}.`,
       );
     }
 
     const move = a as z.infer<typeof moveArgs>;
     const loggedOn = move.date ?? row.entry.loggedOn;
-    if (!isEditableDay(loggedOn)) return text(refuseDay(loggedOn), true);
+    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
 
-    const meal = move.meal ?? row.entry.meal;
+    let nextSlot = row.slot;
+    if (move.meal) {
+      const resolved = await resolveSlot(db, owner.id, { meal: move.meal });
+      if (!resolved) {
+        const slots = await listMealSlots(db, owner.id);
+        return text(
+          `No meal slot matching "${move.meal}". Active slots: ${slots.map((s) => s.name).join(', ')}.`,
+          true,
+        );
+      }
+      nextSlot = resolved;
+    }
     const grams = move.grams ?? row.entry.grams;
+    const status = move.status ?? row.entry.status;
     const gramsEstimated =
       move.gramsEstimated ?? (grams === row.entry.grams && row.entry.gramsEstimated);
     // Re-snapshotted from the food when the amount changes, the same as the
@@ -1582,7 +1634,8 @@ export async function callTool(
       .update(logEntries)
       .set({
         loggedOn,
-        meal,
+        slotId: nextSlot.id,
+        status,
         grams,
         gramsEstimated,
         ...(move.eatenAt ? { eatenAt: new Date(move.eatenAt) } : {}),
@@ -1591,7 +1644,7 @@ export async function callTool(
       .where(eq(logEntries.id, a.entryId));
 
     return text(
-      `${row.food.name} is now ${describeGrams(grams, gramsEstimated)} in ${meal} on ${loggedOn}: ` +
+      `${row.food.name} is now ${describeGrams(grams, gramsEstimated)} in ${nextSlot.slug ?? nextSlot.name} on ${loggedOn}: ` +
         `${describeMacros(snapshot ?? row.entry)}.`,
     );
   }
@@ -1749,9 +1802,9 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
                 'description. estimated: you judged the per-100g values of a ' +
                 'new food. A photo of a known food is usually only the first; ' +
                 'a dish is usually both, so log_dish assumes both.\n\n' +
-                'Only today and yesterday can be changed. Earlier days can be ' +
-                'read with get_day and get_days when the user asks about ' +
-                'them, if they have allowed it in Settings.',
+                'Today and yesterday can always be changed. Earlier days can be ' +
+                'read and edited when the user asks about them, if they have ' +
+                'allowed it in Settings.',
             });
           }
 

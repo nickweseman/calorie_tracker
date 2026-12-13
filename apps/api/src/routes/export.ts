@@ -10,10 +10,16 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import {
+  defaultMealItems,
+  defaultMealOverrides,
+  defaultMeals,
   foods,
   foodServings,
   goals,
   logEntries,
+  mealSlots,
+  savedMealItems,
+  savedMeals,
   users,
   weights,
 } from '../db/schema.ts';
@@ -56,13 +62,23 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         birthDate: users.birthDate,
         heightCm: users.heightCm,
         activityLevel: users.activityLevel,
+        defaultsAutoEaten: users.defaultsAutoEaten,
         createdAt: users.createdAt,
       })
       .from(users)
       .where(eq(users.id, user.id))
       .limit(1);
 
-    const [goalRows, weightRows, entryRows, customFoods] = await Promise.all([
+    const [
+      goalRows,
+      weightRows,
+      entryRows,
+      customFoods,
+      slotRows,
+      defaultMealRows,
+      overrideRows,
+      savedMealRows,
+    ] = await Promise.all([
       db
         .select({
           effectiveFrom: goals.effectiveFrom,
@@ -82,7 +98,9 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       db
         .select({
           loggedOn: logEntries.loggedOn,
-          meal: logEntries.meal,
+          slotId: logEntries.slotId,
+          slotName: mealSlots.name,
+          status: logEntries.status,
           grams: logEntries.grams,
           gramsEstimated: logEntries.gramsEstimated,
           ...entryNutrients,
@@ -94,6 +112,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         })
         .from(logEntries)
         .innerJoin(foods, eq(foods.id, logEntries.foodId))
+        .innerJoin(mealSlots, eq(mealSlots.id, logEntries.slotId))
         .where(eq(logEntries.userId, user.id))
         .orderBy(asc(logEntries.loggedOn), asc(logEntries.createdAt)),
 
@@ -111,7 +130,97 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .from(foods)
         .where(and(eq(foods.createdBy, user.id), eq(foods.oneOff, false)))
         .orderBy(asc(foods.name)),
+
+      db
+        .select({
+          id: mealSlots.id,
+          slug: mealSlots.slug,
+          name: mealSlots.name,
+          sortOrder: mealSlots.sortOrder,
+          defaultTime: mealSlots.defaultTime,
+          archivedAt: mealSlots.archivedAt,
+        })
+        .from(mealSlots)
+        .where(eq(mealSlots.userId, user.id))
+        .orderBy(asc(mealSlots.sortOrder), asc(mealSlots.createdAt)),
+
+      db
+        .select({
+          id: defaultMeals.id,
+          slotId: defaultMeals.slotId,
+          effectiveFrom: defaultMeals.effectiveFrom,
+          origin: defaultMeals.origin,
+        })
+        .from(defaultMeals)
+        .where(eq(defaultMeals.userId, user.id))
+        .orderBy(asc(defaultMeals.effectiveFrom)),
+
+      db
+        .select({
+          slotId: defaultMealOverrides.slotId,
+          date: defaultMealOverrides.date,
+          mode: defaultMealOverrides.mode,
+        })
+        .from(defaultMealOverrides)
+        .where(eq(defaultMealOverrides.userId, user.id))
+        .orderBy(asc(defaultMealOverrides.date)),
+
+      db
+        .select({
+          id: savedMeals.id,
+          name: savedMeals.name,
+          defaultSlotId: savedMeals.defaultSlotId,
+          origin: savedMeals.origin,
+        })
+        .from(savedMeals)
+        .where(eq(savedMeals.userId, user.id))
+        .orderBy(asc(savedMeals.name)),
     ]);
+
+    const savedItemRows = savedMealRows.length
+      ? await db
+          .select({
+            savedMealId: savedMealItems.savedMealId,
+            foodId: savedMealItems.foodId,
+            foodName: foods.name,
+            grams: savedMealItems.grams,
+            gramsEstimated: savedMealItems.gramsEstimated,
+          })
+          .from(savedMealItems)
+          .innerJoin(foods, eq(foods.id, savedMealItems.foodId))
+          .orderBy(asc(savedMealItems.sortOrder))
+      : [];
+    const savedItemsByMeal = new Map<string, typeof savedItemRows>();
+    for (const item of savedItemRows) {
+      const list = savedItemsByMeal.get(item.savedMealId);
+      if (list) list.push(item);
+      else savedItemsByMeal.set(item.savedMealId, [item]);
+    }
+
+    const defaultItemRows = defaultMealRows.length
+      ? await db
+          .select({
+            defaultMealId: defaultMealItems.defaultMealId,
+            foodId: defaultMealItems.foodId,
+            foodName: foods.name,
+            grams: defaultMealItems.grams,
+            gramsEstimated: defaultMealItems.gramsEstimated,
+            kcal: defaultMealItems.kcal,
+            fatG: defaultMealItems.fatG,
+            carbsG: defaultMealItems.carbsG,
+            proteinG: defaultMealItems.proteinG,
+            netCarbsG: defaultMealItems.netCarbsG,
+          })
+          .from(defaultMealItems)
+          .innerJoin(foods, eq(foods.id, defaultMealItems.foodId))
+          .orderBy(asc(defaultMealItems.sortOrder))
+      : [];
+    const defaultItemsByMeal = new Map<string, typeof defaultItemRows>();
+    for (const item of defaultItemRows) {
+      const list = defaultItemsByMeal.get(item.defaultMealId);
+      if (list) list.push(item);
+      else defaultItemsByMeal.set(item.defaultMealId, [item]);
+    }
 
     const servings = customFoods.length
       ? await db
@@ -138,10 +247,20 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
     return {
       // Bumped if the shape ever changes, so an old file stays readable.
-      formatVersion: 3,
+      formatVersion: 4,
       exportedAt: new Date().toISOString(),
       profile,
       goals: goalRows.map((g) => ({ ...g, targets: orderTargets(g.targets) })),
+      mealSlots: slotRows,
+      defaultMeals: defaultMealRows.map((dm) => ({
+        ...dm,
+        items: (defaultItemsByMeal.get(dm.id) ?? []).map(({ defaultMealId: _, ...rest }) => rest),
+      })),
+      defaultMealOverrides: overrideRows,
+      savedMeals: savedMealRows.map((sm) => ({
+        ...sm,
+        items: (savedItemsByMeal.get(sm.id) ?? []).map(({ savedMealId: _, ...rest }) => rest),
+      })),
       weights: weightRows,
       customFoods: customFoods.map((f) => ({
         ...f,

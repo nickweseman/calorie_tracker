@@ -1,5 +1,6 @@
 import { toDateKey, type LogEntryResponse } from '@eats/shared';
 import { useState } from 'react';
+import { formatMinutes12h } from '../lib/labels.ts';
 import { MACRO_META } from './Macros.tsx';
 
 const OPEN_KEY = 'eats:timeline-open';
@@ -22,8 +23,8 @@ interface Bucket {
   total: number;
 }
 
-const clock = (minute: number) =>
-  `${String(Math.floor(minute / 60) % 24).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+const clock = (minute: number) => formatMinutes12h(minute, false);
+const axisClock = (minute: number) => formatMinutes12h(minute, true);
 
 /**
  * When the day's food was eaten, and what it was made of: a bar for every
@@ -153,7 +154,7 @@ export function DayTimeline({
                 fontSize={9}
                 fill="var(--color-faint)"
               >
-                {clock(t)}
+                {axisClock(t)}
               </text>
             ))}
             {buckets.map((b) => {

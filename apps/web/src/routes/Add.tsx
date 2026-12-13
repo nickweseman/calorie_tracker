@@ -1,49 +1,75 @@
-import { guessMeal, MEALS, type Meal } from '@eats/shared';
+import { guessSlot } from '@eats/shared';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { FoodPicker } from '../components/FoodPicker.tsx';
 import { MealSwitch } from '../components/MealMenu.tsx';
+import { Spinner } from '../components/ui.tsx';
 import { humanDate } from '../lib/labels.ts';
+import { useMealSlots } from '../lib/queries.ts';
 import { useToday } from '../lib/useToday.ts';
 
 /**
- * Adding food: the picker, under a header that says where it is going.
- *
- * Reached from the Add tab, where the meal is a guess from the time of day,
- * and from the + on a meal, which names both day and meal. Either way the
- * header stays pinned while you scroll and search, because the one thing that
- * must not be in doubt halfway through weighing a dinner is that it is going
- * to dinner, and to today.
+ * Adding food: the picker, under a header that says where it is going (slot +
+ * date, including future dates for meal planning).
  */
 export function Add() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const today = useToday();
   const date = params.get('date') ?? today;
-  const named = params.get('meal');
-  const meal = MEALS.includes(named as Meal) ? (named as Meal) : guessMeal();
+  const slotsQuery = useMealSlots();
+  const slots = slotsQuery.data ?? [];
+
+  const slotParam = params.get('slot');
+  const legacyMeal = params.get('meal');
+  const activeSlot =
+    slots.find((s) => s.id === slotParam) ??
+    (legacyMeal
+      ? slots.find(
+          (s) =>
+            s.slug?.toLowerCase() === legacyMeal.toLowerCase() ||
+            s.name.toLowerCase() === legacyMeal.toLowerCase(),
+        )
+      : undefined) ??
+    guessSlot(slots);
+
   const [scanning, setScanning] = useState(false);
   const focusToken = params.get('focus');
   const initialFoodId = params.get('picked') ?? undefined;
-  // "15:00" from a snack line's +, when now is not in that gap.
   const at = params.get('at');
   const eatenAt =
     at && /^\d{2}:\d{2}$/.test(at)
       ? new Date(`${date}T${at}`).toISOString()
       : undefined;
 
-  // In the URL rather than in state, so a reload or the back button keeps it.
-  const setMeal = (next: Meal) =>
+  const setSlot = (nextId: string) =>
     setParams(
       (prev) => {
         const p = new URLSearchParams(prev);
-        p.set('meal', next);
+        p.set('slot', nextId);
+        p.delete('meal');
         return p;
       },
       { replace: true },
     );
 
+  const setDate = (nextDate: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        p.set('date', nextDate);
+        return p;
+      },
+      { replace: true },
+    );
+  };
+
   const day = humanDate(date, today);
+
+  if (slotsQuery.isPending && !activeSlot) {
+    return <Spinner />;
+  }
 
   return (
     <>
@@ -52,30 +78,30 @@ export function Add() {
         style={{ top: 'env(safe-area-inset-top, 0px)' }}
       >
         <div className="flex items-baseline text-lg">
-          {/* The heading reads as a sentence; the meal menu sits beside it
-            rather than inside it, so a screen reader announces the heading
-            as "Add to lunch, Today" and not as a list of every meal. */}
           <div className="text-ink flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 text-lg font-medium">
             <h1>
               Add to
               <span className="sr-only">
                 {' '}
-                {meal}, {day}
+                {activeSlot?.name ?? 'meal'}, {day}
               </span>
             </h1>
-            <MealSwitch meal={meal} onChange={setMeal} />
-            <span
-              aria-hidden
-              className={date === today ? 'text-muted font-normal' : 'text-accent'}
+            <MealSwitch slot={activeSlot} slots={slots} onChange={setSlot} />
+            <label
+              className={`relative cursor-pointer underline decoration-dotted underline-offset-4 ${
+                date === today ? 'text-muted font-normal' : 'text-accent'
+              }`}
             >
               · {day}
-            </span>
+              <input
+                type="date"
+                aria-label="Target date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="absolute inset-0 cursor-pointer opacity-0"
+              />
+            </label>
           </div>
-          {/* Up here and faint: scanning is for the odd new packet, and the bar
-              under your thumb is for what you do at every meal.
-              The empty character gives it a line of text to share the
-              heading's baseline with, and the pixel centres it on the small
-              letters. */}
           <button
             type="button"
             onClick={() => setScanning(true)}
@@ -100,26 +126,29 @@ export function Add() {
         </div>
       </header>
 
-      <FoodPicker
-        date={date}
-        meal={meal}
-        autoFocusToken={focusToken ?? undefined}
-        initialFoodId={initialFoodId}
-        onInitialFoodHandled={() =>
-          setParams(
-            (prev) => {
-              const p = new URLSearchParams(prev);
-              p.delete('picked');
-              return p;
-            },
-            { replace: true },
-          )
-        }
-        scanning={scanning}
-        onScanClose={() => setScanning(false)}
-        eatenAt={meal === 'snack' ? eatenAt : undefined}
-        onDone={() => navigate(date === today ? '/' : `/day/${date}`)}
-      />
+      {activeSlot && (
+        <FoodPicker
+          date={date}
+          slot={activeSlot}
+          slots={slots}
+          autoFocusToken={focusToken ?? undefined}
+          initialFoodId={initialFoodId}
+          onInitialFoodHandled={() =>
+            setParams(
+              (prev) => {
+                const p = new URLSearchParams(prev);
+                p.delete('picked');
+                return p;
+              },
+              { replace: true },
+            )
+          }
+          scanning={scanning}
+          onScanClose={() => setScanning(false)}
+          eatenAt={eatenAt}
+          onDone={() => navigate(date === today ? '/' : `/day/${date}`)}
+        />
+      )}
     </>
   );
 }

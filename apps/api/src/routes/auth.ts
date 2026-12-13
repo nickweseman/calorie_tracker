@@ -22,6 +22,7 @@ import {
   verifyPassword,
 } from '../lib/auth.ts';
 import { ensureStartingGoal } from '../lib/log.ts';
+import { ensureDefaultMealSlots } from '../lib/planning.ts';
 
 export const authRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const { db, env } = deps;
@@ -79,6 +80,7 @@ export const authRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         // A new account starts with Nick's goal, so Today has something to
         // count down from; Settings changes it from then on.
         await ensureStartingGoal(tx, user.id, toDateKey());
+        await ensureDefaultMealSlots(tx, user.id);
         return user;
       });
 

@@ -1,6 +1,8 @@
 import {
   ACTIVITY_LEVEL_KEYS,
+  cmToFtIn,
   defaultGoalKind,
+  ftInToCm,
   kgToLb,
   lbToKg,
   MACRO_KEYS,
@@ -17,6 +19,7 @@ import {
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
+import { useNavigate } from 'react-router';
 import {
   Button,
   Card,
@@ -26,8 +29,9 @@ import {
   Toggle,
 } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
+import { formatTime12h } from '../lib/labels.ts';
 import { buildDate, commit, version } from '../lib/version.ts';
-import { keys, useGoals, useMe, useProfile } from '../lib/queries.ts';
+import { keys, useGoals, useMe, useMealSlots, useProfile } from '../lib/queries.ts';
 
 const ACTIVITY_LABELS: Record<ActivityLevel, string> = {
   sedentary: 'Sedentary',
@@ -46,6 +50,7 @@ export function Settings() {
       <h1 className="text-ink mb-4 text-lg font-medium">Settings</h1>
       <div className="space-y-6">
         <GoalsCard />
+        <MealSlotsCard />
         <ProfileCard />
 
         <AgentAccessCard />
@@ -55,23 +60,6 @@ export function Settings() {
         <ExportCard />
 
         <VersionCard />
-
-        <Card>
-          {/* Attribution for the shared food data. */}
-          <h2 className="text-ink mb-1 text-[15px] font-semibold">Data sources</h2>
-          <p className="text-muted text-[13px]">
-            Branded products from{' '}
-            <a
-              href="https://world.openfoodfacts.org/"
-              target="_blank"
-              rel="noreferrer noopener"
-              className="text-accent underline underline-offset-4"
-            >
-              Open Food Facts
-            </a>
-            .
-          </p>
-        </Card>
 
         <Card>
           <p className="text-muted mb-3 text-[13px]">
@@ -161,21 +149,21 @@ function AgentAccessCard() {
       hint={
         connections.data?.length ? `${connections.data.length} connected` : undefined
       }
-      description="Let an AI assistant search foods, log meals, and read back today and yesterday — including moving or removing entries it got wrong. It cannot change older days, see your weight, or change your account."
+      description="Let AI assistants (Claude, Gemini, Meta Muse, ChatGPT, or any MCP client) search foods, log meals, and fix entries. By default they can only access today and yesterday — never your weight or account settings."
     >
       <div className="bg-surface border-line mb-4 rounded-xl border p-3">
         <p className="text-muted mb-1 text-[11px] font-medium">Address</p>
         <p className="text-ink nums text-[13px] break-all">{mcpUrl}</p>
         <p className="text-faint mt-1.5 text-[11px]">
-          Paste this into Claude as a custom connector and approve it in the browser. No
-          phrase needed.
+          Paste this into any MCP-compatible assistant that supports OAuth connectors and
+          approve it in the browser. No phrase needed.
         </p>
       </div>
 
       <div className="mb-4">
         <Toggle
-          label="Read earlier days"
-          hint="Lets every connected assistant read your whole food log, not just today and yesterday. Older days still can't be changed."
+          label="Read & edit earlier days"
+          hint="Lets connected assistants read and fix entries on older days, not just today and yesterday."
           checked={profile.data?.agentHistory ?? false}
           disabled={!profile.data || saveHistory.isPending}
           onChange={(next) => saveHistory.mutate(next)}
@@ -215,109 +203,126 @@ function AgentAccessCard() {
         </div>
       )}
 
-      {saved && (
-        <div className="border-accent/40 bg-accent-soft mb-4 rounded-xl border p-3">
-          <p className="text-ink mb-2 text-[13px] font-medium">
-            Saved. Write it down if you won't remember it — it isn't shown again.
-          </p>
-          <p className="text-ink mb-3 text-[15px] font-semibold break-all">{saved}</p>
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              className="flex-1"
-              onClick={() => {
-                void navigator.clipboard.writeText(saved);
-                setCopied(true);
-              }}
-            >
-              {copied ? 'Copied' : 'Copy'}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => {
-                setSaved(null);
-                setCopied(false);
-              }}
-            >
-              Done
-            </Button>
-          </div>
-        </div>
-      )}
-
-      <form
-        className="space-y-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          create.mutate();
-        }}
-      >
-        <Field
-          label="Secret phrase"
-          value={secret}
-          onChange={(e) => setSecret(e.target.value)}
-          placeholder="orchard-totem-rust"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          hint="For clients that can't sign in through a browser, such as Claude Code. A few words you'll remember; one word on its own is too easy to guess."
-        />
-        <button
-          type="button"
-          onClick={() => suggest.mutate()}
-          className="text-accent min-h-11 px-1 text-[13px] underline underline-offset-4"
-        >
-          {suggest.isPending ? 'Thinking…' : 'Suggest one for me'}
-        </button>
-
-        <div className="flex items-end gap-2">
-          <div className="flex-1">
-            <Field
-              label="Which agent?"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Claude"
-            />
-          </div>
-          <Button type="submit" disabled={create.isPending || !secret.trim()}>
-            {create.isPending ? 'Saving…' : 'Save'}
-          </Button>
-        </div>
-      </form>
-
-      {create.error instanceof ApiError && (
-        <p className="mt-2">
-          <ErrorNote>{create.error.message}</ErrorNote>
+      <div className="border-line border-t pt-4">
+        <p className="text-ink mb-1 text-[13px] font-medium">Secret phrases</p>
+        <p className="text-faint mb-3 text-xs">
+          For clients that can't sign in through a browser (such as Claude Code or
+          scripts). You can add as many phrases as you want—e.g. one for Claude Code and
+          another for Gemini—and revoke any of them individually.
         </p>
-      )}
 
-      {(tokens.data?.length ?? 0) > 0 && (
-        <ul className="divide-line mt-4 divide-y">
-          {tokens.data?.map((t) => (
-            <li key={t.id} className="flex items-center justify-between gap-3 py-2">
-              <div className="min-w-0">
-                <p className="text-ink truncate text-[13px]">
-                  {t.name}
-                  <span className="text-faint"> · {t.hint}</span>
-                </p>
-                <p className="text-faint nums text-[11px]">
-                  {t.lastUsedAt
-                    ? `last used ${new Date(t.lastUsedAt).toLocaleDateString()}`
-                    : 'never used'}
-                </p>
-              </div>
-              <button
+        {saved && (
+          <div className="border-accent/40 bg-accent-soft mb-4 rounded-xl border p-3">
+            <p className="text-ink mb-2 text-[13px] font-medium">
+              Phrase added. Copy or write it down now — it isn't shown again.
+            </p>
+            <p className="text-ink mb-3 text-[15px] font-semibold break-all">{saved}</p>
+            <div className="flex gap-2">
+              <Button
                 type="button"
-                onClick={() => revoke.mutate(t.id)}
-                className="text-danger min-h-11 shrink-0 px-1 text-[13px] underline underline-offset-4"
+                className="flex-1"
+                onClick={() => {
+                  void navigator.clipboard.writeText(saved);
+                  setCopied(true);
+                }}
               >
-                Revoke
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+                {copied ? 'Copied' : 'Copy'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setSaved(null);
+                  setCopied(false);
+                }}
+              >
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            create.mutate();
+          }}
+        >
+          <Field
+            label="New secret phrase"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            placeholder="orchard-totem-rust"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            hint="A few words you'll remember; one word on its own is too easy to guess."
+          />
+          <button
+            type="button"
+            onClick={() => suggest.mutate()}
+            className="text-accent min-h-11 px-1 text-[13px] underline underline-offset-4"
+          >
+            {suggest.isPending ? 'Thinking…' : 'Suggest one for me'}
+          </button>
+
+          <div>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Field
+                  label="Label (optional)"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Claude Code, Gemini, Meta Muse…"
+                />
+              </div>
+              <Button type="submit" disabled={create.isPending || !secret.trim()}>
+                {create.isPending ? 'Adding…' : 'Add phrase'}
+              </Button>
+            </div>
+            <p className="text-faint mt-1.5 text-xs">
+              Names this phrase in the list below and tags entries logged with it.
+            </p>
+          </div>
+        </form>
+
+        {create.error instanceof ApiError && (
+          <p className="mt-2">
+            <ErrorNote>{create.error.message}</ErrorNote>
+          </p>
+        )}
+
+        {(tokens.data?.length ?? 0) > 0 && (
+          <div className="mt-4">
+            <p className="text-muted mb-1 text-[11px] font-medium">Active phrases</p>
+            <ul className="divide-line divide-y">
+              {tokens.data?.map((t) => (
+                <li key={t.id} className="flex items-center justify-between gap-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-ink truncate text-[13px]">
+                      {t.name}
+                      <span className="text-faint"> · {t.hint}</span>
+                    </p>
+                    <p className="text-faint nums text-[11px]">
+                      {t.lastUsedAt
+                        ? `last used ${new Date(t.lastUsedAt).toLocaleDateString()}`
+                        : 'never used'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => revoke.mutate(t.id)}
+                    className="text-danger min-h-11 shrink-0 px-1 text-[13px] underline underline-offset-4"
+                  >
+                    Revoke
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
     </Disclosure>
   );
 }
@@ -416,6 +421,36 @@ function FoodSourcesCard() {
           onChange={(next) => save.mutate({ useOffBarcode: next })}
         />
       </div>
+      <p className="text-faint mt-3 text-[11px]">
+        External data from{' '}
+        <a
+          href="https://www.fatsecret.com"
+          target="_blank"
+          rel="noreferrer noopener"
+          className="underline underline-offset-2"
+        >
+          FatSecret
+        </a>
+        ,{' '}
+        <a
+          href="https://fdc.nal.usda.gov/"
+          target="_blank"
+          rel="noreferrer noopener"
+          className="underline underline-offset-2"
+        >
+          USDA FoodData Central
+        </a>
+        , and{' '}
+        <a
+          href="https://world.openfoodfacts.org/"
+          target="_blank"
+          rel="noreferrer noopener"
+          className="underline underline-offset-2"
+        >
+          Open Food Facts
+        </a>
+        .
+      </p>
       {save.error instanceof ApiError && (
         <p className="mt-3">
           <ErrorNote>{save.error.message}</ErrorNote>
@@ -481,6 +516,7 @@ function VersionCard() {
                 {buildDate.toLocaleString(undefined, {
                   dateStyle: 'medium',
                   timeStyle: 'short',
+                  hour12: true,
                 })}
               </span>
             </dd>
@@ -952,12 +988,266 @@ function KindToggle({
   );
 }
 
+function MealSlotsCard() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const profile = useProfile();
+  const slots = useMealSlots();
+  const [newName, setNewName] = useState('');
+  const [newTime, setNewTime] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editTime, setEditTime] = useState('');
+
+  const settle = () => {
+    void qc.invalidateQueries({ queryKey: ['meal-slots'] });
+    void qc.invalidateQueries({ queryKey: ['day'] });
+    void qc.invalidateQueries({ queryKey: ['default-meals'] });
+    void qc.invalidateQueries({ queryKey: ['summary'] });
+  };
+
+  const toggleAuto = useMutation({
+    mutationFn: (defaultsAutoEaten: boolean) => {
+      const p = profile.data;
+      if (!p) throw new Error('Profile not loaded yet.');
+      return api.saveProfile({ ...p, defaultsAutoEaten });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.profile });
+      void qc.invalidateQueries({ queryKey: ['day'] });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+    },
+  });
+
+  const createSlot = useMutation({
+    mutationFn: () =>
+      api.createMealSlot({
+        name: newName.trim(),
+        defaultTime: newTime.trim() ? newTime.trim() : null,
+      }),
+    onSuccess: () => {
+      setNewName('');
+      setNewTime('');
+      settle();
+    },
+  });
+
+  const updateSlot = useMutation({
+    mutationFn: (vars: { id: string; name: string; defaultTime: string | null }) =>
+      api.updateMealSlot(vars.id, {
+        name: vars.name.trim(),
+        defaultTime: vars.defaultTime,
+      }),
+    onSuccess: () => {
+      setEditingId(null);
+      settle();
+    },
+  });
+
+  const deleteSlot = useMutation({
+    mutationFn: api.deleteMealSlot,
+    onSuccess: settle,
+  });
+
+  const reorder = useMutation({
+    mutationFn: api.reorderMealSlots,
+    onSuccess: settle,
+  });
+
+  const list = slots.data ?? [];
+  const move = (idx: number, dir: -1 | 1) => {
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= list.length) return;
+    const ids = list.map((s) => s.id);
+    const tmp = ids[idx]!;
+    ids[idx] = ids[nextIdx]!;
+    ids[nextIdx] = tmp;
+    reorder.mutate(ids);
+  };
+
+  const error = [
+    toggleAuto.error,
+    createSlot.error,
+    updateSlot.error,
+    deleteSlot.error,
+    reorder.error,
+  ].find((e) => e instanceof ApiError);
+
+  return (
+    <Disclosure
+      title="Meal slots & defaults"
+      hint={list.length ? `${list.length} ${list.length === 1 ? 'slot' : 'slots'}` : undefined}
+      description="Customize your meal slots (e.g. a single 4 PM Meal) and configure default meals that fill every day automatically."
+    >
+      <div className="space-y-4">
+        <Toggle
+          label="Defaults count as eaten automatically"
+          hint="On today and past days, default meals count as eaten without confirming. Future days always stay planned until the day arrives."
+          checked={profile.data?.defaultsAutoEaten ?? true}
+          disabled={!profile.data || toggleAuto.isPending}
+          onChange={(next) => toggleAuto.mutate(next)}
+        />
+
+        <Button
+          type="button"
+          variant="ghost"
+          className="w-full"
+          onClick={() => navigate('/defaults')}
+        >
+          Edit default meals →
+        </Button>
+
+        <div>
+          <p className="text-muted mb-2 text-[13px] font-medium">Your meal slots</p>
+          <ul className="divide-line divide-y">
+            {list.map((slot, idx) => (
+              <li key={slot.id} className="py-2">
+                {editingId === slot.id ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-[1fr_auto] gap-2">
+                      <Field
+                        label="Name"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                      />
+                      <Field
+                        label="Time"
+                        type="time"
+                        value={editTime}
+                        onChange={(e) => setEditTime(e.target.value)}
+                        className="w-28"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        disabled={!editName.trim() || updateSlot.isPending}
+                        onClick={() =>
+                          updateSlot.mutate({
+                            id: slot.id,
+                            name: editName,
+                            defaultTime: editTime.trim() ? editTime.trim() : null,
+                          })
+                        }
+                      >
+                        Save
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={() => setEditingId(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-ink truncate text-[14px] font-medium">
+                        {slot.name}
+                      </p>
+                      <p className="text-faint text-[11px]">
+                        {slot.defaultTime
+                          ? `Usually around ${formatTime12h(slot.defaultTime, false)}`
+                          : 'Any time'}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`Move ${slot.name} up`}
+                        disabled={idx === 0 || reorder.isPending}
+                        onClick={() => move(idx, -1)}
+                        className="border-line text-muted grid size-8 place-items-center rounded-lg border text-xs disabled:opacity-30"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${slot.name} down`}
+                        disabled={idx === list.length - 1 || reorder.isPending}
+                        onClick={() => move(idx, 1)}
+                        className="border-line text-muted grid size-8 place-items-center rounded-lg border text-xs disabled:opacity-30"
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(slot.id);
+                          setEditName(slot.name);
+                          setEditTime(slot.defaultTime ?? '');
+                        }}
+                        className="text-accent px-2 text-[12px] underline underline-offset-4"
+                      >
+                        Edit
+                      </button>
+                      {list.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${slot.name}`}
+                          disabled={deleteSlot.isPending}
+                          onClick={() => deleteSlot.mutate(slot.id)}
+                          className="text-danger px-1 text-[12px] underline underline-offset-4"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <form
+          className="space-y-2 border-line border-t pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (newName.trim()) createSlot.mutate();
+          }}
+        >
+          <p className="text-muted text-[13px] font-medium">Add a meal slot</p>
+          <div className="grid grid-cols-[1fr_auto] gap-2">
+            <Field
+              label="Name"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="4 PM Meal"
+            />
+            <Field
+              label="Time (opt.)"
+              type="time"
+              value={newTime}
+              onChange={(e) => setNewTime(e.target.value)}
+              className="w-28"
+            />
+          </div>
+          <Button
+            type="submit"
+            variant="ghost"
+            className="w-full"
+            disabled={!newName.trim() || createSlot.isPending}
+          >
+            {createSlot.isPending ? 'Adding…' : 'Add meal slot'}
+          </Button>
+        </form>
+
+        {error instanceof ApiError && <ErrorNote>{error.message}</ErrorNote>}
+      </div>
+    </Disclosure>
+  );
+}
+
 function ProfileCard() {
   const qc = useQueryClient();
   const profile = useProfile();
   const [sex, setSex] = useState<Sex | ''>('');
   const [birthDate, setBirthDate] = useState('');
-  const [heightCm, setHeightCm] = useState('');
+  const [heightFt, setHeightFt] = useState('');
+  const [heightIn, setHeightIn] = useState('');
   const [activityLevel, setActivityLevel] = useState<ActivityLevel | ''>('');
   const [targetWeight, setTargetWeight] = useState('');
 
@@ -965,7 +1255,14 @@ function ProfileCard() {
     if (!profile.data) return;
     setSex(profile.data.sex ?? '');
     setBirthDate(profile.data.birthDate ?? '');
-    setHeightCm(profile.data.heightCm === null ? '' : String(profile.data.heightCm));
+    if (profile.data.heightCm === null) {
+      setHeightFt('');
+      setHeightIn('');
+    } else {
+      const { feet, inches } = cmToFtIn(profile.data.heightCm);
+      setHeightFt(String(feet));
+      setHeightIn(String(inches));
+    }
     setActivityLevel(profile.data.activityLevel ?? '');
     setTargetWeight(
       profile.data.targetWeightKg === null
@@ -974,12 +1271,27 @@ function ProfileCard() {
     );
   }, [profile.data]);
 
+  const heightEmpty = heightFt.trim() === '' && heightIn.trim() === '';
+  const parsedFt = heightFt.trim() === '' ? 0 : Number(heightFt.replace(',', '.'));
+  const parsedIn = heightIn.trim() === '' ? 0 : Number(heightIn.replace(',', '.'));
+  const computedHeightCm = heightEmpty ? null : ftInToCm(parsedFt, parsedIn);
+  const heightInvalid =
+    !heightEmpty &&
+    (!Number.isFinite(parsedFt) ||
+      !Number.isFinite(parsedIn) ||
+      parsedFt < 0 ||
+      parsedIn < 0 ||
+      parsedIn >= 12 ||
+      computedHeightCm === null ||
+      computedHeightCm < 50 ||
+      computedHeightCm > 260);
+
   const save = useMutation({
     mutationFn: () =>
       api.saveProfile({
         sex: sex === '' ? null : sex,
         birthDate: birthDate === '' ? null : birthDate,
-        heightCm: heightCm === '' ? null : Number(heightCm),
+        heightCm: computedHeightCm,
         activityLevel: activityLevel === '' ? null : activityLevel,
         // Empty clears the goal, which is how you turn the projection off.
         targetWeightKg:
@@ -1013,7 +1325,7 @@ function ProfileCard() {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          if (!heightInvalid) save.mutate();
         }}
       >
         <Select
@@ -1028,13 +1340,34 @@ function ProfileCard() {
           value={birthDate}
           onChange={(e) => setBirthDate(e.target.value)}
         />
-        <Field
-          label="Height"
-          suffix="cm"
-          inputMode="decimal"
-          value={heightCm}
-          onChange={(e) => setHeightCm(e.target.value)}
-        />
+        <div>
+          <span className="text-muted mb-1.5 block text-[13px] font-medium">Height</span>
+          <div className="grid grid-cols-2 gap-2">
+            <Field
+              label="Feet"
+              suffix="ft"
+              inputMode="numeric"
+              value={heightFt}
+              placeholder="5"
+              invalid={heightInvalid}
+              onChange={(e) => setHeightFt(e.target.value)}
+            />
+            <Field
+              label="Inches"
+              suffix="in"
+              inputMode="decimal"
+              value={heightIn}
+              placeholder="10"
+              invalid={heightInvalid}
+              onChange={(e) => setHeightIn(e.target.value)}
+            />
+          </div>
+          {heightInvalid && (
+            <p className="text-danger mt-1 text-xs">
+              Enter a valid height (inches must be under 12).
+            </p>
+          )}
+        </div>
         <Select
           label="Activity level"
           value={activityLevel}
@@ -1053,7 +1386,7 @@ function ProfileCard() {
 
         {save.error instanceof ApiError && <ErrorNote>{save.error.message}</ErrorNote>}
 
-        <Button type="submit" className="w-full" disabled={save.isPending}>
+        <Button type="submit" className="w-full" disabled={save.isPending || heightInvalid}>
           {save.isPending ? 'Saving…' : save.isSuccess ? 'Saved' : 'Save'}
         </Button>
       </form>

@@ -1,14 +1,5 @@
-import { MEALS, type Meal } from '@eats/shared';
+import type { MealSlotResponse } from '@eats/shared';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { MEAL_LABELS } from '../lib/labels.ts';
-
-/**
- * Meals behind a small menu rather than as a row of four buttons: the meal
- * is nearly always the one already chosen, so the other three can wait one
- * tap away instead of taking a row of the screen each time.
- */
-
-const lower = (m: Meal) => MEAL_LABELS[m].toLowerCase();
 
 /** Closes on a tap outside or Escape, the two ways people expect to leave. */
 function useDismiss(
@@ -65,17 +56,25 @@ function MenuList({
   );
 }
 
-/** The meal as a word in a sentence that opens a menu of the others. */
+/** The active meal slot as a tappable word in a sentence that opens a menu of the others. */
 export function MealSwitch({
-  meal,
+  slot,
+  slots,
   onChange,
 }: {
-  meal: Meal;
-  onChange: (m: Meal) => void;
+  slot: MealSlotResponse | undefined;
+  slots: MealSlotResponse[];
+  onChange: (slotId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   useDismiss(ref, open, () => setOpen(false));
+  const others = slots.filter((s) => s.id !== slot?.id);
+
+  if (!slot) return null;
+  if (others.length === 0) {
+    return <span className="text-ink font-medium">{slot.name}</span>;
+  }
 
   return (
     <span ref={ref} className="relative inline-block">
@@ -83,22 +82,22 @@ export function MealSwitch({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Meal: ${MEAL_LABELS[meal]}. Change`}
+        aria-label={`Meal: ${slot.name}. Change`}
         onClick={() => setOpen(!open)}
         className="text-accent inline-flex min-h-11 items-center gap-0.5 underline decoration-dotted underline-offset-4"
       >
-        {lower(meal)}
+        {slot.name}
         <Chevron />
       </button>
       {open && (
         <MenuList
           placement="below"
-          items={MEALS.filter((m) => m !== meal).map((m) => ({
-            key: m,
-            label: MEAL_LABELS[m],
+          items={others.map((s) => ({
+            key: s.id,
+            label: s.name,
             onSelect: () => {
               setOpen(false);
-              onChange(m);
+              onChange(s.id);
             },
           }))}
         />
@@ -108,37 +107,51 @@ export function MealSwitch({
 }
 
 /**
- * "Add 3 to dinner", with the other meals behind the arrow beside it -- for
- * the time the page guessed dinner and this was a snack.
+ * "Add 3 to 4 PM Meal", with the other slots behind the arrow beside it.
  */
 export function AddSplitButton({
-  meal,
+  slot,
+  slots,
   label,
   onAdd,
   disabled,
   pending,
 }: {
-  meal: Meal;
-  /** What the button says for a given meal, e.g. m => `Add 3 to ${m}`. */
-  label: (meal: string) => string;
-  onAdd: (meal: Meal) => void;
+  slot: MealSlotResponse | undefined;
+  slots: MealSlotResponse[];
+  label: (slotName: string) => string;
+  onAdd: (slotId: string) => void;
   disabled?: boolean;
   pending?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, open, () => setOpen(false));
-  const off = disabled || pending;
+  const off = disabled || pending || !slot;
+  const others = slots.filter((s) => s.id !== slot?.id);
+
+  if (others.length === 0) {
+    return (
+      <button
+        type="button"
+        disabled={off}
+        onClick={() => slot && onAdd(slot.id)}
+        className="bg-accent text-surface min-h-11 w-full rounded-full px-5 text-[15px] font-medium active:brightness-95 disabled:opacity-50"
+      >
+        {pending ? 'Adding…' : label(slot?.name ?? 'meal')}
+      </button>
+    );
+  }
 
   return (
     <div ref={ref} className="relative flex">
       <button
         type="button"
         disabled={off}
-        onClick={() => onAdd(meal)}
+        onClick={() => slot && onAdd(slot.id)}
         className="bg-accent text-surface min-h-11 flex-1 rounded-l-full pr-3 pl-5 text-[15px] font-medium active:brightness-95 disabled:opacity-50"
       >
-        {pending ? 'Adding…' : label(lower(meal))}
+        {pending ? 'Adding…' : label(slot?.name ?? 'meal')}
       </button>
       <button
         type="button"
@@ -155,12 +168,12 @@ export function AddSplitButton({
         <MenuList
           placement="above"
           className="right-0"
-          items={MEALS.filter((m) => m !== meal).map((m) => ({
-            key: m,
-            label: label(lower(m)),
+          items={others.map((s) => ({
+            key: s.id,
+            label: label(s.name),
             onSelect: () => {
               setOpen(false);
-              onAdd(m);
+              onAdd(s.id);
             },
           }))}
         />

@@ -1,13 +1,18 @@
 import {
+  confirmSlotBody,
+  copyLogBody,
   createLogBatchBody,
   createLogBody,
   dateKey,
   daysBetween,
-  daySummaryResponse,
   dayResponse,
+  daySummaryResponse,
+  defaultOverrideBody,
   errorResponse,
   logEntryResponse,
+  materializeDefaultItemBody,
   rangeQuery,
+  toDateKey,
   updateLogBody,
 } from '@eats/shared';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -15,19 +20,22 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
-import { foods, logEntries } from '../db/schema.ts';
+import { foods, logEntries, mealSlots } from '../db/schema.ts';
 import {
   deleteEntry,
-  daySummaries,
-  dayGoalOf,
-  entriesForRange,
-  goalOn,
-  groupByMeal,
   MAX_SUMMARY_DAYS,
   snapshotFor,
   toEntryResponse,
-  totalsOf,
 } from '../lib/log.ts';
+import {
+  confirmSlotEntries,
+  copyLogEntries,
+  daySummariesWithDefaults,
+  materializeDefaultItem,
+  resolveDay,
+  resolveSlot,
+  setDefaultOverride,
+} from '../lib/planning.ts';
 
 const idParam = z.object({ id: z.uuid() });
 
@@ -45,19 +53,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req) => {
       const user = await requireUser(req);
-      const { date } = req.query;
-
-      const entries = await entriesForRange(db, user.id, date, date);
-      const goal = await goalOn(db, user.id, date);
-
-      const { totals, missing } = totalsOf(entries);
-      return {
-        date,
-        totals,
-        missing,
-        goal: goal ? dayGoalOf(goal, totals) : null,
-        meals: groupByMeal(entries),
-      };
+      return resolveDay(db, user.id, req.query.date);
     },
   );
 
@@ -83,7 +79,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .status(400)
           .send({ error: `Range is longer than ${MAX_SUMMARY_DAYS} days.` });
       }
-      return daySummaries(db, user.id, from, to);
+      return daySummariesWithDefaults(db, user.id, from, to);
     },
   );
 
@@ -100,14 +96,28 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const {
         foodId,
         grams,
+        slotId,
         meal,
         loggedOn,
+        status,
         gramsEstimated = false,
         eatenAt,
       } = req.body;
 
-      const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
+      const [food, slot] = await Promise.all([
+        db
+          .select()
+          .from(foods)
+          .where(eq(foods.id, foodId))
+          .limit(1)
+          .then((rows) => rows[0]),
+        resolveSlot(db, user.id, { slotId, meal }),
+      ]);
       if (!food) return reply.status(404).send({ error: 'No such food.' });
+      if (!slot) return reply.status(404).send({ error: 'No such meal slot.' });
+
+      const today = toDateKey();
+      const resolvedStatus = status ?? (loggedOn > today ? 'planned' : 'eaten');
 
       const [row] = await db
         .insert(logEntries)
@@ -115,7 +125,8 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           userId: user.id,
           foodId: food.id,
           loggedOn,
-          meal,
+          slotId: slot.id,
+          status: resolvedStatus,
           grams,
           gramsEstimated,
           ...(eatenAt ? { eatenAt: new Date(eatenAt) } : {}),
@@ -125,7 +136,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .returning();
       if (!row) throw new Error('log insert returned no row');
 
-      return toEntryResponse(row, food);
+      return toEntryResponse(row, food, slot);
     },
   );
 
@@ -154,16 +165,28 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .send({ error: 'One of those foods no longer exists.' });
       }
 
+      const resolvedSlots = await Promise.all(
+        entries.map((e) => resolveSlot(db, user.id, { slotId: e.slotId, meal: e.meal })),
+      );
+      if (resolvedSlots.some((s) => s === null)) {
+        return reply.status(404).send({ error: 'One of those meal slots no longer exists.' });
+      }
+      const slotById = new Map(resolvedSlots.map((s) => [s!.id, s!]));
+      const today = toDateKey();
+
       const rows = await db
         .insert(logEntries)
         .values(
-          entries.map((e) => {
+          entries.map((e, i) => {
             const food = byId.get(e.foodId)!;
+            const slot = resolvedSlots[i]!;
+            const resolvedStatus = e.status ?? (e.loggedOn > today ? 'planned' : 'eaten');
             return {
               userId: user.id,
               foodId: food.id,
               loggedOn: e.loggedOn,
-              meal: e.meal,
+              slotId: slot.id,
+              status: resolvedStatus,
               grams: e.grams,
               gramsEstimated: e.gramsEstimated ?? false,
               ...(e.eatenAt ? { eatenAt: new Date(e.eatenAt) } : {}),
@@ -174,7 +197,89 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         )
         .returning();
 
-      return rows.map((row) => toEntryResponse(row, byId.get(row.foodId)!));
+      return rows.map((row) =>
+        toEntryResponse(row, byId.get(row.foodId)!, slotById.get(row.slotId)!),
+      );
+    },
+  );
+
+  /** Mark every planned entry in a meal slot on a date as eaten in one tap. */
+  r.post(
+    '/confirm-slot',
+    {
+      schema: {
+        body: confirmSlotBody,
+        response: { 200: z.object({ ok: z.boolean() }), 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const ok = await confirmSlotEntries(db, user.id, req.body.slotId, req.body.date);
+      if (!ok) return reply.status(404).send({ error: 'No such meal slot.' });
+      return { ok: true };
+    },
+  );
+
+  /** Copy one meal slot or an entire day to any dates or date range (no 5-day limit). */
+  r.post(
+    '/copy',
+    {
+      schema: {
+        body: copyLogBody,
+        response: {
+          200: z.object({ copied: z.number(), days: z.number() }),
+          400: errorResponse,
+          404: errorResponse,
+        },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      return copyLogEntries(db, user.id, req.body);
+    },
+  );
+
+  /** Skip or restore a slot's default meal on a single day. */
+  r.post(
+    '/defaults/override',
+    {
+      schema: {
+        body: defaultOverrideBody,
+        response: { 200: z.object({ ok: z.boolean() }), 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const ok = await setDefaultOverride(
+        db,
+        user.id,
+        req.body.slotId,
+        req.body.date,
+        req.body.mode,
+      );
+      if (!ok) return reply.status(404).send({ error: 'No such meal slot.' });
+      return { ok: true };
+    },
+  );
+
+  /** Materialize a virtual default item on a single date to edit, confirm, or remove it. */
+  r.post(
+    '/defaults/materialize',
+    {
+      schema: {
+        body: materializeDefaultItemBody,
+        response: {
+          200: z.object({ ok: z.boolean(), entryId: z.string().nullable() }),
+          400: errorResponse,
+          404: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const res = await materializeDefaultItem(db, user.id, req.body);
+      if (!res.ok) return reply.status(res.status).send({ error: res.error });
+      return { ok: true, entryId: res.entryId };
     },
   );
 
@@ -190,13 +295,24 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     async (req, reply) => {
       const user = await requireUser(req);
       const [existing] = await db
-        .select({ entry: logEntries, food: foods })
+        .select({ entry: logEntries, food: foods, slot: mealSlots })
         .from(logEntries)
         .innerJoin(foods, eq(foods.id, logEntries.foodId))
+        .innerJoin(mealSlots, eq(mealSlots.id, logEntries.slotId))
         .where(and(eq(logEntries.id, req.params.id), eq(logEntries.userId, user.id)))
         .limit(1);
 
       if (!existing) return reply.status(404).send({ error: 'No such entry.' });
+
+      let nextSlot = existing.slot;
+      if (req.body.slotId || req.body.meal) {
+        const resolved = await resolveSlot(db, user.id, {
+          slotId: req.body.slotId,
+          meal: req.body.meal,
+        });
+        if (!resolved) return reply.status(404).send({ error: 'No such meal slot.' });
+        nextSlot = resolved;
+      }
 
       const grams = req.body.grams ?? existing.entry.grams;
       // A new amount is taken as weighed unless it says otherwise; moving an
@@ -204,18 +320,16 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const gramsEstimated =
         req.body.gramsEstimated ??
         (grams === existing.entry.grams && existing.entry.gramsEstimated);
-      const meal = req.body.meal ?? existing.entry.meal;
       const loggedOn = req.body.loggedOn ?? existing.entry.loggedOn;
-      // Changing the amount re-snapshots against the food as it is now. That is
-      // the one case where a correction upstream can reach an existing entry,
-      // and it only happens because the user deliberately edited it. Moving
-      // it to another meal or day keeps the numbers it was logged with.
+      const status = req.body.status ?? existing.entry.status;
+
       const [row] = await db
         .update(logEntries)
         .set({
           grams,
           gramsEstimated,
-          meal,
+          slotId: nextSlot.id,
+          status,
           loggedOn,
           ...(req.body.eatenAt ? { eatenAt: new Date(req.body.eatenAt) } : {}),
           ...(grams !== existing.entry.grams ? snapshotFor(existing.food, grams) : {}),
@@ -226,7 +340,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .returning();
       if (!row) throw new Error('log update returned no row');
 
-      return toEntryResponse(row, existing.food);
+      return toEntryResponse(row, existing.food, nextSlot);
     },
   );
 

@@ -1,17 +1,21 @@
 import {
   addDays,
-  MEALS,
-  formatAmount,
   balanceOf,
+  formatAmount,
   round,
-  toDateKey,
+  type DaySlotResponse,
   type LogEntryResponse,
-  type Meal,
 } from '@eats/shared';
-import { useEffect, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
+import { CopySheet } from '../components/CopySheet.tsx';
 import { DayTimeline } from '../components/DayTimeline.tsx';
 import { EntrySheet } from '../components/EntrySheet.tsx';
+import {
+  ApplyFavoriteSheet,
+  SaveFavoriteSheet,
+} from '../components/FavoriteMealSheets.tsx';
 import {
   DaySummary,
   MACRO_META,
@@ -27,6 +31,8 @@ import {
   OneOffMark,
   Spinner,
 } from '../components/ui.tsx';
+import { api } from '../lib/api.ts';
+import { formatTime12h, humanDate } from '../lib/labels.ts';
 import {
   useDay,
   useLogMutations,
@@ -35,25 +41,10 @@ import {
 } from '../lib/queries.ts';
 import { useMealDrag } from '../lib/useMealDrag.ts';
 import { useSwipe } from '../lib/useSwipe.ts';
-import { humanDate, MEAL_LABELS } from '../lib/labels.ts';
 import { useToday } from '../lib/useToday.ts';
 
-const COLLAPSED_KEY = 'eats:collapsed-meals';
+const COLLAPSED_KEY = 'eats:collapsed-slots';
 
-/**
- * Which meals are folded shut. Kept in localStorage: "I don't need to see
- * what's in breakfast" is a standing preference, not something to redo every
- * time the app opens.
- */
-/**
- * Entries this session has already drawn, by day, so one that was not there
- * last time can be picked out and shown arriving. Module-level because food is
- * logged on another screen: Today is mounted fresh when you come back, and the
- * new entry is already in the first render it gets.
- *
- * A day seen for the first time marks everything as seen without highlighting
- * any of it -- opening the app is not news.
- */
 const seenEntries = new Map<string, Set<string>>();
 const arrivedAt = new Map<string, number>();
 const ARRIVAL_MS = 500;
@@ -72,130 +63,107 @@ function isArriving(date: string, ids: string[], id: string) {
   return at !== undefined && Date.now() - at < ARRIVAL_MS;
 }
 
-function loadCollapsed(): Meal[] {
+function loadCollapsed(): string[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]');
     return Array.isArray(parsed)
-      ? parsed.filter((m): m is Meal => MEALS.includes(m as Meal))
+      ? parsed.filter((m): m is string => typeof m === 'string')
       : [];
   } catch {
-    // Unavailable or corrupt. Not worth failing a screen over.
     return [];
   }
-}
-
-/** Where breakfast, lunch and dinner sit, in minutes into the day. */
-const MEAL_AT: Record<Exclude<Meal, 'snack'>, number> = {
-  breakfast: 0,
-  lunch: 12 * 60,
-  dinner: 17 * 60 + 30,
-};
-
-/** Where a snack added to each gap goes, when now is not in it. */
-const GAP_AT = ['10:00', '15:00', '20:00'] as const;
-
-interface DaySection {
-  key: string;
-  meal: Meal;
-  entries: LogEntryResponse[];
-}
-
-/**
- * The day in the order it was eaten: breakfast, lunch and dinner, and a snack
- * line after each holding whatever was eaten between that meal and the next
- * -- the morning's banana and coffee together, the afternoon's biscuit after
- * lunch. Every gap has its line, empty or not, so there is always somewhere
- * to add a snack.
- *
- * A snack eaten on another day, filling this one in afterwards, has no time
- * that means anything here, so it goes after dinner.
- */
-function daySections(
-  meals: Partial<Record<Meal, LogEntryResponse[]>>,
-  date: string,
-): DaySection[] {
-  const gaps: LogEntryResponse[][] = [[], [], []];
-  for (const e of meals.snack ?? []) {
-    const eaten = new Date(e.eatenAt);
-    const minute =
-      toDateKey(eaten) === date ? eaten.getHours() * 60 + eaten.getMinutes() : 24 * 60;
-    gaps[minute < MEAL_AT.lunch ? 0 : minute < MEAL_AT.dinner ? 1 : 2]!.push(e);
-  }
-  return (['breakfast', 'lunch', 'dinner'] as const).flatMap((meal, i) => [
-    { key: meal, meal, entries: meals[meal] ?? [] },
-    { key: `snack-${i}`, meal: 'snack' as const, entries: gaps[i]! },
-  ]);
 }
 
 export function Today() {
   const params = useParams<{ date?: string }>();
   const navigate = useNavigate();
-  // Live, so an app resumed the next morning is not still showing yesterday.
+  const qc = useQueryClient();
   const today = useToday();
   const date = params.date ?? today;
   const day = useDay(date);
   const maintenance = useMaintenance();
-  const { update } = useLogMutations(date);
+  const { update, confirmSlot, overrideDefault, materializeDefault } =
+    useLogMutations(date);
 
-  // Dragging an entry onto another meal. The sheet behind a tap does the
-  // same thing and is the accessible route; this is the shortcut.
-  const drag = useMealDrag((entryId, meal) => {
-    const entry = day.data
-      ? Object.values(day.data.meals)
-          .flat()
-          .find((e) => e.id === entryId)
-      : undefined;
-    if (!entry) return;
-    update.mutate({ id: entryId, grams: entry.grams, meal, loggedOn: date });
+  const [notice, setNotice] = useState<string | null>(null);
+  const showNotice = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice((prev) => (prev === msg ? null : prev)), 2500);
+  };
+
+  const saveAsDefault = useMutation({
+    mutationFn: (slot: DaySlotResponse) =>
+      api.saveDefaultMeal(slot.id, {
+        effectiveFrom: date,
+        items: slot.entries.map((e) => ({
+          foodId: e.food.id,
+          grams: e.grams,
+          gramsEstimated: e.gramsEstimated,
+        })),
+      }),
+    onSuccess: (_res, slot) => {
+      void qc.invalidateQueries({ queryKey: ['day'] });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+      void qc.invalidateQueries({ queryKey: ['default-meals'] });
+      showNotice(`Saved ${slot.name} as default from ${date} onward`);
+    },
   });
 
-  // Swiping should land on data that is already here, not on a spinner.
+  const drag = useMealDrag((entryId, targetSlotId) => {
+    const entry = day.data?.slots
+      .flatMap((s) => s.entries)
+      .find((e) => e.id === entryId);
+    if (!entry) return;
+    if (entry.fromDefault && entry.defaultItemId) {
+      materializeDefault.mutate({
+        slotId: entry.slotId,
+        date,
+        defaultItemId: entry.defaultItemId,
+        action: 'update',
+        targetSlotId,
+      });
+    } else {
+      update.mutate({ id: entryId, grams: entry.grams, slotId: targetSlotId, loggedOn: date });
+    }
+  });
+
   usePrefetchAdjacentDays(date);
 
   const [editing, setEditing] = useState<LogEntryResponse | null>(null);
-  const [collapsed, setCollapsed] = useState<Meal[]>(loadCollapsed);
+  const [copyTarget, setCopyTarget] = useState<{ slot?: DaySlotResponse } | null>(null);
+  const [savingFavorite, setSavingFavorite] = useState<DaySlotResponse | null>(null);
+  const [applyingFavorite, setApplyingFavorite] = useState<
+    import('@eats/shared').SavedMealResponse | null
+  >(null);
+  const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
+  const [openMenuSlot, setOpenMenuSlot] = useState<string | null>(null);
+  const [focus, setFocus] = useState<MacroFocus>('kcal');
 
-  // Snacks start folded and open for this visit only; a meal's fold is a
-  // standing preference.
-  const [openSnacks, setOpenSnacks] = useState<string[]>([]);
-
-  const setFolded = (meal: Meal, folded: boolean) =>
+  const setFolded = (slotId: string, folded: boolean) =>
     setCollapsed((prev) => {
-      const rest = prev.filter((m) => m !== meal);
-      const next = folded ? [...rest, meal] : rest;
+      const rest = prev.filter((id) => id !== slotId);
+      const next = folded ? [...rest, slotId] : rest;
       try {
         localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
       } catch {
-        // Preference lost on reload, which beats the screen falling over.
+        // Ignore storage quota issues.
       }
       return next;
     });
-  // Which measure the meal sections are reported in. Calories by default,
-  // because that is the question most days.
-  const [focus, setFocus] = useState<MacroFocus>('kcal');
 
-  const entryIds = day.data
-    ? Object.values(day.data.meals).flatMap((list) => list?.map((e) => e.id) ?? [])
-    : [];
-
-  // Into the gap it was asked for: now, if now falls in it, or else a time
-  // in the middle of it.
-  const addSnack = (gap: number) => {
-    const now = new Date();
-    const minute = now.getHours() * 60 + now.getMinutes();
-    const current = minute < MEAL_AT.lunch ? 0 : minute < MEAL_AT.dinner ? 1 : 2;
-    const at = date === today && gap === current ? '' : `&at=${GAP_AT[gap]}`;
-    navigate(`/add?date=${date}&meal=snack${at}&focus=${Date.now()}`);
-  };
+  const allEntries = day.data?.slots.flatMap((s) => s.entries) ?? [];
+  const entryIds = allEntries.map((e) => e.id);
 
   const go = (delta: number) => {
-    // Nothing to log in the future, so forward stops at today.
-    if (delta > 0 && date >= today) return;
     const next = addDays(date, delta);
     navigate(next === today ? '/' : `/day/${next}`);
   };
 
-  const canForward = date < today;
+  const jumpToDate = (next: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return;
+    navigate(next === today ? '/' : `/day/${next}`);
+  };
+
   const {
     swipe,
     ref: swipeRef,
@@ -203,19 +171,29 @@ export function Today() {
   } = useSwipe({
     onLeft: () => go(1),
     onRight: () => go(-1),
-    canLeft: canForward,
+    canLeft: true,
     canRight: true,
-    // A drag owns the gesture while it lasts, or the day would change
-    // underneath the entry being moved.
     enabled: drag.state === null,
   });
 
-  // Pulling from the right edge reveals the previous day, and vice versa.
   const peekDate = swipe?.direction === 'right' ? addDays(date, -1) : addDays(date, 1);
+
+  /** One-tap mark a single planned item as eaten. */
+  const markItemEaten = (entry: LogEntryResponse) => {
+    if (entry.fromDefault && entry.defaultItemId) {
+      materializeDefault.mutate({
+        slotId: entry.slotId,
+        date,
+        defaultItemId: entry.defaultItemId,
+        action: 'confirm',
+      });
+    } else {
+      update.mutate({ id: entry.id, status: 'eaten', loggedOn: date });
+    }
+  };
 
   return (
     <div {...handlers} className="swipe-area relative">
-      {/* Which day you would land on. */}
       {swipe && (
         <div
           aria-hidden
@@ -228,23 +206,78 @@ export function Today() {
       )}
 
       <div ref={swipeRef}>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="Calendar view"
+            className="bg-card border-line inline-flex rounded-full border p-0.5 text-[12px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected
+              className="bg-accent text-surface min-h-8 rounded-full px-3.5 font-medium"
+            >
+              Day
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={false}
+              onClick={() => navigate(`/week/${date}`)}
+              className="text-muted min-h-8 rounded-full px-3.5 font-medium"
+            >
+              Week
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            {date !== today && (
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="border-accent/40 bg-accent-soft text-accent min-h-8 rounded-full border px-3 text-[12px] font-medium"
+              >
+                Today
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/favorites')}
+              className="border-line text-muted min-h-8 rounded-full border px-3 text-[12px]"
+            >
+              Meals
+            </button>
+          </div>
+        </div>
+
         <header className="mb-3 flex items-center justify-between">
           <StepButton label="Previous day" onClick={() => go(-1)} d="M15 18l-6-6 6-6" />
-          <div className="text-center">
+          <label className="relative cursor-pointer text-center">
             <h1 className="text-ink text-[17px] leading-tight font-semibold">
               {humanDate(date, today)}
             </h1>
-            {humanDate(date, today) !== date && (
-              <p className="text-faint figure text-[11px]">{date}</p>
-            )}
-          </div>
-          <StepButton
-            label="Next day"
-            onClick={() => go(1)}
-            d="M9 18l6-6-6-6"
-            disabled={date >= today}
-          />
+            <p className="text-faint figure text-[11px]">
+              {date > today ? `${date} · Planned` : date}
+            </p>
+            <input
+              type="date"
+              aria-label="Jump to date"
+              value={date}
+              onChange={(e) => jumpToDate(e.target.value)}
+              className="absolute inset-0 cursor-pointer opacity-0"
+            />
+          </label>
+          <StepButton label="Next day" onClick={() => go(1)} d="M9 18l6-6-6-6" />
         </header>
+
+        {notice && (
+          <p
+            role="status"
+            className="bg-accent-soft text-accent mb-3 rounded-xl px-3 py-2 text-center text-[12px] font-medium"
+          >
+            {notice}
+          </p>
+        )}
 
         {day.isPending && <Spinner />}
         {day.isError && <ErrorNote>Couldn't load this day.</ErrorNote>}
@@ -254,162 +287,77 @@ export function Today() {
             <Card>
               <DaySummary
                 totals={day.data.totals}
+                eaten={day.data.eaten}
+                planned={day.data.planned}
                 goal={day.data.goal}
                 maintenance={maintenance}
                 focus={focus}
                 onFocus={setFocus}
               />
-              <DayTimeline
-                entries={Object.values(day.data.meals).flatMap((list) => list ?? [])}
-                date={date}
-              />
+              <DayTimeline entries={allEntries} date={date} />
             </Card>
 
-            {/* Each meal and snack a panel of its own, so where one ends and
-                the next begins is never in doubt. */}
             <div className="space-y-2">
-              {daySections(day.data.meals, date).map(({ key, meal, entries }) => {
+              {day.data.slots.map((slot) => {
+                const entries = slot.entries;
                 const meta = MACRO_META[focus];
-                // Summed from the entries' own snapshots, so a meal total always
-                // equals the numbers listed beneath it.
                 const total = round(
                   entries.reduce((a, e) => a + e[focus], 0),
                   focus === 'kcal' ? 0 : 1,
                 );
+                const plannedCount = entries.filter((e) => e.status === 'planned').length;
+                const eatenTotal = round(
+                  entries
+                    .filter((e) => e.status === 'eaten')
+                    .reduce((a, e) => a + e[focus], 0),
+                  focus === 'kcal' ? 0 : 1,
+                );
                 const targeted =
                   drag.state !== null &&
-                  drag.state.over === meal &&
-                  drag.state.from !== meal;
-                const tiles = (
-                  <ul id={`${key}-entries`} className="grid grid-cols-2 gap-1.5 pb-2">
-                    {entries.map((entry) => (
-                      <EntryTile
-                        key={entry.id}
-                        entry={entry}
-                        focus={focus}
-                        arriving={isArriving(date, entryIds, entry.id)}
-                        dragging={drag.state?.entryId === entry.id}
-                        dragProps={drag.rowProps({
-                          id: entry.id,
-                          label: entry.food.name,
-                          meal,
-                        })}
-                        onOpen={() => {
-                          // The press that ended a drag must not also open
-                          // the sheet behind it.
-                          if (drag.consumeClick()) return;
-                          setEditing(entry);
-                        }}
-                      />
-                    ))}
-                  </ul>
-                );
-
-                if (meal === 'snack') {
-                  // A thin line between the meals, folded until opened: a
-                  // snack is worth a glance, not a panel.
-                  const open = entries.length > 0 && openSnacks.includes(key);
-                  return (
-                    <section
-                      key={key}
-                      ref={drag.register(key, meal)}
-                      className={`rounded-card px-2 ${targeted ? 'bg-accent-soft' : ''}`}
-                    >
-                      <div className="flex items-center">
-                        <h2 className="min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenSnacks((prev) =>
-                                open ? prev.filter((k) => k !== key) : [...prev, key],
-                              )
-                            }
-                            disabled={entries.length === 0}
-                            aria-expanded={entries.length > 0 ? open : undefined}
-                            aria-controls={`${key}-entries`}
-                            className="flex min-h-10 w-full items-center gap-2 text-left text-[13px]"
-                          >
-                            <span className="bg-line h-px w-3 shrink-0" aria-hidden />
-                            <span
-                              className={`shrink-0 ${
-                                entries.length > 0
-                                  ? 'text-muted font-medium'
-                                  : 'text-faint'
-                              }`}
-                            >
-                              Snack
-                            </span>
-                            {/* What was in it, so it often need not be opened. */}
-                            <span className="text-faint min-w-0 flex-1 truncate">
-                              {open ? '' : entries.map((e) => e.food.name).join(', ')}
-                            </span>
-                            {entries.length > 0 && (
-                              <span
-                                className="figure shrink-0 text-xs"
-                                style={{ color: meta.color }}
-                              >
-                                {total} {meta.unit}
-                              </span>
-                            )}
-                            <svg
-                              viewBox="0 0 24 24"
-                              className={`text-faint size-3 shrink-0 ${open ? 'rotate-180' : ''} ${
-                                entries.length > 0 ? '' : 'invisible'
-                              }`}
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden
-                            >
-                              <path d="M6 9l6 6 6-6" />
-                            </svg>
-                          </button>
-                        </h2>
-                        <SnackAdd onClick={() => addSnack(Number(key.slice(6)))} />
-                      </div>
-                      {/* Open, a line closes it off, so the meal below starts
-                          clearly on its own. */}
-                      {open && <div className="border-line mb-1 border-b">{tiles}</div>}
-                    </section>
-                  );
-                }
-
+                  drag.state.over === slot.id &&
+                  drag.state.from !== slot.id;
                 const split = {
                   fatG: entries.reduce((a, e) => a + e.fatG, 0),
                   carbsG: entries.reduce((a, e) => a + e.carbsG, 0),
                   proteinG: entries.reduce((a, e) => a + e.proteinG, 0),
                 };
                 const foldable = entries.length > 0;
-                const folded = foldable && collapsed.includes(meal);
+                const folded = foldable && collapsed.includes(slot.id);
+                const timeLabel = formatTime12h(slot.defaultTime);
 
                 return (
                   <section
-                    key={key}
-                    ref={drag.register(key, meal)}
+                    key={slot.id}
+                    ref={drag.register(slot.id, slot.id)}
                     className={`rounded-card px-3 py-1 ${
                       targeted ? 'bg-accent-soft' : 'bg-card'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-3 pl-1">
-                      {/* Heading wrapping a button is the accordion pattern:
-                          the heading stays a heading for anything outlining
-                          the page, and the button is what gets pressed. */}
-                      <h2 className="shrink-0 text-sm font-semibold">
+                    <div className="flex items-center gap-1.5 pl-1">
+                      <h2 className="min-w-0 shrink text-sm font-semibold">
                         <button
                           type="button"
-                          onClick={() => setFolded(meal, !folded)}
+                          onClick={() => setFolded(slot.id, !folded)}
                           disabled={!foldable}
                           aria-expanded={foldable ? !folded : undefined}
-                          aria-controls={`${key}-entries`}
-                          className="text-ink flex min-h-11 min-w-11 items-center gap-1 py-2"
+                          aria-controls={`slot-${slot.id}-entries`}
+                          className="text-ink flex min-h-11 items-center gap-1.5 py-2 text-left"
                         >
-                          {MEAL_LABELS[meal]}
+                          <span className="truncate">{slot.name}</span>
+                          {timeLabel && (
+                            <span className="text-faint shrink-0 text-[11px] font-normal">
+                              {timeLabel}
+                            </span>
+                          )}
+                          {slot.defaultState === 'active' && (
+                            <span className="bg-surface text-faint shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium">
+                              Default
+                            </span>
+                          )}
                           {foldable && (
                             <svg
                               viewBox="0 0 24 24"
-                              className={`text-faint size-3 ${folded ? '' : 'rotate-180'}`}
+                              className={`text-faint size-3 shrink-0 ${folded ? '' : 'rotate-180'}`}
                               fill="none"
                               stroke="currentColor"
                               strokeWidth="2.5"
@@ -422,47 +370,128 @@ export function Today() {
                           )}
                         </button>
                       </h2>
+
                       {entries.length > 0 && (
-                        <MacroSplit {...split} className="w-14 shrink-0" />
+                        <MacroSplit {...split} className="hidden w-12 shrink-0 sm:flex" />
                       )}
-                      <div className="ml-auto flex items-center gap-2">
+
+                      <div className="ml-auto flex shrink-0 items-center gap-1">
                         {entries.length > 0 && (
                           <span
                             className="figure text-xs font-medium"
                             style={{ color: meta.color }}
                           >
+                            {plannedCount > 0 && eatenTotal > 0 ? `${eatenTotal}/` : ''}
                             {total} {meta.unit}
-                            {focus === 'netCarbsG' && (
-                              <span className="text-faint">
-                                {' '}
-                                · tot{' '}
-                                {round(entries.reduce((a, e) => a + e.carbsG, 0))} g
-                              </span>
-                            )}
                           </span>
                         )}
+
+                        {plannedCount > 0 && (
+                          <button
+                            type="button"
+                            aria-label={`Mark all in ${slot.name} as eaten`}
+                            title="Mark meal eaten"
+                            disabled={confirmSlot.isPending}
+                            onClick={() => confirmSlot.mutate(slot.id)}
+                            className="press border-accent/40 bg-accent-soft text-accent inline-flex min-h-8 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium"
+                          >
+                            <CheckIcon className="size-3.5" />
+                            Eat
+                          </button>
+                        )}
+
+                        <SlotOverflowMenu
+                          slot={slot}
+                          open={openMenuSlot === slot.id}
+                          onToggle={() =>
+                            setOpenMenuSlot((prev) => (prev === slot.id ? null : slot.id))
+                          }
+                          onClose={() => setOpenMenuSlot(null)}
+                          onSaveFavorite={() => setSavingFavorite(slot)}
+                          onSaveDefault={() => saveAsDefault.mutate(slot)}
+                          onEditDefault={() => navigate(`/defaults/${slot.id}`)}
+                          onSkipDefault={() =>
+                            overrideDefault.mutate({ slotId: slot.id, mode: 'skip' })
+                          }
+                          onRestoreDefault={() =>
+                            overrideDefault.mutate({ slotId: slot.id, mode: 'restore' })
+                          }
+                          onCopyMeal={() => setCopyTarget({ slot })}
+                        />
+
                         <button
                           type="button"
-                          aria-label={`Add to ${MEAL_LABELS[meal]}`}
+                          aria-label={`Add to ${slot.name}`}
                           onClick={() => {
-                            // Unfolded, so what you add is in view when
-                            // you come back to it.
-                            setFolded(meal, false);
+                            setFolded(slot.id, false);
                             navigate(
-                              `/add?date=${date}&meal=${meal}&focus=${Date.now()}`,
+                              `/add?date=${date}&slot=${slot.id}&focus=${Date.now()}`,
                             );
                           }}
-                          className="press text-accent active:bg-accent-soft -mr-1 grid size-11 shrink-0 place-items-center rounded-full"
+                          className="press text-accent active:bg-accent-soft -mr-1 grid size-10 shrink-0 place-items-center rounded-full"
                         >
                           <PlusIcon className="size-5" />
                         </button>
                       </div>
                     </div>
-                    {entries.length > 0 && !folded && tiles}
+
+                    {slot.defaultState === 'skipped' && (
+                      <div className="mb-2 flex items-center justify-between rounded-xl bg-surface/70 px-3 py-1.5 text-[12px]">
+                        <span className="text-faint">Default meal skipped for today</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            overrideDefault.mutate({ slotId: slot.id, mode: 'restore' })
+                          }
+                          className="text-accent font-medium underline underline-offset-4"
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    )}
+
+                    {entries.length > 0 && !folded && (
+                      <ul
+                        id={`slot-${slot.id}-entries`}
+                        className="grid grid-cols-2 gap-1.5 pb-2"
+                      >
+                        {entries.map((entry) => (
+                          <EntryTile
+                            key={entry.id}
+                            entry={entry}
+                            focus={focus}
+                            arriving={isArriving(date, entryIds, entry.id)}
+                            dragging={drag.state?.entryId === entry.id}
+                            dragProps={drag.rowProps({
+                              id: entry.id,
+                              label: entry.food.name,
+                              slotId: slot.id,
+                            })}
+                            onMarkEaten={() => markItemEaten(entry)}
+                            onOpen={() => {
+                              if (drag.consumeClick()) return;
+                              setEditing(entry);
+                            }}
+                          />
+                        ))}
+                      </ul>
+                    )}
                   </section>
                 );
               })}
             </div>
+
+            {allEntries.length > 0 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCopyTarget({})}
+                  className="text-muted active:text-ink border-line rounded-full border px-3.5 py-1.5 text-[12px]"
+                >
+                  Copy day to dates…
+                </button>
+              </div>
+            )}
 
             {day.data.totals.kcal === 0 && !day.data.goal && (
               <Empty title="No goal set yet">
@@ -471,7 +500,7 @@ export function Today() {
             )}
 
             <p className="text-faint pt-0.5 text-center text-[11px]">
-              Swipe to change day
+              Swipe to change day · Tap date to jump
             </p>
           </div>
         )}
@@ -491,22 +520,149 @@ export function Today() {
       {editing && (
         <EntrySheet entry={editing} date={date} onClose={() => setEditing(null)} />
       )}
+
+      {copyTarget && day.data && (
+        <CopySheet
+          fromDate={date}
+          slots={copyTarget.slot ? [copyTarget.slot] : day.data.slots}
+          singleSlot={copyTarget.slot}
+          onClose={() => setCopyTarget(null)}
+        />
+      )}
+
+      {savingFavorite && (
+        <SaveFavoriteSheet
+          slot={savingFavorite}
+          onSaved={(created) => {
+            showNotice(`Saved "${created.name}" to Favorite meals`);
+            setApplyingFavorite(created);
+          }}
+          onClose={() => setSavingFavorite(null)}
+        />
+      )}
+
+      {applyingFavorite && (
+        <ApplyFavoriteSheet
+          meal={applyingFavorite}
+          initialDate={date}
+          initialSlotId={applyingFavorite.defaultSlotId ?? undefined}
+          defaultMultiDay
+          onApplied={(res) =>
+            showNotice(
+              `Planned "${applyingFavorite.name}" across ${res.days} ${res.days === 1 ? 'day' : 'days'}`,
+            )
+          }
+          onClose={() => setApplyingFavorite(null)}
+        />
+      )}
     </div>
   );
 }
 
-/**
- * One entry, half the panel wide: two of them share a line, so a meal reads at
- * a glance. Name on one line, cut short if long, then the
- * amount and the figure the day is being read by. Tap for everything else,
- * removing it included; hold to drag it to another meal.
- */
+function SlotOverflowMenu({
+  slot,
+  open,
+  onToggle,
+  onClose,
+  onSaveFavorite,
+  onSaveDefault,
+  onEditDefault,
+  onSkipDefault,
+  onRestoreDefault,
+  onCopyMeal,
+}: {
+  slot: DaySlotResponse;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onSaveFavorite: () => void;
+  onSaveDefault: () => void;
+  onEditDefault: () => void;
+  onSkipDefault: () => void;
+  onRestoreDefault: () => void;
+  onCopyMeal: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, onClose]);
+
+  const items: { label: string; onClick: () => void }[] = [];
+  if (slot.entries.length > 0) {
+    items.push({ label: 'Save as favorite meal…', onClick: onSaveFavorite });
+    items.push({ label: 'Copy meal to dates…', onClick: onCopyMeal });
+    if (slot.defaultState !== 'active') {
+      items.push({ label: 'Save as default meal', onClick: onSaveDefault });
+    }
+  }
+  items.push({ label: 'Edit default meal', onClick: onEditDefault });
+  if (slot.defaultState === 'active') {
+    items.push({ label: 'Skip default today', onClick: onSkipDefault });
+  } else if (slot.defaultState === 'skipped' || slot.defaultState === 'overridden') {
+    items.push({ label: 'Restore default meal', onClick: onRestoreDefault });
+  }
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-label={`${slot.name} options`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="press text-faint active:bg-surface grid size-9 place-items-center rounded-full"
+      >
+        <svg viewBox="0 0 24 24" className="size-4" fill="currentColor" aria-hidden>
+          <circle cx="5" cy="12" r="1.8" />
+          <circle cx="12" cy="12" r="1.8" />
+          <circle cx="19" cy="12" r="1.8" />
+        </svg>
+      </button>
+      {open && (
+        <ul
+          role="menu"
+          className="bg-raised border-line absolute right-0 top-full z-30 mt-1 min-w-48 overflow-hidden rounded-xl border py-1 shadow-lg"
+        >
+          {items.map((item) => (
+            <li key={item.label} role="none">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  item.onClick();
+                }}
+                className="text-ink active:bg-surface flex min-h-11 w-full items-center px-4 text-left text-[13px]"
+              >
+                {item.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function EntryTile({
   entry,
   focus,
   arriving,
   dragging,
   dragProps,
+  onMarkEaten,
   onOpen,
 }: {
   entry: LogEntryResponse;
@@ -514,47 +670,72 @@ function EntryTile({
   arriving: boolean;
   dragging: boolean;
   dragProps: { onPointerDown: (e: React.PointerEvent) => void };
+  onMarkEaten: () => void;
   onOpen: () => void;
 }) {
   const meta = MACRO_META[focus];
+  const isPlanned = entry.status === 'planned';
   return (
     <li
-      className={`${dragging ? 'opacity-40' : ''} ${arriving ? 'animate-entry-in' : ''}`}
+      className={`relative ${dragging ? 'opacity-40' : ''} ${arriving ? 'animate-entry-in' : ''}`}
     >
-      <button
-        type="button"
-        {...dragProps}
-        onClick={onOpen}
-        className="press bg-raised/60 active:bg-raised flex h-full min-h-14 w-full flex-col justify-between gap-1 rounded-xl px-2.5 py-2 text-left select-none"
+      <div
+        className={`flex h-full min-h-14 w-full items-stretch rounded-xl ${
+          isPlanned
+            ? 'border-accent/45 bg-surface/80 border border-dashed'
+            : 'bg-raised/60'
+        }`}
       >
-        <span className="text-ink truncate text-[13px] leading-snug">
-          {entry.food.name}
-        </span>
-        <span className="flex items-center gap-1.5 text-[11px]">
-          {/* The marks live here rather than after the name, which is cut
-              short when long and would take them with it. */}
-          <span className="text-faint nums mr-auto flex min-w-0 items-center truncate">
-            <AboutMark show={entry.gramsEstimated} />
-            {formatAmount(entry.grams, entry.food.gramsUnknown)}
-            <OneOffMark show={entry.food.oneOff} />
-            <EstimatedMark show={entry.food.estimated} />
+        <button
+          type="button"
+          {...dragProps}
+          onClick={onOpen}
+          className="press active:bg-raised flex min-w-0 flex-1 flex-col justify-between gap-1 rounded-xl px-2.5 py-2 text-left select-none"
+        >
+          <span className="flex items-center gap-1">
+            <span className="text-ink truncate text-[13px] leading-snug">
+              {entry.food.name}
+            </span>
           </span>
-          <BalanceDot entry={entry} />
-          <span
-            className="figure shrink-0 text-[12px]"
-            style={{ color: focus === 'kcal' ? 'var(--color-muted)' : meta.color }}
+          <span className="flex items-center gap-1.5 text-[11px]">
+            <span className="text-faint nums mr-auto flex min-w-0 items-center truncate">
+              <AboutMark show={entry.gramsEstimated} />
+              {formatAmount(entry.grams, entry.food.gramsUnknown)}
+              <OneOffMark show={entry.food.oneOff} />
+              <EstimatedMark show={entry.food.estimated} />
+            </span>
+            <BalanceDot entry={entry} />
+            <span
+              className="figure shrink-0 text-[12px]"
+              style={{ color: focus === 'kcal' ? 'var(--color-muted)' : meta.color }}
+            >
+              {round(entry[focus], focus === 'kcal' ? 0 : 1)}
+              <span className="text-faint text-[10px]"> {meta.unit}</span>
+              {focus === 'netCarbsG' && (
+                <span className="text-faint text-[10px]">
+                  {' '}
+                  · tot {round(entry.carbsG)}
+                </span>
+              )}
+            </span>
+          </span>
+        </button>
+
+        {isPlanned && (
+          <button
+            type="button"
+            aria-label={`Mark ${entry.food.name} as eaten`}
+            title="Mark as eaten"
+            onClick={(e) => {
+              e.stopPropagation();
+              onMarkEaten();
+            }}
+            className="press border-accent/25 text-accent active:bg-accent-soft grid w-9 shrink-0 place-items-center rounded-r-xl border-l border-dashed"
           >
-            {round(entry[focus], focus === 'kcal' ? 0 : 1)}
-            <span className="text-faint text-[10px]"> {meta.unit}</span>
-            {focus === 'netCarbsG' && (
-              <span className="text-faint text-[10px]">
-                {' '}
-                · tot {round(entry.carbsG)}
-              </span>
-            )}
-          </span>
-        </span>
-      </button>
+            <CheckIcon className="size-4" />
+          </button>
+        )}
+      </div>
     </li>
   );
 }
@@ -565,10 +746,6 @@ const BALANCE = {
   heavy: { color: 'var(--color-danger)', label: 'Mostly fat or carbs' },
 } as const;
 
-/**
- * Where an entry's calories come from, as one dot: green when protein leads,
- * red when fat or carbohydrate swamps it, grey between.
- */
 function BalanceDot({ entry }: { entry: LogEntryResponse }) {
   const { color, label } = BALANCE[balanceOf(entry)];
   return (
@@ -598,17 +775,20 @@ function PlusIcon({ className }: { className: string }) {
   );
 }
 
-/** A small +, for the thin snack lines: nearly the same reach, less to see. */
-function SnackAdd({ onClick }: { onClick: () => void }) {
+function CheckIcon({ className }: { className: string }) {
   return (
-    <button
-      type="button"
-      aria-label="Add a snack"
-      onClick={onClick}
-      className="press text-accent active:bg-accent-soft -mr-2 grid size-10 shrink-0 place-items-center rounded-full"
+    <svg
+      viewBox="0 0 24 24"
+      className={className}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
     >
-      <PlusIcon className="size-3.5" />
-    </button>
+      <path d="M5 13l4 4L19 7" />
+    </svg>
   );
 }
 

@@ -56,8 +56,17 @@ export function TabBar() {
   // rather than five that switch on and off.
   const active = TABS.findIndex(({ to }) =>
     to === '/'
-      ? pathname === '/' || pathname.startsWith('/day/')
-      : pathname === to || pathname.startsWith(`${to}/`),
+      ? pathname === '/' ||
+        pathname.startsWith('/day/') ||
+        pathname === '/week' ||
+        pathname.startsWith('/week/')
+      : to === '/settings'
+        ? pathname === '/settings' ||
+          pathname.startsWith('/settings/') ||
+          pathname === '/defaults' ||
+          pathname.startsWith('/defaults/') ||
+          pathname === '/favorites'
+        : pathname === to || pathname.startsWith(`${to}/`),
   );
 
   return (

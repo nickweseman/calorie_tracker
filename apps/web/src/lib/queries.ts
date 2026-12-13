@@ -6,12 +6,12 @@ import {
 } from '@tanstack/react-query';
 import {
   addDays,
-  guessMeal,
+  goalRemaining,
   missingNutrients,
   sumNutrients,
   toDateKey,
   type DayResponse,
-  type Meal,
+  type EntryStatus,
   type UserResponse,
 } from '@eats/shared';
 import { useCallback, useEffect } from 'react';
@@ -35,10 +35,14 @@ function saveDataEnabled(): boolean {
 export const keys = {
   me: ['me'] as const,
   day: (date: string) => ['day', date] as const,
-  recent: (meal?: Meal) => ['recent', meal ?? 'any'] as const,
+  mealSlots: (includeArchived = false) =>
+    ['meal-slots', includeArchived ? 'all' : 'active'] as const,
+  defaultMeals: (date?: string) => ['default-meals', date ?? 'today'] as const,
+  savedMeals: ['saved-meals'] as const,
+  recent: (slotId?: string) => ['recent', slotId ?? 'any'] as const,
   // Under 'recent' so that logging anything refreshes it along with recents.
-  suggest: (meal: Meal, date: string, withIds: string[] = []) =>
-    ['recent', 'suggest', meal, date, ...withIds] as const,
+  suggest: (slotId: string, date: string, withIds: string[] = []) =>
+    ['recent', 'suggest', slotId, date, ...withIds] as const,
   brands: ['brands'] as const,
   myFoods: ['foods', 'mine'] as const,
   barcodeScans: ['foods', 'scans'] as const,
@@ -63,13 +67,12 @@ export function useMe(): UseQueryResult<UserResponse | null> {
         throw err;
       }
     },
-    // A 401 is an answer, not a failure worth retrying.
     retry: false,
     staleTime: 5 * 60_000,
   });
 }
 
-/** The day as logged, less anything removed and still waiting on Undo. */
+/** The day as logged (including virtual default meals), less anything pending Undo. */
 export function useDay(date: string) {
   const hidden = useHiddenOn(date);
   const select = useCallback(
@@ -79,26 +82,46 @@ export function useDay(date: string) {
   return useQuery({ queryKey: keys.day(date), queryFn: () => api.day(date), select });
 }
 
-export const useRecentFoods = (meal?: Meal) =>
+export const useMealSlots = (includeArchived = false) =>
   useQuery({
-    queryKey: keys.recent(meal),
-    queryFn: () => api.recentFoods(meal),
+    queryKey: keys.mealSlots(includeArchived),
+    queryFn: () => api.mealSlots(includeArchived),
+    staleTime: 60_000,
+  });
+
+export const useDefaultMeals = (date?: string) =>
+  useQuery({
+    queryKey: keys.defaultMeals(date),
+    queryFn: () => api.defaultMeals(date),
+  });
+
+export const useSavedMeals = () =>
+  useQuery({
+    queryKey: keys.savedMeals,
+    queryFn: api.savedMeals,
+  });
+
+export const useRecentFoods = (slotId?: string) =>
+  useQuery({
+    queryKey: keys.recent(slotId),
+    queryFn: () => api.recentFoods(slotId),
   });
 
 /**
- * The history for suggesting foods at this meal: what it usually has, what
- * it starts with, and what goes with whatever is in it already. Ranked on
- * the client with rankSuggestions, against the weights waiting.
+ * The history for suggesting foods at this meal slot: what it usually has,
+ * what it starts with, and what goes with whatever is in it already.
  */
-export const useSuggestions = (meal: Meal, date: string, withIds: string[] = []) =>
+export const useSuggestions = (
+  slotId: string | undefined,
+  date: string,
+  withIds: string[] = [],
+) =>
   useQuery({
-    queryKey: keys.suggest(meal, date, withIds),
-    queryFn: () => api.suggest(meal, date, withIds),
-    // Picking a food onto the plate asks again with it included; keep the
-    // old list up meanwhile so it does not blink out and back. Only for the
-    // same meal and day, though -- another meal's list would be wrong.
+    queryKey: keys.suggest(slotId ?? '', date, withIds),
+    queryFn: () => api.suggest(slotId!, date, withIds),
+    enabled: Boolean(slotId),
     placeholderData: (previous, prevQuery) =>
-      prevQuery?.queryKey[2] === meal && prevQuery.queryKey[3] === date
+      prevQuery?.queryKey[2] === slotId && prevQuery?.queryKey[3] === date
         ? previous
         : undefined,
   });
@@ -113,14 +136,6 @@ export const useBrands = () =>
 
 export const useGoals = () => useQuery({ queryKey: keys.goals, queryFn: api.goals });
 
-/**
- * Maintenance calories: what holds your weight steady. Null when the profile
- * is too thin to work one out -- the endpoint answers 409 rather than
- * guessing, and a missing number here just means the day view says less.
- *
- * Barely moves, so it is cached for an hour and never retried; a 409 is an
- * answer, not a failure worth asking twice about.
- */
 export function useMaintenance(): number | null {
   const q = useQuery({
     queryKey: keys.tdee('maintain', 0),
@@ -135,10 +150,7 @@ export const useProfile = () =>
   useQuery({ queryKey: keys.profile, queryFn: api.profile });
 
 /**
- * Warm the tabs you have not opened yet. Each of these is a small payload and
- * the alternative is a spinner on every first visit; they are fetched once at
- * startup rather than on navigation so the tab is already populated when you
- * get there.
+ * Warm the tabs you have not opened yet.
  */
 export function useWarmCache(enabled: boolean): void {
   const qc = useQueryClient();
@@ -147,18 +159,11 @@ export function useWarmCache(enabled: boolean): void {
     if (!enabled || saveDataEnabled()) return;
     const today = toDateKey();
     const from = addDays(today, -WEIGHT_WINDOW_DAYS);
-    const meal = guessMeal();
 
     void qc.prefetchQuery({
-      // The meal the Add tab will default to, so its list is already there.
-      queryKey: keys.recent(meal),
-      queryFn: () => api.recentFoods(meal),
+      queryKey: keys.mealSlots(false),
+      queryFn: () => api.mealSlots(false),
     });
-    void qc.prefetchQuery({
-      queryKey: keys.suggest(meal, today),
-      queryFn: () => api.suggest(meal, today),
-    });
-    // What the Add screen searches as you type.
     void qc.prefetchQuery({ queryKey: keys.myFoods, queryFn: api.myFoods });
     void qc.prefetchQuery({ queryKey: keys.goals, queryFn: api.goals });
     void qc.prefetchQuery({
@@ -174,19 +179,15 @@ export function useWarmCache(enabled: boolean): void {
 }
 
 /**
- * Fetch the days either side of the one being viewed, so swiping between them
- * lands on data that is already there. Bounded to two days because the swipe
- * only ever moves one at a time, and the future has nothing to fetch.
+ * Fetch the days either side of the one being viewed (past AND future), so
+ * swiping between them lands on data that is already here.
  */
 export function usePrefetchAdjacentDays(date: string): void {
   const qc = useQueryClient();
 
   useEffect(() => {
     if (saveDataEnabled()) return;
-    const today = toDateKey();
-
     for (const neighbour of [addDays(date, -1), addDays(date, 1)]) {
-      if (neighbour > today) continue;
       void qc.prefetchQuery({
         queryKey: keys.day(neighbour),
         queryFn: () => api.day(neighbour),
@@ -200,6 +201,7 @@ export function useLogMutations(date: string) {
   const qc = useQueryClient();
   const settle = () => {
     void qc.invalidateQueries({ queryKey: keys.day(date) });
+    void qc.invalidateQueries({ queryKey: ['summary'] });
     void qc.invalidateQueries({ queryKey: ['recent'] });
   };
 
@@ -208,17 +210,13 @@ export function useLogMutations(date: string) {
   /** A weighed plate, all at once or not at all. */
   const addMany = useMutation({ mutationFn: api.addEntries, onSuccess: settle });
 
-  /**
-   * Editing can move an entry to another day, so both the day it left and the
-   * day it arrived on have to be refetched -- invalidating only the current
-   * one leaves the destination showing stale totals until something else
-   * happens to refresh it.
-   */
   const update = useMutation({
     mutationFn: (vars: {
       id: string;
       grams?: number;
+      slotId?: string;
       meal?: string;
+      status?: EntryStatus;
       loggedOn?: string;
       gramsEstimated?: boolean;
       eatenAt?: string;
@@ -240,28 +238,68 @@ export function useLogMutations(date: string) {
     },
   });
 
+  /** Mark every planned entry in a meal slot on this date as eaten in one tap. */
+  const confirmSlot = useMutation({
+    mutationFn: (slotId: string) => api.confirmSlot({ slotId, date }),
+    onSuccess: settle,
+  });
+
+  /** Skip or restore a slot's default meal for this single day. */
+  const overrideDefault = useMutation({
+    mutationFn: (vars: { slotId: string; mode: 'skip' | 'restore' }) =>
+      api.overrideDefault({ slotId: vars.slotId, date, mode: vars.mode }),
+    onSuccess: settle,
+  });
+
+  /** Materialize a single virtual default item to confirm, edit, or delete it. */
+  const materializeDefault = useMutation({
+    mutationFn: api.materializeDefaultItem,
+    onSuccess: (_res, vars) => {
+      settle();
+      if (vars.loggedOn && vars.loggedOn !== date) {
+        void qc.invalidateQueries({ queryKey: keys.day(vars.loggedOn) });
+      }
+    },
+  });
+
+  /** Copy a meal or a day to any date range (no 5-day limit). */
+  const copyRange = useMutation({
+    mutationFn: api.copyLog,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['day'] });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+    },
+  });
+
   const remove = useMutation({
     mutationFn: api.deleteEntry,
-    // Removing an entry should feel instant; the totals recompute from the
-    // cached day rather than waiting for a round trip.
     onMutate: async (id: string) => {
       await qc.cancelQueries({ queryKey: keys.day(date) });
       const previous = qc.getQueryData(keys.day(date));
       qc.setQueryData(keys.day(date), (old: unknown) => {
         if (!old || typeof old !== 'object') return old;
         const day = old as DayResponse;
-        const meals = Object.fromEntries(
-          Object.entries(day.meals).map(([m, list]) => [
-            m,
-            (list ?? []).filter((e) => e.id !== id),
-          ]),
-        ) as DayResponse['meals'];
-        const all = Object.values(meals).flatMap((l) => l ?? []);
+        const slots = day.slots.map((s) => ({
+          ...s,
+          entries: s.entries.filter((e) => e.id !== id),
+        }));
+        const all = slots.flatMap((s) => s.entries);
+        const eaten = sumNutrients(all.filter((e) => e.status === 'eaten'));
+        const planned = sumNutrients(all);
         return {
           ...day,
-          meals,
-          totals: sumNutrients(all),
+          slots,
+          totals: planned,
+          eaten,
+          planned,
           missing: missingNutrients(all),
+          goal: day.goal
+            ? {
+                ...day.goal,
+                remaining: goalRemaining(day.goal.targets, planned),
+                eatenRemaining: goalRemaining(day.goal.targets, eaten),
+              }
+            : null,
         };
       });
       return { previous };
@@ -272,5 +310,15 @@ export function useLogMutations(date: string) {
     onSettled: settle,
   });
 
-  return { add, addMany, update, copy, remove };
+  return {
+    add,
+    addMany,
+    update,
+    copy,
+    confirmSlot,
+    overrideDefault,
+    materializeDefault,
+    copyRange,
+    remove,
+  };
 }

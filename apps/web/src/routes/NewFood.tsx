@@ -46,12 +46,16 @@ export function NewFood() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const date = params.get('date') ?? toDateKey();
+  const slot = params.get('slot');
   const meal = params.get('meal');
   const fromFoods = params.get('from') === 'foods';
+  const slotQuery = slot
+    ? `&slot=${encodeURIComponent(slot)}`
+    : meal
+      ? `&meal=${encodeURIComponent(meal)}`
+      : '';
   // Back where you came from: the Foods tab, or the Add page you left.
-  const back = fromFoods
-    ? '/foods'
-    : `/add?date=${date}${meal ? `&meal=${encodeURIComponent(meal)}` : ''}`;
+  const back = fromFoods ? '/foods' : `/add?date=${date}${slotQuery}`;
 
   /** What the barcode lookup came back without, if it came back short. */
   const missing = (params.get('missing') ?? '')
@@ -123,18 +127,6 @@ export function NewFood() {
       }
       return next;
     });
-  };
-
-  const switchEntryMode = (nextMode: '100g' | 'serving') => {
-    if (nextMode === entryMode) return;
-    const g = num(basisServingG || servings[0]?.grams || '');
-    if (nextMode === 'serving') {
-      if (!basisServingG && servings[0]?.grams) setBasisServingG(servings[0].grams);
-      if (Number.isFinite(g) && g > 0) scaleInputs(g / 100, true);
-    } else if (Number.isFinite(g) && g > 0) {
-      scaleInputs(100 / g, false);
-    }
-    setEntryMode(nextMode);
   };
 
   /** Apply per-100 g numbers read from a label (either directly or scaled from servingGrams). */
@@ -278,14 +270,23 @@ export function NewFood() {
     }
     setBarcodes(mergedCodes);
 
+    const isGramsUnknownCopy = Boolean(copyFromId && food.gramsUnknown);
     const firstServing = !food.gramsUnknown ? food.servings[0] : undefined;
-    // When copying a shared USDA/OFF food that has a serving weight, open in
-    // "Per serving" mode so the numbers match the bottle/box in your hand
-    // (e.g. change 140 -> 130 kcal without doing per-100 g math).
-    const startPerServing = Boolean(copyFromId && firstServing && firstServing.grams > 0);
-    const mult = startPerServing && firstServing ? firstServing.grams / 100 : 1;
+    // When copying a shared food:
+    // - If it has a known serving weight, open in "Per serving" mode so numbers match the label.
+    // - If it is gramsUnknown (e.g. a FatSecret fast-food item with no weight), its stored
+    //   "per-100g" numbers are actually 1 serving's macros: open in "Per serving" mode with
+    //   empty serving weight so typing the weighed grams converts it to a per-100 g food!
+    const startPerServing =
+      isGramsUnknownCopy || Boolean(copyFromId && firstServing && firstServing.grams > 0);
+    const mult = isGramsUnknownCopy
+      ? 1
+      : startPerServing && firstServing
+        ? firstServing.grams / 100
+        : 1;
     setEntryMode(startPerServing ? 'serving' : '100g');
     if (firstServing) setBasisServingG(String(round(firstServing.grams)));
+    else if (isGramsUnknownCopy) setBasisServingG('');
 
     setValues({
       kcal100g: String(
@@ -315,12 +316,35 @@ export function NewFood() {
       ) as Record<DetailPer100gKey, string>,
     );
     setFactor(food.sugarAlcoholFactor ? String(food.sugarAlcoholFactor) : '');
-    setServings(food.servings.map((s) => ({ label: s.label, grams: String(s.grams) })));
+    // Drop the nominal 100 g placeholder serving when converting a gramsUnknown food.
+    setServings(
+      isGramsUnknownCopy
+        ? []
+        : food.servings.map((s) => ({ label: s.label, grams: String(s.grams) })),
+    );
     setEstimated(food.estimated);
   }, [existing.data, copyFromId, params]);
 
   const servingGNum = num(basisServingG);
   const servingGValid = Number.isFinite(servingGNum) && servingGNum > 0 && servingGNum <= 5000;
+  const hasAnyValues =
+    Object.values(values).some((v) => v.trim() !== '') ||
+    Object.values(details).some((v) => v.trim() !== '');
+  const canSwitchTo100g = !hasAnyValues || servingGValid;
+
+  const switchEntryMode = (nextMode: '100g' | 'serving') => {
+    if (nextMode === entryMode) return;
+    if (nextMode === '100g' && !canSwitchTo100g) return;
+    const g = num(basisServingG || servings[0]?.grams || '');
+    if (nextMode === 'serving') {
+      if (!basisServingG && servings[0]?.grams) setBasisServingG(servings[0].grams);
+      if (Number.isFinite(g) && g > 0) scaleInputs(g / 100, true);
+    } else if (Number.isFinite(g) && g > 0) {
+      scaleInputs(100 / g, false);
+    }
+    setEntryMode(nextMode);
+  };
+
   const toPer100g = entryMode === 'serving' ? (servingGValid ? 100 / servingGNum : NaN) : 1;
 
   const parsed = Object.fromEntries(
@@ -421,9 +445,7 @@ export function NewFood() {
       // Creating a food from Add (e.g. after scanning an unknown barcode) lands
       // straight back into amount entry for that food: scan-to-log in one flow.
       if (!editingId && !fromFoods) {
-        navigate(
-          `/add?date=${date}${meal ? `&meal=${encodeURIComponent(meal)}` : ''}&picked=${savedFood.id}`,
-        );
+        navigate(`/add?date=${date}${slotQuery}&picked=${savedFood.id}`);
       } else {
         navigate(back);
       }
@@ -450,9 +472,11 @@ export function NewFood() {
         {editingId ? 'Edit food' : copyFromId ? 'Edit your copy' : 'New food'}
       </h1>
       <p className="text-muted mb-4 text-[13px]">
-        {copyFromId
-          ? 'Prefilled from the database. Change whatever the label updated and save — scanning this barcode will use your copy from now on.'
-          : 'Enter numbers per serving (like a US label) or per 100 g. Stored per 100 g automatically.'}
+        {copyFromId && existing.data?.gramsUnknown
+          ? 'The 1-serving nutrition from the database is prefilled below. Weigh 1 serving (or enter its weight in grams) and save to log this food in grams from now on.'
+          : copyFromId
+            ? 'Prefilled from the database. Change whatever the label updated and save — scanning this barcode will use your copy from now on.'
+            : 'Enter numbers per serving (like a US label) or per 100 g. Stored per 100 g automatically.'}
       </p>
 
       {notFound && barcodes[0] && (
@@ -612,33 +636,40 @@ export function NewFood() {
                 ['serving', servings[0]?.label ? `Per ${servings[0].label}` : 'Per serving'],
                 ['100g', 'Per 100 g'],
               ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={entryMode === mode}
-                onClick={() => switchEntryMode(mode)}
-                className={`min-h-10 truncate rounded-xl px-3 text-[13px] font-medium ${
-                  entryMode === mode
-                    ? 'bg-accent-soft text-accent'
-                    : 'text-muted'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            ).map(([mode, label]) => {
+              const disabled = mode === '100g' && entryMode === 'serving' && !canSwitchTo100g;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={entryMode === mode}
+                  onClick={() => switchEntryMode(mode)}
+                  className={`min-h-10 truncate rounded-xl px-3 text-[13px] font-medium disabled:opacity-40 ${
+                    entryMode === mode
+                      ? 'bg-accent-soft text-accent'
+                      : 'text-muted'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
 
           {entryMode === 'serving' && (
             <Field
               label={
-                servings[0]?.label
-                  ? `Serving weight (${servings[0].label})`
-                  : 'Serving weight'
+                copyFromId && existing.data?.gramsUnknown
+                  ? 'Weight of 1 serving'
+                  : servings[0]?.label
+                    ? `Serving weight (${servings[0].label})`
+                    : 'Serving weight'
               }
               suffix="g"
               inputMode="decimal"
-              placeholder="e.g. 30"
+              placeholder={copyFromId && existing.data?.gramsUnknown ? 'e.g. 215' : 'e.g. 30'}
+              autoFocus={Boolean(copyFromId && existing.data?.gramsUnknown)}
               value={basisServingG}
               invalid={basisServingG !== '' && !servingGValid}
               onChange={(e) => {
@@ -650,7 +681,11 @@ export function NewFood() {
                   );
                 }
               }}
-              hint="From the Nutrition Facts serving size line, e.g. 2 tbsp (30 g)."
+              hint={
+                copyFromId && existing.data?.gramsUnknown
+                  ? 'Required to convert this item from servings-only into grams (per 100 g).'
+                  : 'From the Nutrition Facts serving size line, e.g. 2 tbsp (30 g).'
+              }
             />
           )}
 
@@ -668,7 +703,11 @@ export function NewFood() {
             ))}
           </div>
         </div>
-        {entryMode === 'serving' && complete ? (
+        {entryMode === 'serving' && !servingGValid ? (
+          <p className="text-muted -mt-2 text-xs">
+            Enter the weight of 1 serving in grams above to calculate per-100 g values.
+          </p>
+        ) : entryMode === 'serving' && complete ? (
           <p className="text-faint nums -mt-2 text-xs">
             Per 100 g: {Math.round(parsed.kcal100g)} kcal · {round(parsed.fat100g)} g fat ·{' '}
             {round(parsed.carbs100g)} g carbs

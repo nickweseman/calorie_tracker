@@ -3,6 +3,7 @@ import {
   boolean,
   date,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -14,7 +15,10 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
-export const mealEnum = pgEnum('meal', ['breakfast', 'lunch', 'dinner', 'snack']);
+/** Whether a log entry is planned ahead or already eaten. */
+export const entryStatusEnum = pgEnum('entry_status', ['planned', 'eaten']);
+/** Single-day override of a default meal: skipped entirely, or materialized into custom entries. */
+export const defaultOverrideModeEnum = pgEnum('default_override_mode', ['skip', 'override']);
 /** Where a food's numbers came from (docs/data-model.md -> Food sources). */
 export const foodSourceEnum = pgEnum('food_source', ['off', 'custom', 'usda', 'fatsecret']);
 export const sexEnum = pgEnum('sex', ['male', 'female']);
@@ -56,6 +60,8 @@ export const users = pgTable('users', {
   useFatsecret: boolean('use_fatsecret').notNull().default(true),
   /** Agents may read days before yesterday. Off until you say so. */
   agentHistory: boolean('agent_history').notNull().default(false),
+  /** Default meals count as eaten automatically on today and past days (on by default). */
+  defaultsAutoEaten: boolean('defaults_auto_eaten').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -281,6 +287,168 @@ export const barcodeScans = pgTable(
 );
 
 /**
+ * Customizable meal slots per user (e.g. "4 PM Meal", "Snacks", or classic
+ * breakfast/lunch/dinner). Soft-deleted via archived_at so past days keep
+ * their slot label and entries intact.
+ */
+export const mealSlots = pgTable(
+  'meal_slots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Optional stable alias ('breakfast', 'lunch', 'dinner', 'snack') for seeded slots & MCP. */
+    slug: text('slug'),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    /** Optional local time anchor "HH:MM" (e.g. "16:00") for guessing the active slot & timeline. */
+    defaultTime: text('default_time'),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('meal_slots_user_order_idx').on(t.userId, t.sortOrder),
+    unique('meal_slots_user_slug_uq').on(t.userId, t.slug),
+  ],
+);
+
+/**
+ * Append-only versioned default meal per (user, slot, effective_from), just
+ * like goals. A version with zero default_meal_items clears the default from
+ * effective_from onward while past days keep the earlier version.
+ */
+export const defaultMeals = pgTable(
+  'default_meals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    slotId: uuid('slot_id')
+      .notNull()
+      .references(() => mealSlots.id, { onDelete: 'cascade' }),
+    effectiveFrom: date('effective_from').notNull(),
+    origin: originEnum('origin').notNull().default('web'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('default_meals_user_slot_date_uq').on(t.userId, t.slotId, t.effectiveFrom),
+    index('default_meals_user_date_idx').on(t.userId, t.effectiveFrom),
+  ],
+);
+
+/**
+ * Items in a default meal template, with nutrients snapshotted when saved so
+ * later food edits never alter past days resolved from this default.
+ */
+export const defaultMealItems = pgTable(
+  'default_meal_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    defaultMealId: uuid('default_meal_id')
+      .notNull()
+      .references(() => defaultMeals.id, { onDelete: 'cascade' }),
+    foodId: uuid('food_id')
+      .notNull()
+      .references(() => foods.id, { onDelete: 'restrict' }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    grams: real('grams').notNull(),
+    gramsEstimated: boolean('grams_estimated').notNull().default(false),
+    kcal: real('kcal').notNull(),
+    fatG: real('fat_g').notNull(),
+    carbsG: real('carbs_g').notNull(),
+    proteinG: real('protein_g').notNull(),
+    satFatG: real('sat_fat_g'),
+    transFatG: real('trans_fat_g'),
+    cholesterolMg: real('cholesterol_mg'),
+    sodiumMg: real('sodium_mg'),
+    fiberG: real('fiber_g'),
+    sugarsG: real('sugars_g'),
+    addedSugarsG: real('added_sugars_g'),
+    sugarAlcoholsG: real('sugar_alcohols_g'),
+    alluloseG: real('allulose_g'),
+    vitaminDMcg: real('vitamin_d_mcg'),
+    calciumMg: real('calcium_mg'),
+    ironMg: real('iron_mg'),
+    potassiumMg: real('potassium_mg'),
+    netCarbsG: real('net_carbs_g').notNull().default(0),
+  },
+  (t) => [
+    index('default_meal_items_meal_idx').on(t.defaultMealId, t.sortOrder),
+    index('default_meal_items_food_idx').on(t.foodId),
+  ],
+);
+
+/**
+ * Reusable multi-item favorite meals (e.g. a 3-component dinner) that can be
+ * logged or planned onto any slot and date(s) in one tap.
+ */
+export const savedMeals = pgTable(
+  'saved_meals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    /** Optional preferred slot when applying this favorite meal. */
+    defaultSlotId: uuid('default_slot_id').references(() => mealSlots.id, {
+      onDelete: 'set null',
+    }),
+    origin: originEnum('origin').notNull().default('web'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('saved_meals_user_idx').on(t.userId)],
+);
+
+/** Items (foods + grams) belonging to a favorite meal. */
+export const savedMealItems = pgTable(
+  'saved_meal_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    savedMealId: uuid('saved_meal_id')
+      .notNull()
+      .references(() => savedMeals.id, { onDelete: 'cascade' }),
+    foodId: uuid('food_id')
+      .notNull()
+      .references(() => foods.id, { onDelete: 'restrict' }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    grams: real('grams').notNull(),
+    gramsEstimated: boolean('grams_estimated').notNull().default(false),
+  },
+  (t) => [
+    index('saved_meal_items_meal_idx').on(t.savedMealId, t.sortOrder),
+    index('saved_meal_items_food_idx').on(t.foodId),
+  ],
+);
+
+/**
+ * Single-day skip or override of a slot's default meal without changing the
+ * default for any other day.
+ */
+export const defaultMealOverrides = pgTable(
+  'default_meal_overrides',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    slotId: uuid('slot_id')
+      .notNull()
+      .references(() => mealSlots.id, { onDelete: 'cascade' }),
+    date: date('date').notNull(),
+    mode: defaultOverrideModeEnum('mode').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('default_meal_overrides_user_slot_date_uq').on(t.userId, t.slotId, t.date),
+    index('default_meal_overrides_user_date_idx').on(t.userId, t.date),
+  ],
+);
+
+/**
  * Nutrients are snapshotted at log time. If an Open Food Facts product is later
  * corrected, or you fix a typo in a custom food, history stays what it was --
  * this is the single most important decision in the schema.
@@ -296,7 +464,10 @@ export const logEntries = pgTable(
       .notNull()
       .references(() => foods.id, { onDelete: 'restrict' }),
     loggedOn: date('logged_on').notNull(),
-    meal: mealEnum('meal').notNull(),
+    slotId: uuid('slot_id')
+      .notNull()
+      .references(() => mealSlots.id, { onDelete: 'restrict' }),
+    status: entryStatusEnum('status').notNull().default('eaten'),
     grams: real('grams').notNull(),
     /**
      * The weight is a guess -- judged from a photo, say -- not read off a

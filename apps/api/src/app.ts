@@ -27,6 +27,7 @@ import { logRoutes } from './routes/log.ts';
 import { mcpRoutes } from './routes/mcp.ts';
 import { oauthRoutes } from './routes/oauth.ts';
 import { meRoutes } from './routes/me.ts';
+import { planningRoutes } from './routes/planning.ts';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -104,6 +105,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(authRoutes, { prefix: '/api/auth', ...deps });
   await app.register(foodRoutes, { prefix: '/api/foods', ...deps });
   await app.register(logRoutes, { prefix: '/api/log', ...deps });
+  await app.register(planningRoutes, { prefix: '/api', ...deps });
   await app.register(meRoutes, { prefix: '/api', ...deps });
   await app.register(exportRoutes, { prefix: '/api', ...deps });
   // Not under /api: an MCP endpoint is its own protocol surface, and the URL
