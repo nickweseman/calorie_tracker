@@ -30,9 +30,14 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
     discovery never completes ("services changed", then 30 s timeout), also with uncached mode and with
     discovery limited to 0x1910. Advertisements never change (weight is not broadcast). No Windows
     pairing exists. Ruled out (2026-12-13): the phone (same hang with its Bluetooth off), and pairing
-    (Windows pairing returns FAILED: the scale doesn't support it; nothing was left paired). Next: run
-    `read_body.py` to see whether Windows GATT works with the ESF-551 at all; connect from the iPhone
-    with nRF Connect to see if the scale's services list there; then a capture or an ESP32 near it.
+    (Windows pairing returns FAILED: the scale doesn't support it; nothing was left paired). Since the
+    body scale works over GATT on the same PC, the problem is specific to the food scale. Next: connect
+    from the iPhone with nRF Connect to see whether its services list there; then a capture, a USB
+    Bluetooth adapter, or an ESP32 near it.
+  - **Body scale: WORKS (2026-12-13).** `read_body.py` found the ESF-551, connected over GATT in ~3 s
+    (HW 1.0.00, SW R0010V1004), streamed live frames at ~15/s while settling, and delivered one final
+    reading (weight in kg + impedance) about 15 s after connecting. Range from its usual spot still to
+    confirm.
 - **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
 - **API keys (2026-12-13):** USDA FDC and FatSecret Basic keys are in `.env` (git-ignored; `.env.example`
   lists the names). The FatSecret secret can't be retrieved again, so `.env` is its only copy. Both
