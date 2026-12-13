@@ -2,7 +2,6 @@ import {
   guessFoods,
   matchFoods,
   netCarbsPer100g,
-  parseWeight,
   rankSuggestions,
   round,
   usualAmount,
@@ -28,7 +27,7 @@ import { FoodName, ROW } from './FoodRow.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
 import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
-import { AddPlate, SEGMENT, WeighList, WeightsInput } from './WeighIn.tsx';
+import { AddPlate, SEGMENT, WeighList } from './WeighIn.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import {
   keys,
@@ -74,7 +73,6 @@ export function FoodPicker({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
-  const weightsRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<{ food: FoodResponse; barcode?: string } | null>(
     null,
@@ -156,7 +154,6 @@ export function FoodPicker({
   // half typed included, so the list settles as you type it.
   const onPlate = weighIn.slots.flatMap((s) => (s.food ? [s.food.id] : []));
   const suggest = useSuggestions(meal, date, onPlate);
-  const typing = parseWeight(weighIn.text);
   const open = weighIn.slots.filter((s) => !s.food);
   // What the open weights probably are. Worked out afresh from what is
   // picked, so filling one in updates the rest.
@@ -167,7 +164,7 @@ export function FoodPicker({
   // neither a food nor a guess.
   const next =
     weighIn.tapped ?? open.find((s) => !guesses.has(s.id)) ?? open[0] ?? null;
-  const waiting = [...open.map((s) => s.grams), ...(typing ? [typing] : [])];
+  const waiting = open.map((s) => s.grams);
   const activeIndex = Math.max(
     0,
     open.findIndex((s) => s.id === next?.id),
@@ -348,30 +345,22 @@ export function FoodPicker({
         />
       )}
       <div className="flex gap-2">
-        {/* Weights and search as one field in two parts: Enter on an empty
-            weights half moves on to search, and Backspace on an empty
-            search goes back to the weights. */}
         <div className="bg-raised border-line focus-within:border-accent flex min-w-0 flex-1 items-center overflow-hidden rounded-full border">
-          <WeightsInput ref={weightsRef} weighIn={weighIn} onNext={toSearch} />
-          <span aria-hidden className="bg-line h-6 w-px shrink-0" />
           <input
             ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Backspace' && query === '') {
-                e.preventDefault();
-                weightsRef.current?.focus();
-              } else if (e.key === 'Enter' && typedBarcode) {
+              if (e.key === 'Enter' && typedBarcode) {
                 e.preventDefault();
                 resolve.mutate(typedBarcode);
               }
             }}
-            placeholder={next ? `${round(next.grams)} g of…` : 'Search…'}
+            placeholder={next ? `${round(next.grams)} g of…` : 'Search foods or barcode…'}
             type="search"
             autoComplete="off"
             aria-label="Search foods"
-            className={`${SEGMENT} min-w-0 flex-1 rounded-r-full pr-4 pl-3`}
+            className={`${SEGMENT} min-w-0 flex-1 rounded-full px-4`}
           />
         </div>
         {weighIn.slots.length > 0 && (
@@ -617,21 +606,21 @@ function SearchResults({
           <FoodList foods={dishes} onPick={onPickLocal} />
         </section>
       )}
-      {usda.length > 0 && (
-        <section>
-          <h2 className="text-muted mb-2 text-[13px] font-medium">USDA</h2>
-          <CandidateList candidates={usda} onPick={onPickExternal} />
-          <div className="mt-1 px-1">
-            <SourceCredit source="usda" />
-          </div>
-        </section>
-      )}
       {fatsecret.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">FatSecret</h2>
           <CandidateList candidates={fatsecret} onPick={onPickExternal} />
           <div className="mt-1 px-1">
             <SourceCredit source="fatsecret" />
+          </div>
+        </section>
+      )}
+      {usda.length > 0 && (
+        <section>
+          <h2 className="text-muted mb-2 text-[13px] font-medium">USDA</h2>
+          <CandidateList candidates={usda} onPick={onPickExternal} />
+          <div className="mt-1 px-1">
+            <SourceCredit source="usda" />
           </div>
         </section>
       )}
@@ -1060,7 +1049,7 @@ function ReassignBarcodeSheet({
   const localHits = (local.data?.local ?? []).filter(
     (f) => !f.oneOff && f.id !== currentFood.id,
   );
-  const externalHits = [...(remote.data?.usda ?? []), ...(remote.data?.fatsecret ?? [])];
+  const externalHits = [...(remote.data?.fatsecret ?? []), ...(remote.data?.usda ?? [])];
 
   return (
     <Sheet title={`Reassign ${barcode}`} onClose={onCancel}>

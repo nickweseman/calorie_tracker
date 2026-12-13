@@ -432,11 +432,11 @@ export function Today() {
                             style={{ color: meta.color }}
                           >
                             {total} {meta.unit}
-                            {focus === 'carbsG' && (
+                            {focus === 'netCarbsG' && (
                               <span className="text-faint">
                                 {' '}
-                                · net{' '}
-                                {round(entries.reduce((a, e) => a + e.netCarbsG, 0))} g
+                                · tot{' '}
+                                {round(entries.reduce((a, e) => a + e.carbsG, 0))} g
                               </span>
                             )}
                           </span>
@@ -546,10 +546,10 @@ function EntryTile({
           >
             {round(entry[focus], focus === 'kcal' ? 0 : 1)}
             <span className="text-faint text-[10px]"> {meta.unit}</span>
-            {focus === 'carbsG' && (
+            {focus === 'netCarbsG' && (
               <span className="text-faint text-[10px]">
                 {' '}
-                · net {round(entry.netCarbsG)}
+                · tot {round(entry.carbsG)}
               </span>
             )}
           </span>

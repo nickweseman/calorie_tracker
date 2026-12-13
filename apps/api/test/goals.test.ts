@@ -93,12 +93,45 @@ describe('remaining and hit/miss', () => {
     );
   });
 
-  it('hits a target at or above it, and a limit at or below it', () => {
+  it('hits a target at or above it, a limit at or below it, and a range inside [min, max]', () => {
     assert.equal(goalHit({ amount: 180, kind: 'target' }, 180), true);
     assert.equal(goalHit({ amount: 180, kind: 'target' }, 179.9), false);
     assert.equal(goalHit({ amount: 2415, kind: 'limit' }, 2415), true);
     assert.equal(goalHit({ amount: 2415, kind: 'limit' }, 2416), false);
+    assert.equal(goalHit({ min: 45, amount: 85, kind: 'range' }, 44.9), false);
+    assert.equal(goalHit({ min: 45, amount: 85, kind: 'range' }, 45), true);
+    assert.equal(goalHit({ min: 45, amount: 85, kind: 'range' }, 70), true);
+    assert.equal(goalHit({ min: 45, amount: 85, kind: 'range' }, 85), true);
+    assert.equal(goalHit({ min: 45, amount: 85, kind: 'range' }, 85.1), false);
     assert.equal(goalHit({ amount: 2300, kind: 'limit' }, null), null, 'unknown');
+  });
+
+  it('validates and describes range goals', () => {
+    assert.ok(
+      goalBody.safeParse({
+        targets: {
+          fatG: { min: 45, amount: 85, kind: 'range' },
+          netCarbsG: { min: 250, amount: 350, kind: 'range' },
+          proteinG: { amount: 180, kind: 'target' },
+        },
+      }).success,
+    );
+    assert.equal(
+      goalBody.safeParse({
+        targets: { fatG: { min: 90, amount: 85, kind: 'range' } },
+      }).success,
+      false,
+    );
+    const updated = applyGoalChanges(SEED_GOAL_TARGETS, [
+      { nutrient: 'fatG', min: 45, amount: 85, kind: 'range' },
+    ]);
+    assert.ok(typeof updated !== 'string');
+    assert.deepEqual(updated.fatG, { min: 45, amount: 85, kind: 'range' });
+    const desc = describeGoals(
+      { fatG: { min: 45, amount: 85, kind: 'range' } },
+      { fatG: 60 },
+    );
+    assert.match(desc, /Fat 45–85 g \(in range, 25 g left\)/);
   });
 
   it('judges every goal, in canonical order', () => {

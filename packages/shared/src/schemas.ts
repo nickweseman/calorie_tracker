@@ -89,20 +89,39 @@ export const goalKindSchema = z.enum(GOAL_KINDS);
 export const originSchema = z.enum(ORIGINS);
 
 /** One goal as stored and returned. */
-export const goalTarget = z.object({ amount: z.number(), kind: goalKindSchema });
-
-/** One goal as set: the kind defaults per nutrient (defaultGoalKind). */
-export const goalTargetInput = z.object({
-  amount: z.number().positive().max(100000),
-  kind: goalKindSchema.optional(),
+export const goalTarget = z.object({
+  amount: z.number(),
+  min: z.number().optional(),
+  kind: goalKindSchema,
 });
+
+/** One goal as set: the kind defaults per nutrient (defaultGoalKind), or 'range' with min < amount. */
+export const goalTargetInput = z
+  .object({
+    amount: z.number().positive().max(100000),
+    min: z.number().positive().max(100000).optional(),
+    kind: goalKindSchema.optional(),
+  })
+  .refine(
+    (t) =>
+      t.kind !== 'range' || (t.min !== undefined && t.min < t.amount),
+    'range goals need min less than max',
+  )
+  .refine(
+    (t) => t.min === undefined || t.min < t.amount,
+    'min must be less than max',
+  );
 
 /** Any nutrient can have a goal; calories are whole and at least 500. */
 const goalTargetsInput = z
   .partialRecord(nutrientKeySchema, goalTargetInput)
   .refine((t) => Object.keys(t).length > 0, 'set at least one goal')
   .refine(
-    (t) => t.kcal === undefined || (t.kcal.amount >= 500 && t.kcal.amount <= 10000),
+    (t) =>
+      t.kcal === undefined ||
+      (t.kcal.amount >= 500 &&
+        t.kcal.amount <= 10000 &&
+        (t.kcal.min === undefined || t.kcal.min >= 500)),
     'calories must be between 500 and 10,000',
   );
 
@@ -176,8 +195,8 @@ export const createFoodBody = nutrientsPer100gBody.extend({
 
 export const updateFoodBody = createFoodBody.partial();
 
-/** In search rank order: your own, USDA, FatSecret, Open Food Facts. */
-export const FOOD_SOURCES = ['custom', 'usda', 'fatsecret', 'off'] as const;
+/** In search rank order: your own, FatSecret, USDA, Open Food Facts. */
+export const FOOD_SOURCES = ['custom', 'fatsecret', 'usda', 'off'] as const;
 export const foodSource = z.enum(FOOD_SOURCES);
 export type FoodSource = (typeof FOOD_SOURCES)[number];
 /** The sources searched live over the network, besides Open Food Facts. */

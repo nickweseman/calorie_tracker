@@ -24,10 +24,10 @@ export function searchWords(query: string): string[] {
 }
 
 /**
- * Search rank of each source (SPEC -> Food logging): your own foods, then
- * USDA FoodData Central, then FatSecret, then Open Food Facts.
+ * Search rank of each source (SPEC -> Approved decisions): your own foods,
+ * then FatSecret, then USDA FoodData Central, then Open Food Facts.
  */
-export const SOURCE_RANK = { custom: 0, usda: 1, fatsecret: 2, off: 3 } as const;
+export const SOURCE_RANK = { custom: 0, fatsecret: 1, usda: 2, off: 3 } as const;
 export type RankedSource = keyof typeof SOURCE_RANK;
 
 /** Which shared sources a user has switched on. Missing means on. */
@@ -118,8 +118,8 @@ export function dedupeCandidates<
     return out;
   };
   // In rank order, so a higher-ranked source claims a name or barcode first.
-  const usda = take(input.usda, 'usda');
   const fatsecret = take(input.fatsecret, 'fatsecret');
+  const usda = take(input.usda, 'usda');
   const off = take(input.off, 'off');
   return { usda, fatsecret, off };
 }

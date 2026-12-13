@@ -17,6 +17,7 @@ import {
   originFromClientName,
   nutrientsPer100gBody,
   per100gNutrients,
+  round,
   servingInput,
   STORED_NUTRIENTS,
   stripEstimateMarker,
@@ -253,6 +254,7 @@ export const setGoalsArgs = z.object({
       z.object({
         nutrient: nutrientKeyArg,
         amount: z.number().positive().max(100000).optional(),
+        min: z.number().positive().max(100000).optional(),
         kind: z.enum(GOAL_KINDS).optional(),
         remove: z.boolean().optional(),
       }),
@@ -275,20 +277,39 @@ export function applyGoalChanges(
       delete next[c.nutrient];
       continue;
     }
+    const had = next[c.nutrient];
+    const kind =
+      c.kind ??
+      (c.min !== undefined ? 'range' : had?.kind ?? defaultGoalKind(c.nutrient));
     if (c.amount === undefined) {
-      const had = next[c.nutrient];
       if (!had || !c.kind)
         return `Give an amount for ${c.nutrient}, or remove: true to drop its goal.`;
-      next[c.nutrient] = { amount: had.amount, kind: c.kind };
+      if (kind === 'range') {
+        const min = c.min ?? had.min;
+        if (min === undefined || !(min < had.amount))
+          return `A range goal for ${c.nutrient} needs min less than amount.`;
+        next[c.nutrient] = { min, amount: had.amount, kind: 'range' };
+      } else {
+        next[c.nutrient] = { amount: had.amount, kind };
+      }
       continue;
     }
-    next[c.nutrient] = {
-      amount: c.amount,
-      kind: c.kind ?? next[c.nutrient]?.kind ?? defaultGoalKind(c.nutrient),
-    };
+    if (kind === 'range') {
+      const min = c.min ?? had?.min;
+      if (min === undefined || !(min < c.amount))
+        return `A range goal for ${c.nutrient} needs min less than amount (max).`;
+      next[c.nutrient] = { min, amount: c.amount, kind: 'range' };
+    } else {
+      next[c.nutrient] = { amount: c.amount, kind };
+    }
   }
-  const kcal = next.kcal?.amount;
-  if (kcal !== undefined && (kcal < 500 || kcal > 10000))
+  const kcal = next.kcal;
+  if (
+    kcal !== undefined &&
+    (kcal.amount < 500 ||
+      kcal.amount > 10000 ||
+      (kcal.min !== undefined && kcal.min < 500))
+  )
     return 'A calorie goal must be between 500 and 10,000 kcal.';
   if (Object.keys(next).length === 0)
     return 'That would leave no goals at all; keep at least one.';
@@ -296,8 +317,8 @@ export function applyGoalChanges(
 }
 
 /**
- * "Calories ≤ 2,415 kcal (1,215 left), Protein ≥ 180 g (40 g to go)": every
- * goal in canonical order, with what is left when `eaten` is given.
+ * "Calories ≤ 2,415 kcal (1,215 left), Fat 45–85 g (in range, 25 g left),
+ * Protein ≥ 180 g (40 g to go)": every goal in canonical order.
  */
 export function describeGoals(
   targets: GoalTargets,
@@ -308,18 +329,23 @@ export function describeGoals(
     const t = targets[n.key];
     if (!t) return [];
     const head =
-      `${n.label} ${t.kind === 'limit' ? '≤' : '≥'} ${formatNutrient(n.key, t.amount)}`;
+      t.kind === 'range' && t.min !== undefined
+        ? `${n.label} ${round(t.min, n.key === 'kcal' ? 0 : 1)}–${formatNutrient(n.key, t.amount)}`
+        : `${n.label} ${t.kind === 'limit' ? '≤' : '≥'} ${formatNutrient(n.key, t.amount)}`;
     const r = left[n.key];
     if (r === undefined) return [head];
     const abs = formatNutrient(n.key, Math.abs(r));
-    const tail =
-      t.kind === 'limit'
-        ? r >= 0
-          ? `${abs} left`
-          : `${abs} over`
-        : r > 0
-          ? `${abs} to go`
-          : 'reached';
+    let tail: string;
+    if (t.kind === 'range' && t.min !== undefined) {
+      const val = eaten?.[n.key] ?? 0;
+      if (val < t.min) tail = `${formatNutrient(n.key, t.min - val)} to min`;
+      else if (val > t.amount) tail = `${abs} over max`;
+      else tail = `in range, ${abs} left`;
+    } else if (t.kind === 'limit') {
+      tail = r >= 0 ? `${abs} left` : `${abs} over`;
+    } else {
+      tail = r > 0 ? `${abs} to go` : 'reached';
+    }
     return [`${head} (${tail})`];
   }).join(', ');
 }
@@ -1003,13 +1029,13 @@ export async function callTool(
         })
       : null;
     const hits = [
-      ...(external?.usda ?? []).map(
-        (c) => `${c.name}${c.brand ? ` (${c.brand})` : ''} — id usda:${c.sourceId} — ${c.summary ?? ''}`,
-      ),
       ...(external?.fatsecret ?? []).map(
         (c) =>
           `${c.name}${c.brand ? ` (${c.brand})` : ''} — id fatsecret:${c.sourceId} — ` +
           `${c.summary ?? ''} (get_food gives per-100g values and whether the weight is known)`,
+      ),
+      ...(external?.usda ?? []).map(
+        (c) => `${c.name}${c.brand ? ` (${c.brand})` : ''} — id usda:${c.sourceId} — ${c.summary ?? ''}`,
       ),
       ...(external?.off ?? []).map(
         (c) =>
@@ -1019,8 +1045,8 @@ export async function callTool(
     ];
     const down = external
       ? [
-          external.usdaUnavailable && 'USDA',
           external.fatsecretUnavailable && 'FatSecret',
+          external.usdaUnavailable && 'USDA',
           external.offUnavailable && 'Open Food Facts',
         ].filter(Boolean)
       : [];
@@ -1034,7 +1060,7 @@ export async function callTool(
     const sections = [
       found.length ? `Held here:\n${found.map(describeFood).join('\n')}` : '',
       hits.length
-        ? 'From the food databases, best first (USDA, then FatSecret, then Open Food Facts):\n' +
+        ? 'From the food databases, best first (FatSecret, then USDA, then Open Food Facts):\n' +
           hits.join('\n')
         : '',
       external?.fatsecret.length || found.some((f) => f.source === 'fatsecret')

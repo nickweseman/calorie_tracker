@@ -11,9 +11,9 @@ const AXIS = 14;
 /** The 2px of surface between stacked segments and between bars. */
 const GAP = 2;
 
-const STACK = ['fatG', 'carbsG', 'proteinG'] as const;
+const STACK = ['fatG', 'netCarbsG', 'proteinG'] as const;
 /** Calories per gram, so each segment is that macro's share of the energy. */
-const KCAL_PER_G = { fatG: 9, carbsG: 4, proteinG: 4 } as const;
+const KCAL_PER_G = { fatG: 9, netCarbsG: 4, proteinG: 4 } as const;
 
 interface Bucket {
   start: number;
@@ -77,11 +77,13 @@ export function DayTimeline({
     const b = byStart.get(start) ?? {
       start,
       entries: [],
-      kcal: { fatG: 0, carbsG: 0, proteinG: 0 },
+      kcal: { fatG: 0, netCarbsG: 0, proteinG: 0 },
       total: 0,
     };
     b.entries.push(e);
-    for (const k of STACK) b.kcal[k] += e[k] * KCAL_PER_G[k];
+    b.kcal.fatG += e.fatG * KCAL_PER_G.fatG;
+    b.kcal.netCarbsG += (e.netCarbsG ?? e.carbsG) * KCAL_PER_G.netCarbsG;
+    b.kcal.proteinG += e.proteinG * KCAL_PER_G.proteinG;
     b.total = STACK.reduce((sum, k) => sum + b.kcal[k], 0);
     byStart.set(start, b);
   }

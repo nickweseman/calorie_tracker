@@ -103,7 +103,7 @@ describe('ranking across sources', () => {
     lastLoggedOn: null as string | null,
   });
 
-  it('puts your own foods first, then USDA, then FatSecret, then Open Food Facts', () => {
+  it('puts your own foods first, then FatSecret, then USDA, then Open Food Facts', () => {
     const list = [
       food('Cottage cheese off', 'off'),
       food('Cottage cheese fs', 'fatsecret'),
@@ -112,7 +112,7 @@ describe('ranking across sources', () => {
     ];
     assert.deepEqual(
       matchFoods(list, 'cottage', { useOff: true }).map((f) => f.source),
-      ['custom', 'usda', 'fatsecret', 'off'],
+      ['custom', 'fatsecret', 'usda', 'off'],
     );
   });
 
@@ -126,7 +126,7 @@ describe('ranking across sources', () => {
       matchFoods(list, 'big mac', { useOff: true, useFatsecret: false, useUsda: true }).map(
         (f) => f.name,
       ),
-      ['Big Mac usda', 'Big Mac used'],
+      ['Big Mac used', 'Big Mac usda'],
     );
   });
 });
@@ -158,12 +158,13 @@ describe('dedupeCandidates', () => {
       usda: [
         ext('usda', '1', 'COTTAGE CHEESE', 'Daisy'),
         ext('usda', '2', 'Cottage cheese', 'DAISY'),
+        ext('usda', '3', 'Greek Yogurt', 'Fage'),
       ],
       fatsecret: [ext('fatsecret', '9', 'Cottage Cheese', 'Daisy'), ext('fatsecret', '8', 'Big Mac', "McDonald's")],
       off: [off('123', 'Cottage-cheese', 'Daisy'), off('456', 'Skyr')],
     });
-    assert.deepEqual(r.usda.map((c) => c.sourceId), ['1'], 'one per name and brand within a source');
-    assert.deepEqual(r.fatsecret.map((c) => c.sourceId), ['8'], 'USDA outranks FatSecret');
+    assert.deepEqual(r.fatsecret.map((c) => c.sourceId), ['9', '8'], 'FatSecret outranks USDA');
+    assert.deepEqual(r.usda.map((c) => c.sourceId), ['3'], 'USDA drops duplicates claimed by FatSecret');
     assert.deepEqual(r.off.map((c) => c.barcode), ['456'], 'and both outrank Open Food Facts');
   });
 

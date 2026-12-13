@@ -184,13 +184,18 @@ export function Trends() {
           <Card>
             <h2 className="text-ink mb-1 text-[15px]">Macros</h2>
             <p className="text-muted mb-3 text-[13px]">
-              Grams a day. Averages: {stats.avgFat} fat, {stats.avgCarbs} carbs (net{' '}
-              {stats.avgNetCarbs}), {stats.avgProtein} protein
+              Grams a day. Averages: {stats.avgFat} fat, {stats.avgNetCarbs} net carbs (tot{' '}
+              {stats.avgCarbs}), {stats.avgProtein} protein
               {stats.goal &&
                 ` — goals ${MACRO_KEYS.map((k) => {
-                  const t = stats.goal?.targets[k];
+                  const t =
+                    k === 'netCarbsG'
+                      ? (stats.goal?.targets.netCarbsG ?? stats.goal?.targets.carbsG)
+                      : stats.goal?.targets[k];
                   return t
-                    ? `${t.kind === 'limit' ? '≤' : '≥'} ${round(t.amount)}`
+                    ? t.kind === 'range' && t.min !== undefined
+                      ? `${round(t.min)}–${round(t.amount)}`
+                      : `${t.kind === 'limit' ? '≤' : '≥'} ${round(t.amount)}`
                     : '–';
                 }).join(', ')}`}
               .
@@ -225,7 +230,11 @@ export function Trends() {
                     <dt className="text-muted">
                       {h.label}{' '}
                       <span className="text-faint">
-                        {h.kind === 'limit' ? 'limit' : 'target'}
+                        {h.kind === 'range'
+                          ? 'range'
+                          : h.kind === 'limit'
+                            ? 'limit'
+                            : 'target'}
                       </span>
                     </dt>
                     <dd className="text-ink">
@@ -338,11 +347,12 @@ function IntakeChart({
   );
 }
 
-const MACRO_KEYS = ['fatG', 'carbsG', 'proteinG'] as const;
+const MACRO_KEYS = ['fatG', 'netCarbsG', 'proteinG'] as const;
 type MacroKey = (typeof MACRO_KEYS)[number];
 
 /** "fatG" -> "fatTarget": the day's target for that macro. */
-const targetKey = (k: MacroKey) => `${k.slice(0, -1)}Target` as const;
+const targetKey = (k: MacroKey) =>
+  k === 'netCarbsG' ? ('netCarbsTarget' as const) : (`${k.slice(0, -1)}Target` as const);
 
 /**
  * Grams of each macro a day, with each one's target as a dashed line in the
@@ -356,7 +366,8 @@ function MacroChart({ rows, asBars }: { rows: DaySummaryResponse[]; asBars: bool
   const data = rows.map((r) => ({
     ...r,
     fatTarget: r.goal?.targets.fatG?.amount ?? null,
-    carbsTarget: r.goal?.targets.carbsG?.amount ?? null,
+    netCarbsTarget:
+      r.goal?.targets.netCarbsG?.amount ?? r.goal?.targets.carbsG?.amount ?? null,
     proteinTarget: r.goal?.targets.proteinG?.amount ?? null,
   }));
 
@@ -505,7 +516,7 @@ function goalHitCounts(rows: DaySummaryResponse[]) {
   return NUTRIENTS.flatMap((n) => {
     let met = 0;
     let judged = 0;
-    let kind: 'target' | 'limit' | null = null;
+    let kind: 'target' | 'limit' | 'range' | null = null;
     for (const r of rows) {
       const hit = r.goal?.hit[n.key];
       if (r.goal?.targets[n.key]) kind = r.goal.targets[n.key]!.kind;

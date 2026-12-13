@@ -1,9 +1,9 @@
 import {
   formatNutrient,
   goalRemaining,
-  MACRO_KEYS,
   NUTRIENTS,
   round,
+  type GoalTarget,
   type GoalTargets,
   type NutrientKey,
 } from '@eats/shared';
@@ -13,7 +13,7 @@ import {
  * summary and applied down the whole screen, so "where is my protein coming
  * from" is answered by the list you are already looking at.
  */
-export type MacroFocus = 'kcal' | 'fatG' | 'carbsG' | 'proteinG';
+export type MacroFocus = 'kcal' | 'fatG' | 'netCarbsG' | 'proteinG';
 
 export const MACRO_META: Record<
   MacroFocus,
@@ -21,7 +21,7 @@ export const MACRO_META: Record<
 > = {
   kcal: { label: 'Calories', color: 'var(--color-mark)', unit: 'kcal' },
   fatG: { label: 'Fat', color: 'var(--color-fat)', unit: 'g' },
-  carbsG: { label: 'Carbs', color: 'var(--color-carbs)', unit: 'g' },
+  netCarbsG: { label: 'Net carbs', color: 'var(--color-carbs)', unit: 'g' },
   proteinG: { label: 'Protein', color: 'var(--color-protein)', unit: 'g' },
 };
 
@@ -31,10 +31,6 @@ export const MACRO_META: Record<
  * Split by calories rather than by grams: a gram of fat carries nine and a
  * gram of carbohydrate four, so grams would draw an oat as mostly carbohydrate
  * and an olive oil as mostly nothing.
- *
- * There is no legend here because the summary at the top of the same screen
- * is one -- it names all three in these colours. The label carries the
- * numbers for anyone who cannot use the colours.
  */
 export function MacroSplit({
   fatG,
@@ -48,9 +44,19 @@ export function MacroSplit({
   className?: string;
 }) {
   const parts = [
-    { key: 'fatG' as const, kcal: fatG * 9 },
-    { key: 'carbsG' as const, kcal: carbsG * 4 },
-    { key: 'proteinG' as const, kcal: proteinG * 4 },
+    { key: 'fatG' as const, label: 'fat', color: 'var(--color-fat)', kcal: fatG * 9 },
+    {
+      key: 'carbsG' as const,
+      label: 'carbs',
+      color: 'var(--color-carbs)',
+      kcal: carbsG * 4,
+    },
+    {
+      key: 'proteinG' as const,
+      label: 'protein',
+      color: 'var(--color-protein)',
+      kcal: proteinG * 4,
+    },
   ];
   const total = parts.reduce((a, p) => a + p.kcal, 0);
   if (total <= 0) return null;
@@ -60,11 +66,7 @@ export function MacroSplit({
   return (
     <span
       role="img"
-      aria-label={shares
-        .map((p) => `${p.pct}% ${MACRO_META[p.key].label.toLowerCase()}`)
-        .join(', ')}
-      // gap-0.5 is the 2px of surface between segments that keeps two
-      // adjacent fills from reading as one.
+      aria-label={shares.map((p) => `${p.pct}% ${p.label}`).join(', ')}
       className={`flex h-1 gap-0.5 overflow-hidden ${className}`}
     >
       {shares
@@ -73,7 +75,7 @@ export function MacroSplit({
           <span
             key={p.key}
             className="block rounded-full"
-            style={{ flexGrow: p.pct, background: MACRO_META[p.key].color }}
+            style={{ flexGrow: p.pct, background: p.color }}
           />
         ))}
     </span>
@@ -81,20 +83,23 @@ export function MacroSplit({
 }
 
 /**
- * A track and how much of it is filled. Scaled rather than given a width, so
- * a change is drawn by the compositor without laying the page out again.
+ * A track and how much of it is filled, with an optional min-bound tick for
+ * range goals.
  */
 function Meter({
   fill,
   color,
+  minMark,
   className,
 }: {
   fill: number;
   color: string;
+  /** Fraction (0..1) where a range goal's minimum sits. */
+  minMark?: number | undefined;
   className: string;
 }) {
   return (
-    <span className={`bg-line block w-full overflow-hidden rounded-full ${className}`}>
+    <span className={`bg-line relative block w-full overflow-hidden rounded-full ${className}`}>
       <span
         className="block h-full w-full origin-left transition-transform duration-200 ease-(--ease-out)"
         style={{
@@ -102,22 +107,37 @@ function Meter({
           background: color,
         }}
       />
+      {minMark !== undefined && minMark > 0 && minMark < 1 && (
+        <span
+          aria-hidden
+          className="bg-surface/90 pointer-events-none absolute top-0 bottom-0 w-0.5"
+          style={{ left: `${minMark * 100}%` }}
+        />
+      )}
     </span>
   );
 }
 
+function goalSubtitle(goal: GoalTarget | null): string {
+  if (!goal) return '\u00a0';
+  if (goal.kind === 'range' && goal.min !== undefined) {
+    return `${Math.round(goal.min)}–${Math.round(goal.amount)}`;
+  }
+  if (goal.kind === 'target') return `${Math.round(goal.amount)}+`;
+  return `≤ ${Math.round(goal.amount)}`;
+}
+
 /**
- * One macro: its name, how much, and a bar towards the target. Over a budget
- * the bar and figure take the warning colour; protein is a floor, so passing
- * it is fine.
+ * One macro: its name, how much, and a bar towards its target, limit, or range.
+ * Passing a limit or range ceiling turns red; passing a target floor (like
+ * protein 180+) is always fine.
  */
 function MacroTile({
   label,
   value,
-  target,
+  goal,
   scale,
   color,
-  warnOver,
   over: overGiven,
   unit = 'g',
   note,
@@ -126,29 +146,34 @@ function MacroTile({
 }: {
   label: string;
   value: number;
-  target: number | null;
-  /** What a full bar stands for: the target, or the day's largest. */
+  goal: GoalTarget | null;
+  /** What a full bar stands for: the goal max/amount, or the day's largest. */
   scale: number;
   color: string;
-  warnOver: boolean;
   /** Decided by the caller instead, as calories are. */
   over?: boolean;
   unit?: string;
-  /** A second figure under the bar, such as net carbs. */
+  /** A second figure under the bar, such as total carbs. */
   note?: string | undefined;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const over = overGiven ?? (warnOver && target !== null && value > target);
+  const capped = goal?.kind === 'limit' || goal?.kind === 'range';
+  const over = overGiven ?? (Boolean(capped) && goal !== null && value > goal.amount);
+  const minMark =
+    goal?.kind === 'range' && goal.min !== undefined && scale > 0
+      ? goal.min / scale
+      : undefined;
+
   return (
     <button
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
       aria-label={
-        (target === null
+        (goal === null
           ? `${label}: ${round(value)} ${unit}`
-          : `${label}: ${round(value)} of ${round(target)} ${unit}`) +
+          : `${label}: ${round(value)} ${unit}, goal ${goalSubtitle(goal)} ${unit}`) +
         (note ? `, ${note}` : '')
       }
       className={`press min-w-0 rounded-xl px-2 py-2.5 text-left ${
@@ -160,8 +185,6 @@ function MacroTile({
       >
         {label}
       </span>
-      {/* Four to a line on a phone, so the target goes under the figure
-          rather than beside it. */}
       <span
         className={`figure mt-0.5 block text-[15px] leading-tight whitespace-nowrap ${
           over ? 'text-danger' : 'text-ink'
@@ -171,11 +194,12 @@ function MacroTile({
         <span className="text-faint text-[10px]"> {unit}</span>
       </span>
       <span className="figure text-faint mb-2 block truncate text-[10px]">
-        {target === null ? '\u00a0' : `of ${Math.round(target)}`}
+        {goalSubtitle(goal)}
       </span>
       <Meter
         fill={scale > 0 ? value / scale : 0}
         color={over ? 'var(--color-danger)' : color}
+        minMark={minMark}
         className="h-1.5"
       />
       {note && (
@@ -185,15 +209,11 @@ function MacroTile({
   );
 }
 
-const MACROS = ['fatG', 'carbsG', 'proteinG'] as const;
+const MACROS = ['fatG', 'netCarbsG', 'proteinG'] as const;
 
 /**
- * Calories, fat, carbs (with net carbs) and protein, side by side on one line, each with a bar
- * towards its goal; how much is left of the day's calories above them, and
- * of any other nutrient with a goal below them.
- *
- * A limit (calories, fat, carbs by default) warns when passed; a target
- * (protein by default) is a floor, so passing it is fine.
+ * Calories, fat, net carbs (with total carbs underneath) and protein, side by
+ * side on one line, each with a bar towards its goal (limit, target, or range).
  */
 export function DaySummary({
   totals,
@@ -217,37 +237,54 @@ export function DaySummary({
 }) {
   const kcal = Math.round(totals.kcal);
   const targets = goal?.targets ?? {};
-  // Worked out here rather than taken from the server, so it follows the
-  // totals as entries are added or removed before the day is re-read.
   const left = goalRemaining(targets, totals);
   const kcalGoal = targets.kcal ?? null;
   const target = kcalGoal?.amount ?? null;
   const remaining = target === null ? null : Math.round(target - kcal);
-  const overGoal = kcalGoal?.kind === 'limit' && target !== null && kcal > target;
-  const others = NUTRIENTS.filter(
-    (n) => targets[n.key] && !MACRO_KEYS.includes(n.key as never),
-  );
-  const overMaintenance = maintenance !== null && kcal > maintenance;
+  const overGoal =
+    (kcalGoal?.kind === 'limit' || kcalGoal?.kind === 'range') &&
+    target !== null &&
+    kcal > target;
 
-  // Passing the goal is not the failure; passing maintenance is. A day over
-  // target but under maintenance still moves the weight in the right
-  // direction, just more slowly, so it is reported rather than flagged.
-  // Without a maintenance figure there is no second line to fall back on,
-  // and over target is all that can be said.
+  // Carbs tile tracks Net Carbs; if the user only has an older `carbsG` goal,
+  // use it on the tile so nothing disappears before they edit their goals.
+  const carbGoal = targets.netCarbsG ?? targets.carbsG ?? null;
+  const usedCarbsFallback = !targets.netCarbsG && Boolean(targets.carbsG);
+  const shownOnTiles = new Set<NutrientKey>([
+    'kcal',
+    'fatG',
+    'netCarbsG',
+    'proteinG',
+    ...(usedCarbsFallback ? (['carbsG'] as const) : []),
+  ]);
+  const others = NUTRIENTS.filter((n) => targets[n.key] && !shownOnTiles.has(n.key));
+  const overMaintenance = maintenance !== null && kcal > maintenance;
   const alarmed = maintenance === null ? overGoal : overMaintenance;
+
+  const macroGoals: Record<(typeof MACROS)[number], GoalTarget | null> = {
+    fatG: targets.fatG ?? null,
+    netCarbsG: carbGoal,
+    proteinG: targets.proteinG ?? null,
+  };
 
   return (
     <div className="space-y-1">
-      {remaining !== null && (
+      {kcalGoal && remaining !== null && (
         <p className="figure flex flex-wrap justify-end gap-x-3 text-[12px]">
           <span className={alarmed ? 'text-danger' : 'text-muted'}>
-            {kcalGoal?.kind === 'target'
-              ? remaining > 0
-                ? `${remaining} kcal to go`
-                : 'Calorie target reached'
-              : remaining < 0
-                ? `${Math.abs(remaining)} over goal`
-                : `${remaining} kcal left`}
+            {kcalGoal.kind === 'range' && kcalGoal.min !== undefined
+              ? kcal < kcalGoal.min
+                ? `${Math.round(kcalGoal.min - kcal)} kcal to min`
+                : kcal > kcalGoal.amount
+                  ? `${Math.round(kcal - kcalGoal.amount)} over max`
+                  : `In range · ${remaining} left`
+              : kcalGoal.kind === 'target'
+                ? remaining > 0
+                  ? `${remaining} kcal to go`
+                  : 'Calorie target reached'
+                : remaining < 0
+                  ? `${Math.abs(remaining)} over goal`
+                  : `${remaining} kcal left`}
           </span>
           {overGoal && maintenance !== null && (
             <span className={overMaintenance ? 'text-danger' : 'text-faint'}>
@@ -262,49 +299,56 @@ export function DaySummary({
         <MacroTile
           label="Calories"
           value={kcal}
-          target={target}
+          goal={kcalGoal}
           scale={target ?? kcal}
           color="var(--color-mark)"
-          warnOver={kcalGoal?.kind !== 'target'}
-          // Over goal but under maintenance is reported above, not flagged.
           over={alarmed}
           unit="kcal"
           selected={focus === 'kcal'}
           onSelect={() => onFocus('kcal')}
         />
-        {MACROS.map((key) => (
-          <MacroTile
-            key={key}
-            label={MACRO_META[key].label}
-            value={totals[key]}
-            target={targets[key]?.amount ?? null}
-            // Without targets the bars are drawn against each other, so
-            // they still say which of the three the day leaned on.
-            scale={targets[key]?.amount ?? Math.max(...MACROS.map((k) => totals[k]), 1)}
-            color={MACRO_META[key].color}
-            warnOver={targets[key]?.kind === 'limit'}
-            note={key === 'carbsG' ? `net ${Math.round(totals.netCarbsG)} g` : undefined}
-            selected={focus === key}
-            onSelect={() => onFocus(key)}
-          />
-        ))}
+        {MACROS.map((key) => {
+          const g = macroGoals[key];
+          return (
+            <MacroTile
+              key={key}
+              label={MACRO_META[key].label}
+              value={totals[key]}
+              goal={g}
+              scale={g?.amount ?? Math.max(...MACROS.map((k) => totals[k]), 1)}
+              color={MACRO_META[key].color}
+              note={
+                key === 'netCarbsG' ? `tot ${Math.round(totals.carbsG)} g` : undefined
+              }
+              selected={focus === key}
+              onSelect={() => onFocus(key)}
+            />
+          );
+        })}
       </div>
       {others.length > 0 && (
         <p className="figure text-faint flex flex-wrap gap-x-3 text-[11px]">
           {others.map((n) => {
             const t = targets[n.key]!;
+            const eaten = totals[n.key] ?? 0;
             const r = left[n.key] ?? t.amount;
-            const over = t.kind === 'limit' && r < 0;
+            const over = (t.kind === 'limit' || t.kind === 'range') && r < 0;
             return (
               <span key={n.key} className={over ? 'text-danger' : undefined}>
                 {n.label}{' '}
-                {t.kind === 'limit'
-                  ? r < 0
-                    ? `${formatNutrient(n.key, -r)} over`
-                    : `${formatNutrient(n.key, r)} left`
-                  : r > 0
-                    ? `${formatNutrient(n.key, r)} to go`
-                    : 'reached'}
+                {t.kind === 'range' && t.min !== undefined
+                  ? eaten < t.min
+                    ? `${formatNutrient(n.key, t.min - eaten)} to min`
+                    : eaten > t.amount
+                      ? `${formatNutrient(n.key, eaten - t.amount)} over`
+                      : `in range (${formatNutrient(n.key, t.amount - eaten)} left)`
+                  : t.kind === 'limit'
+                    ? r < 0
+                      ? `${formatNutrient(n.key, -r)} over`
+                      : `${formatNutrient(n.key, r)} left`
+                    : r > 0
+                      ? `${formatNutrient(n.key, r)} to go`
+                      : 'reached'}
               </span>
             );
           })}

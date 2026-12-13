@@ -1017,11 +1017,11 @@ export async function searchLocal(
       // bread you bought last time, not the brand you finished a month ago.
       sql`case when ${lastLogged} >= current_date - ${RECENT_DAYS}::int then 0 else 1 end`,
       sql`case when ${lastLogged} >= current_date - ${RECENT_DAYS}::int then ${lastLogged} end desc nulls last`,
-      // Source rank (SPEC): yours, USDA, FatSecret, Open Food Facts.
+      // Source rank (SPEC -> Approved decisions): yours, FatSecret, USDA, Open Food Facts.
       sql`case ${foods.source}
             when 'custom' then 0
-            when 'usda' then 1
-            when 'fatsecret' then 2
+            when 'fatsecret' then 1
+            when 'usda' then 2
             else 3
           end`,
       desc(wordStarts),

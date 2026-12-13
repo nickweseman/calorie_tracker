@@ -9,11 +9,14 @@
 
 import { NUTRIENTS, round, type NutrientKey } from './nutrients.ts';
 
-export const GOAL_KINDS = ['target', 'limit'] as const;
+export const GOAL_KINDS = ['target', 'limit', 'range'] as const;
 export type GoalKind = (typeof GOAL_KINDS)[number];
 
 export interface GoalTarget {
+  /** Target floor (target), ceiling (limit), or upper bound (range). */
   amount: number;
+  /** Lower bound when kind is 'range' (must be < amount). */
+  min?: number | undefined;
   kind: GoalKind;
 }
 
@@ -62,7 +65,12 @@ export function orderTargets(
   const out: GoalTargets = {};
   for (const n of NUTRIENTS) {
     const t = targets[n.key];
-    if (t) out[n.key] = { amount: t.amount, kind: t.kind };
+    if (t) {
+      out[n.key] =
+        t.kind === 'range' && t.min !== undefined
+          ? { min: t.min, amount: t.amount, kind: 'range' }
+          : { amount: t.amount, kind: t.kind };
+    }
   }
   return out;
 }
@@ -70,13 +78,21 @@ export function orderTargets(
 /** Fill in a missing kind with the nutrient's default, in canonical order. */
 export function withDefaultKinds(
   targets: Partial<
-    Record<NutrientKey, { amount: number; kind?: GoalKind | undefined }>
+    Record<
+      NutrientKey,
+      { amount: number; min?: number | undefined; kind?: GoalKind | undefined }
+    >
   >,
 ): GoalTargets {
   const out: GoalTargets = {};
   for (const n of NUTRIENTS) {
     const t = targets[n.key];
-    if (t) out[n.key] = { amount: t.amount, kind: t.kind ?? defaultGoalKind(n.key) };
+    if (!t) continue;
+    const kind = t.kind ?? (t.min !== undefined ? 'range' : defaultGoalKind(n.key));
+    out[n.key] =
+      kind === 'range' && t.min !== undefined
+        ? { min: t.min, amount: t.amount, kind: 'range' }
+        : { amount: t.amount, kind };
   }
   return out;
 }
@@ -103,14 +119,16 @@ export function goalRemaining(
 
 /**
  * Whether one goal was met: a target when eaten >= amount, a limit when
- * eaten <= amount. Null when nothing is known of what was eaten.
+ * eaten <= amount, a range when min <= eaten <= amount. Null when unknown.
  */
 export function goalHit(
   t: GoalTarget,
   eaten: number | null | undefined,
 ): boolean | null {
   if (eaten === null || eaten === undefined) return null;
-  return t.kind === 'target' ? eaten >= t.amount : eaten <= t.amount;
+  if (t.kind === 'target') return eaten >= t.amount;
+  if (t.kind === 'range') return eaten >= (t.min ?? 0) && eaten <= t.amount;
+  return eaten <= t.amount;
 }
 
 /** goalHit for every goal, in canonical order. */

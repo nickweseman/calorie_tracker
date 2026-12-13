@@ -261,10 +261,10 @@ describe('US food sources against the database', { skip }, () => {
     const clients = { off, usda, fatsecret };
     const search = await callTool(conn.db, owner, 'search_foods', { query: TAG }, clients);
     const out = search.content[0]!.text;
-    // Everything the fakes offer is held by now: yours, then USDA, then FatSecret.
+    // Everything the fakes offer is held by now: yours, then FatSecret, then USDA.
     const at = (s: string) => out.indexOf(s);
-    assert.ok(at("the user's own") < at('USDA FoodData Central'), out);
-    assert.ok(at('USDA FoodData Central') < at('FatSecret —'), out);
+    assert.ok(at("the user's own") < at('FatSecret —'), out);
+    assert.ok(at('FatSecret —') < at('USDA FoodData Central'), out);
     assert.match(out, /Powered by fatsecret/);
 
     const ref = `fatsecret:${bigMac.sourceId}`;

@@ -327,6 +327,7 @@ Full reasoning in `docs/phase-0-plan.md`.
 - **Body weight** stored in kg, displayed in lb. **Days** computed in America/Chicago explicitly.
 - **Second profile:** eats is multi-user, so it stays possible; nothing is built until asked.
 - **Food scale on hold (2026-12-13):** Windows' Bluetooth stack never completes GATT discovery with the food scale (a TI CC254x chip), though the iPhone reads it fine; no USB adapter would help, since the Windows stack is the problem. Reading it needs a Pi Zero 2 W or ESP32 near it, which Nick isn't buying now. Phase 8 and the "Use scale" button wait until then; grams are typed in. `listener/read_food.py` already decodes the protocol for that day. The body scale is unaffected.
+- **Search ranking & goals updates (2026-12-13):** Search ranks **Your foods → FatSecret → USDA → Open Food Facts** (FatSecret moved ahead of USDA per Nick's feedback; barcode lookup stays Own → USDA Branded GTIN → Open Food Facts). Goals support **ranges** (`min–max`) in addition to targets (`≥`) and limits (`≤`), and **Net Carbs** is the primary Carbs metric/goal (with Total Carbs shown alongside it).
 
 ## Open questions
 

@@ -60,8 +60,13 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        barcode fallback, manual barcode digit entry (in scanner AND from main Search box), recent
        scan history, unknown-barcode (404) route to New Food + one-flow return into logging,
        "Wrong food?" barcode reassignment sheet, and multi-barcode editor on New/Edit Food.
-  - **Next:** test live barcode scanning + nutrition label photo capture on Nick's iPhone over
-    Tailscale HTTPS (`https://nickpc-24.tail930f4f.ts.net:3000/`).
+    4. Phone-test polish: copy-to-edit shared foods with per-serving / per-100 g toggle (`1a7b193`),
+       SPA static-asset 404 guard (`6c0260e`), iOS PWA top safe-area inset + status-bar shield
+       (`1183715`), FatSecret ranked ahead of USDA in search, range goals (`min–max`) + Net Carbs
+       as primary Carbs metric/goal, full-width Search bar on Add screen (continuous scan still uses
+       the plate queue).
+  - **Next:** finish iPhone testing over Tailscale HTTPS (`https://nickpc-24.tail930f4f.ts.net:3000/`)
+    and wait for Nick's sign-off before Phase 4 (planning & default meals).
 - **API keys:** USDA FDC and FatSecret Basic are in `.env` and both work (a missing key just disables
   that source, logged at startup). The FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
   console). **FatSecret Basic covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell found with

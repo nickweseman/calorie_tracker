@@ -385,18 +385,18 @@ function FoodSourcesCard() {
       <p className="text-muted mb-1 text-[13px] font-medium">In search</p>
       <div className="mb-4 space-y-1">
         <Toggle
+          label="FatSecret"
+          hint="Restaurant chains and brands (searched first). Off means search sends nothing to it; foods you have opened or logged still turn up."
+          checked={useFatsecret}
+          disabled={busy}
+          onChange={(next) => save.mutate({ useFatsecret: next })}
+        />
+        <Toggle
           label="USDA FoodData Central"
           hint="Generic foods and US branded groceries. Also looks up barcodes. Off means nothing is sent to it."
           checked={useUsda}
           disabled={busy}
           onChange={(next) => save.mutate({ useUsda: next })}
-        />
-        <Toggle
-          label="FatSecret"
-          hint="Restaurant chains and brands. Off means search sends nothing to it; foods you have opened or logged still turn up."
-          checked={useFatsecret}
-          disabled={busy}
-          onChange={(next) => save.mutate({ useFatsecret: next })}
         />
         <Toggle
           label="Open Food Facts"
@@ -561,24 +561,38 @@ function GoalsCard() {
     else delete next[key];
     setForm(next);
   };
-  // Every amount typed must be a number above zero; an empty macro is no goal.
-  const valid = Object.values(form).every(
-    (r) => r.amount.trim() === '' || Number(r.amount) > 0,
-  );
+  // Every filled goal must have valid positive numbers (and min < max for ranges).
+  const valid = Object.values(form).every((r) => {
+    if (r.kind === 'range') {
+      if (r.min.trim() === '' && r.amount.trim() === '') return true;
+      const lo = Number(r.min);
+      const hi = Number(r.amount);
+      return Number.isFinite(lo) && Number.isFinite(hi) && lo > 0 && hi > lo;
+    }
+    return r.amount.trim() === '' || Number(r.amount) > 0;
+  });
   const complete = valid && Object.keys(targetsOf(form)).length > 0;
+  const primaryNutrients = PRIMARY_GOAL_KEYS.map(
+    (k) => NUTRIENTS.find((n) => n.key === k)!,
+  );
   const extras = NUTRIENTS.filter(
-    (n) => !MACRO_KEYS.includes(n.key as never) && form[n.key],
+    (n) => !PRIMARY_GOAL_KEYS.includes(n.key as never) && form[n.key],
   );
   const addable = NUTRIENTS.filter(
-    (n) => !MACRO_KEYS.includes(n.key as never) && !form[n.key],
+    (n) => !PRIMARY_GOAL_KEYS.includes(n.key as never) && !form[n.key],
   );
-  const kcalGoal = goals.data?.targets.kcal?.amount;
+  const kcalTarget = goals.data?.targets.kcal;
+  const kcalHint = kcalTarget
+    ? kcalTarget.kind === 'range' && kcalTarget.min !== undefined
+      ? `${Math.round(kcalTarget.min)}–${Math.round(kcalTarget.amount)} kcal`
+      : `${Math.round(kcalTarget.amount)} kcal`
+    : undefined;
 
   return (
     <Disclosure
       title="Daily goal"
-      hint={kcalGoal !== undefined ? `${Math.round(kcalGoal)} kcal` : undefined}
-      description="Changing this applies from today onward; past days keep the goal they had."
+      hint={kcalHint}
+      description="Set any nutrient as a limit (≤), floor target (≥, e.g. 180+ g protein), or range (min–max). Applies from today onward."
     >
       <form
         className="space-y-3"
@@ -587,23 +601,71 @@ function GoalsCard() {
           save.mutate();
         }}
       >
-        <div className="grid grid-cols-2 gap-3">
-          {NUTRIENTS.filter((n) => MACRO_KEYS.includes(n.key as never)).map((n) => {
-            const row = form[n.key] ?? { amount: '', kind: defaultGoalKind(n.key) };
+        <div className="space-y-3">
+          {primaryNutrients.map((n) => {
+            const row = form[n.key] ?? {
+              min: '',
+              amount: '',
+              kind: defaultGoalKind(n.key),
+            };
             return (
-              <div key={n.key}>
-                <Field
-                  label={n.label}
-                  suffix={n.unit}
-                  inputMode="decimal"
-                  value={row.amount}
-                  onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
-                />
-                <KindToggle
-                  label={n.label}
-                  kind={row.kind}
-                  onChange={(kind) => set(n.key, { ...row, kind })}
-                />
+              <div
+                key={n.key}
+                className="bg-surface border-line space-y-2 rounded-xl border p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ink text-[13px] font-medium">
+                    {n.label} <span className="text-faint font-normal">({n.unit})</span>
+                  </span>
+                  <KindToggle
+                    label={n.label}
+                    kind={row.kind}
+                    onChange={(kind) => set(n.key, { ...row, kind })}
+                    className="w-48"
+                  />
+                </div>
+                {row.kind === 'range' ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <Field
+                      label="Min"
+                      suffix={n.unit}
+                      inputMode="decimal"
+                      value={row.min}
+                      invalid={
+                        row.min.trim() !== '' &&
+                        !(
+                          Number(row.min) > 0 &&
+                          (row.amount.trim() === '' ||
+                            Number(row.min) < Number(row.amount))
+                        )
+                      }
+                      onChange={(e) => set(n.key, { ...row, min: e.target.value })}
+                    />
+                    <Field
+                      label="Max"
+                      suffix={n.unit}
+                      inputMode="decimal"
+                      value={row.amount}
+                      invalid={
+                        row.amount.trim() !== '' &&
+                        !(
+                          Number(row.amount) > 0 &&
+                          (row.min.trim() === '' ||
+                            Number(row.min) < Number(row.amount))
+                        )
+                      }
+                      onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                    />
+                  </div>
+                ) : (
+                  <Field
+                    label={row.kind === 'target' ? 'At least' : 'At most'}
+                    suffix={n.unit}
+                    inputMode="decimal"
+                    value={row.amount}
+                    onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                  />
+                )}
               </div>
             );
           })}
@@ -614,30 +676,55 @@ function GoalsCard() {
             {extras.map((n) => {
               const row = form[n.key]!;
               return (
-                <div key={n.key} className="flex items-end gap-2">
-                  <div className="min-w-0 flex-1">
-                    <Field
-                      label={n.label}
-                      suffix={n.unit}
-                      inputMode="decimal"
-                      value={row.amount}
-                      onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
-                    />
+                <div
+                  key={n.key}
+                  className="bg-surface border-line space-y-2 rounded-xl border p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink text-[13px] font-medium">
+                      {n.label} <span className="text-faint font-normal">({n.unit})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => set(n.key, null)}
+                      aria-label={`Remove the ${n.label.toLowerCase()} goal`}
+                      className="text-muted press min-h-9 rounded-lg px-2 text-xs underline underline-offset-4"
+                    >
+                      Remove
+                    </button>
                   </div>
                   <KindToggle
                     label={n.label}
                     kind={row.kind}
                     onChange={(kind) => set(n.key, { ...row, kind })}
-                    className="mb-1.5"
+                    className="w-full"
                   />
-                  <button
-                    type="button"
-                    onClick={() => set(n.key, null)}
-                    aria-label={`Remove the ${n.label.toLowerCase()} goal`}
-                    className="text-muted press min-h-11 rounded-lg px-2 text-[13px]"
-                  >
-                    Remove
-                  </button>
+                  {row.kind === 'range' ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Field
+                        label="Min"
+                        suffix={n.unit}
+                        inputMode="decimal"
+                        value={row.min}
+                        onChange={(e) => set(n.key, { ...row, min: e.target.value })}
+                      />
+                      <Field
+                        label="Max"
+                        suffix={n.unit}
+                        inputMode="decimal"
+                        value={row.amount}
+                        onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                      />
+                    </div>
+                  ) : (
+                    <Field
+                      label={row.kind === 'target' ? 'At least' : 'At most'}
+                      suffix={n.unit}
+                      inputMode="decimal"
+                      value={row.amount}
+                      onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -665,7 +752,7 @@ function GoalsCard() {
               disabled={!adding}
               onClick={() => {
                 if (!adding) return;
-                set(adding, { amount: '', kind: defaultGoalKind(adding) });
+                set(adding, { min: '', amount: '', kind: defaultGoalKind(adding) });
                 setAdding('');
               }}
             >
@@ -772,17 +859,28 @@ function GoalsCard() {
   );
 }
 
-type GoalRow = { amount: string; kind: GoalKind };
+const PRIMARY_GOAL_KEYS = ['kcal', 'fatG', 'netCarbsG', 'proteinG'] as const;
+
+type GoalRow = { min: string; amount: string; kind: GoalKind };
 type GoalForm = Partial<Record<NutrientKey, GoalRow>>;
 
-/** A goal as form rows; the four macros are always there, perhaps empty. */
+/** A goal as form rows; calories, fat, net carbs and protein are always shown. */
 function formOf(targets: GoalTargets | null): GoalForm {
   const out: GoalForm = {};
+  const promoteCarbsToNet = Boolean(targets?.carbsG && !targets.netCarbsG);
   for (const n of NUTRIENTS) {
-    const t = targets?.[n.key];
-    if (t) out[n.key] = { amount: String(round(t.amount)), kind: t.kind };
-    else if (targets === null && MACRO_KEYS.includes(n.key as never))
-      out[n.key] = { amount: '', kind: defaultGoalKind(n.key) };
+    if (promoteCarbsToNet && n.key === 'carbsG') continue;
+    const t =
+      promoteCarbsToNet && n.key === 'netCarbsG' ? targets?.carbsG : targets?.[n.key];
+    if (t) {
+      out[n.key] = {
+        min: t.min !== undefined ? String(round(t.min)) : '',
+        amount: String(round(t.amount)),
+        kind: t.kind,
+      };
+    } else if (targets === null && PRIMARY_GOAL_KEYS.includes(n.key as never)) {
+      out[n.key] = { min: '', amount: '', kind: defaultGoalKind(n.key) };
+    }
   }
   return out;
 }
@@ -795,15 +893,23 @@ function targetsOf(form: GoalForm): GoalTargets {
     if (!r || r.amount.trim() === '') continue;
     const amount = Number(r.amount);
     if (!(amount > 0)) continue;
-    out[n.key] = {
-      amount: n.key === 'kcal' ? Math.round(amount) : amount,
-      kind: r.kind,
-    };
+    const cleanAmount = n.key === 'kcal' ? Math.round(amount) : amount;
+    if (r.kind === 'range') {
+      const min = Number(r.min);
+      if (!(min > 0 && min < amount)) continue;
+      out[n.key] = {
+        min: n.key === 'kcal' ? Math.round(min) : min,
+        amount: cleanAmount,
+        kind: 'range',
+      };
+    } else {
+      out[n.key] = { amount: cleanAmount, kind: r.kind };
+    }
   }
   return out;
 }
 
-/** Limit (stay at or under) or target (reach at least). */
+/** Limit (≤), target floor (≥), or range (min–max). */
 function KindToggle({
   label,
   kind,
@@ -818,22 +924,28 @@ function KindToggle({
   return (
     <div
       role="group"
-      aria-label={`${label}: limit or target`}
-      className={`grid grid-cols-2 gap-1 ${className}`}
+      aria-label={`${label}: limit, target, or range`}
+      className={`grid grid-cols-3 gap-1 ${className}`}
     >
-      {(['limit', 'target'] as const).map((k) => (
+      {(
+        [
+          ['limit', 'Limit ≤'],
+          ['target', 'Target ≥'],
+          ['range', 'Range'],
+        ] as const
+      ).map(([k, text]) => (
         <button
           key={k}
           type="button"
           onClick={() => onChange(k)}
           aria-pressed={kind === k}
-          className={`min-h-8 rounded-lg border px-2 text-[11px] ${
+          className={`min-h-8 rounded-lg border px-1.5 text-[11px] ${
             kind === k
               ? 'border-accent bg-accent-soft text-accent font-medium'
               : 'border-line text-muted'
           }`}
         >
-          {k === 'limit' ? 'Limit ≤' : 'Target ≥'}
+          {text}
         </button>
       ))}
     </div>

@@ -48,11 +48,12 @@ food's factor never rewrites history.
 
 ## Food sources
 
-`food_source` enum: `custom` (Nick's own), `usda`, `fatsecret`, `off`. The Swedish `slv` source is
-removed. Search ranks in that order (SPEC → Food logging). Each food records `source` and `source_id`
-(USDA fdcId, FatSecret food_id, OFF barcode; null for custom) so numbers can be traced; unique on
-(source, source_id). External results are cached as foods when logged or opened, so repeats never hit
-the network.
+`food_source` enum: `custom` (Nick's own), `fatsecret`, `usda`, `off`. The Swedish `slv` source is
+removed. Search ranks in that order (own → FatSecret → USDA → OFF; SPEC → Approved decisions).
+Barcode lookup stays own → USDA Branded GTIN → OFF (FatSecret Basic has no barcode lookup). Each food
+records `source` and `source_id` (USDA fdcId, FatSecret food_id, OFF barcode; null for custom) so
+numbers can be traced; unique on (source, source_id). External results are cached as foods when
+logged or opened, so repeats never hit the network.
 
 ### Barcodes and scan history (Phase 3)
 `food_barcodes` holds one or more barcodes per food (pack sizes, regional codes), normalized by
