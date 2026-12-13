@@ -26,7 +26,17 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
   - Readers written: `listener/read_body.py` (library, ESF-551) and `listener/read_food.py` (raw GATT,
     ESN00 protocol from hertzg/metekcity: service 0x1910, notify 0x2C12; parser checked against that
     repo's known samples). Not yet run against the real scales.
+  - Food scale live test (2026-12-13): found and the BLE link connects (MTU 131), but WinRT GATT service
+    discovery never completes ("services changed", then 30 s timeout), also with uncached mode and with
+    discovery limited to 0x1910. Advertisements never change (weight is not broadcast). No Windows
+    pairing exists. Next suspects: the phone's VeSync holding the scale; else try pairing in Windows,
+    then a phone capture / ESP32.
 - **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
+- **API keys (2026-12-13):** USDA FDC and FatSecret Basic keys are in `.env` (git-ignored; `.env.example`
+  lists the names). The FatSecret secret can't be retrieved again, so `.env` is its only copy. Both
+  verified: USDA search returns 200; FatSecret issues tokens, but API calls fail with error 21 "Invalid
+  IP address" until the home public IP is added to the key's allowlist in the FatSecret console. The
+  restaurant-chain coverage check is still pending on that.
 - Open questions are listed at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
   sensible default and note it here.
 
