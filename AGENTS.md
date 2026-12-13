@@ -29,8 +29,10 @@ The work goes in phases (SPEC.md → Phases); do one phase at a time and stop fo
   - Food scale live test (2026-12-13): found and the BLE link connects (MTU 131), but WinRT GATT service
     discovery never completes ("services changed", then 30 s timeout), also with uncached mode and with
     discovery limited to 0x1910. Advertisements never change (weight is not broadcast). No Windows
-    pairing exists. Next suspects: the phone's VeSync holding the scale; else try pairing in Windows,
-    then a phone capture / ESP32.
+    pairing exists. Ruled out (2026-12-13): the phone (same hang with its Bluetooth off), and pairing
+    (Windows pairing returns FAILED: the scale doesn't support it; nothing was left paired). Next: run
+    `read_body.py` to see whether Windows GATT works with the ESF-551 at all; connect from the iPhone
+    with nRF Connect to see if the scale's services list there; then a capture or an ESP32 near it.
 - **Phase 2 starts by** merging eats' history into `master` and installing PostgreSQL 17.
 - **API keys (2026-12-13):** USDA FDC and FatSecret Basic keys are in `.env` (git-ignored; `.env.example`
   lists the names). The FatSecret secret can't be retrieved again, so `.env` is its only copy. Both
