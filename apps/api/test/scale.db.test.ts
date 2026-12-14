@@ -65,6 +65,8 @@ describe('Bluetooth scale weight ingest', { skip: !DATABASE_URL }, () => {
     });
 
     assert.equal(first.deduplicated, false);
+    assert.equal(first.ignored, false);
+    assert.ok(first.entry);
     assert.equal(first.entry.measuredOn, '2026-12-14');
     assert.equal(first.entry.origin, 'scale');
     assert.equal(first.entry.stable, true);
@@ -81,6 +83,8 @@ describe('Bluetooth scale weight ingest', { skip: !DATABASE_URL }, () => {
       impedanceOhm: 529,
     });
     assert.equal(dup.deduplicated, true);
+    assert.equal(dup.ignored, false);
+    assert.ok(dup.entry);
     assert.equal(dup.entry.measuredAt, first.entry.measuredAt);
 
     // A genuinely different weight updates the day's row.
@@ -91,8 +95,27 @@ describe('Bluetooth scale weight ingest', { skip: !DATABASE_URL }, () => {
       impedanceOhm: 530,
     });
     assert.equal(updated.deduplicated, false);
+    assert.equal(updated.ignored, false);
+    assert.ok(updated.entry);
     assert.equal(updated.entry.weightKg, 78.6);
     assert.equal(updated.entry.impedanceOhm, 530);
+
+    // Readings outside 140–210 lb (someone else stepping on the scale) are ignored without overwriting.
+    const tooLight = await recordScaleReading(db, userId, {
+      weightLb: 125.4,
+      measuredAt: '2026-12-15T01:35:00Z',
+      stable: true,
+    });
+    assert.equal(tooLight.ignored, true);
+    assert.equal(tooLight.entry, null);
+
+    const tooHeavy = await recordScaleReading(db, userId, {
+      weightLb: 225.0,
+      measuredAt: '2026-12-15T01:36:00Z',
+      stable: true,
+    });
+    assert.equal(tooHeavy.ignored, true);
+    assert.equal(tooHeavy.entry, null);
 
     // Unstable readings are refused.
     await assert.rejects(

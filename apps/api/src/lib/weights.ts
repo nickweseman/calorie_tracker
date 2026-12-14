@@ -22,6 +22,10 @@ const SCALE_DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 const SCALE_DEDUPE_KG_TOLERANCE = 0.05;
 const SCALE_DEDUPE_IMPEDANCE_TOLERANCE = 2;
 
+/** Automatic Bluetooth body-scale readings outside this range belong to someone else and are ignored. */
+export const SCALE_MIN_LB = 140;
+export const SCALE_MAX_LB = 210;
+
 export function toWeightEntry(row: WeightRow): WeightEntryResponse {
   return {
     measuredOn: row.measuredOn,
@@ -104,13 +108,19 @@ export async function upsertWeight(
 
 /**
  * Ingest a final, stable reading from the Bluetooth body scale listener.
- * Always writes `origin = 'scale'` and deduplicates rapid repeat deliveries.
+ * Always writes `origin = 'scale'`, ignores readings outside SCALE_MIN_LB..SCALE_MAX_LB
+ * (another household member stepping on the scale), and deduplicates rapid repeat deliveries.
  */
 export async function recordScaleReading(
   db: Database,
   userId: string,
   input: ScaleReadingBody,
-): Promise<{ deduplicated: boolean; entry: WeightEntryResponse }> {
+): Promise<{
+  deduplicated: boolean;
+  ignored: boolean;
+  reason?: string;
+  entry: WeightEntryResponse | null;
+}> {
   if (input.stable === false) {
     throw new Error('Only final, stable scale readings can be recorded.');
   }
@@ -120,6 +130,17 @@ export async function recordScaleReading(
     input.weightKg !== undefined
       ? round(input.weightKg, 3)
       : round(lbToKg(input.weightLb!), 3);
+  const weightLb = kgToLb(weightKg);
+
+  if (weightLb < SCALE_MIN_LB || weightLb > SCALE_MAX_LB) {
+    return {
+      deduplicated: false,
+      ignored: true,
+      reason: `Outside ${SCALE_MIN_LB}–${SCALE_MAX_LB} lb range (${round(weightLb, 1)} lb).`,
+      entry: null,
+    };
+  }
+
   const impedanceOhm =
     input.impedanceOhm !== undefined && input.impedanceOhm !== null
       ? round(input.impedanceOhm, 1)
@@ -141,7 +162,7 @@ export async function recordScaleReading(
     const withinWindow =
       Math.abs(measuredAt.getTime() - existing.measuredAt.getTime()) <= SCALE_DEDUPE_WINDOW_MS;
     if (sameWeight && sameImpedance && withinWindow) {
-      return { deduplicated: true, entry: toWeightEntry(existing) };
+      return { deduplicated: true, ignored: false, entry: toWeightEntry(existing) };
     }
   }
 
@@ -159,7 +180,7 @@ export async function recordScaleReading(
     },
     'scale',
   );
-  return { deduplicated: false, entry };
+  return { deduplicated: false, ignored: false, entry };
 }
 
 function windowAverage(

@@ -151,21 +151,24 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        `/api/export`.
     2. **Scale ingest (`POST /v1/scale/reading` in `apps/api/src/routes/rest.ts`, `recordScaleReading` in
        `apps/api/src/lib/weights.ts`):** authenticated with `X-API-Key` / Bearer secret phrase, rejects
-       `stable: false`, explicitly writes `origin = 'scale'`, derives `measured_on` in `America/Chicago`,
-       deduplicates repeats within 5 minutes (`±0.05 kg`, `±2 Ω`), and documented in `/v1/openapi.json`.
+       `stable: false`, ignores readings outside **140–210 lb** (other household members), explicitly writes
+       `origin = 'scale'`, derives `measured_on` in `America/Chicago`, deduplicates repeats within 5 minutes
+       (`±0.05 kg`, `±2 Ω`), and documented in `/v1/openapi.json`.
     3. **Weight trend UI (`apps/web/src/components/WeightCard.tsx`):** `Scale` badge + 12-hour sync
        timestamp, impedance / body-fat display when present, 3-column summary strip (**7-day avg**,
        **per week**, **goal delta**), and 15 s visible-tab auto-refresh so weigh-ins appear live.
     4. **Persistent BLE service (`listener/body_scale_service.py`, `scripts/start-scale-listener.ps1`,
        `scripts/install-tasks.ps1`):** auto-discovers & caches ESF-551 locally (`captures/scale-device.json`),
-       deduplicates repeats, queues unsent readings in `captures/pending-readings.jsonl` for automatic
-       retry, periodically cycles the WinRT BLE scanner for sleep/wake resilience, and registers
-       `BodyTracker-ScaleListener` (`Author: _Nick`, boot + 5-min watchdog, S4U).
-  - **Remaining for Nick's check:** add `SCALE_API_KEY=<secret phrase>` to `.env`, run
-    `scripts/install-tasks.ps1` as Administrator (to register `BodyTracker-ScaleListener`), and step on
-    the body scale from its usual spot to confirm range + live arrival on the phone.
-  - **Phase 8 (food scale) remains ON HOLD** (no Pi/ESP32 purchased); next phase after Phase 7 sign-off
-    is **Phase 9 (Depth)**.
+       ignores readings outside 140–210 lb, deduplicates repeats, queues unsent readings in
+       `captures/pending-readings.jsonl` for automatic retry, periodically cycles the WinRT BLE scanner for
+       sleep/wake resilience, and registers `BodyTracker-ScaleListener` (`Author: _Nick`, boot + 5-min
+       watchdog, S4U).
+  - **Live test verified (2026-12-14):** ESF-551 discovered from its usual spot in 1 s, reading posted to
+    `POST /v1/scale/reading` (`origin = 'scale'`, impedance stored), and `BodyTracker-ScaleListener` is
+    running.
+  - **Phase 8 (food scale):** still no Pi/ESP32 purchased; **note for Phase 8:** try **Bluefy** (free iPhone
+    browser with Web Bluetooth) since the phone is already in hand when logging food. Next phase after Phase 7
+    sign-off is **Phase 8 (Bluefy food scale test)** or **Phase 9 (Depth)**.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist

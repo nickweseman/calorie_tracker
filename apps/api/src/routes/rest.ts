@@ -211,15 +211,23 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       req.log.info(
         {
           tokenId: owner.tokenId,
-          measuredOn: result.entry.measuredOn,
-          weightLb: result.entry.weightLb,
-          impedanceOhm: result.entry.impedanceOhm,
+          measuredOn: result.entry?.measuredOn ?? null,
+          weightLb: result.entry?.weightLb ?? null,
+          impedanceOhm: result.entry?.impedanceOhm ?? null,
           deduplicated: result.deduplicated,
+          ignored: result.ignored,
+          reason: result.reason,
           scaleModel: parsed.data.scaleModel,
         },
-        'scale reading ingested',
+        result.ignored ? 'scale reading ignored' : 'scale reading ingested',
       );
-      return { ok: true, deduplicated: result.deduplicated, entry: result.entry };
+      return {
+        ok: true,
+        deduplicated: result.deduplicated,
+        ignored: result.ignored,
+        ...(result.reason ? { reason: result.reason } : {}),
+        entry: result.entry,
+      };
     },
   );
 };

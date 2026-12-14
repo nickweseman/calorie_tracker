@@ -310,7 +310,7 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home. **Done 2026-12-13:** approved; `https://body.nickweseman.com` via Cloudflare Tunnel (`home-pc` Windows service) + Cloudflare Access (bypass on `/mcp`, `/.well-known/*`, `/oauth/*`, `/v1/*`), permanent `BodyTracker-Server` (boot + S4U) and nightly `BodyTracker-Backup` (`pg_dump`, 14+ days) Windows Scheduled Tasks (`Author: _Nick`), iPhone PWA moved to `body.nickweseman.com` (Tailscale bookmark retired).
 6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day. **Done 2026-12-13:** approved; `log_meal` ("push it" atomic multi-item logging with zero recalculation), `create_food`, `list_meal_slots`, `list_saved_meals`, `log_saved_meal`, `log_weight`, `get_weight_trend`, `get_latest_scale_reading`, custom meal slots & `planned`/`eaten` support, REST API twin (`/v1/tools/:tool` with `X-API-Key` / Bearer + open `/v1/openapi.json`), `CF-Connecting-IP` rate limiting, MCP `2025-11-25` support for Gemini. Verified across Claude (push + pull), Gemini, ChatGPT, and Meta Muse.
 7. **Live body weight.** The phase 1 script becomes a service that posts stable weigh-ins to the app; weight trends. Exit: stepping on the scale shows the weight in the app within seconds, with no phone involved.
-8. **Live food scale.** **On hold (2026-12-13):** needs a Pi Zero 2 W or ESP32 near the scale, which Nick isn't buying for now; skip this phase until he does. Grams stream to the logging screen. Exit: "Use scale" fills the weight while food is on the scale.
+8. **Live food scale.** **On hold (2026-12-13):** Windows' Bluetooth stack can't read the ESN00 and Nick isn't buying a Pi Zero 2 W or ESP32. **Phase 8 idea to try (2026-12-14):** try **Bluefy**, the free iPhone browser that supports Web Bluetooth, since Nick's phone is already in hand when logging food — no extra hardware needed if Bluefy can talk to the ESN00 directly from the PWA. Grams stream to the logging screen. Exit: "Use scale" fills the weight while food is on the scale.
 9. **Depth.** Recipes with scaling, saved meals, reports, notes, export. Exit: every VeSync parity item is ticked.
 10. **Extras.** Whole-meal photo scanning in the app (label reading moved to phase 3), Apple Health, second profile, as decided in Open questions.
 
@@ -350,6 +350,9 @@ Full reasoning in `docs/phase-0-plan.md`.
   - Smart-cap fiber-adjusted calories (`adjustedKcal`): subtracts up to `4 kcal/g` of non-net carbs down to `fat × 9 + netCarbs × 4 + protein × 4` so keto labels that already exclude fiber are never double-subtracted.
   - Entry dot simplified to a green high-protein indicator only when `protein * 10 > kcal` (blank otherwise).
   - All inputs auto-select on focus/tap (iOS-safe), with `−` / `+` stepper controls on numeric fields (amounts, servings, goals, weight, height).
+- **Phase 7 & 8 scale decisions (2026-12-14):**
+  - Automatic Bluetooth body-scale readings outside **140–210 lb** are ignored (both in `listener/body_scale_service.py` and in `recordScaleReading` / `POST /v1/scale/reading`) so weigh-ins from other household members are never recorded.
+  - For Phase 8 (live food scale), try **Bluefy** (free iPhone browser with Web Bluetooth) instead of buying a Pi/ESP32, since Nick's phone is already in hand while logging food.
 
 ## Open questions
 

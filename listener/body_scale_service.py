@@ -43,6 +43,8 @@ PENDING_QUEUE = CAPTURES / "pending-readings.jsonl"
 RAW_LOG = CAPTURES / "body-readings.jsonl"
 
 KG_TO_LB = 2.2046226218
+DEFAULT_MIN_LB = 140.0
+DEFAULT_MAX_LB = 210.0
 DEDUPE_WINDOW_SEC = 300.0
 DEDUPE_KG_TOLERANCE = 0.05
 DEDUPE_IMPEDANCE_TOLERANCE = 2.0
@@ -287,6 +289,8 @@ async def run_service(args: argparse.Namespace) -> int:
     load_dotenv(REPO_ROOT / ".env")
     api_url = (args.api_url or os.environ.get("SCALE_API_URL") or "http://127.0.0.1:3000").strip()
     api_key = (args.api_key or os.environ.get("SCALE_API_KEY") or "").strip()
+    min_lb = float(os.environ.get("SCALE_MIN_LB", DEFAULT_MIN_LB))
+    max_lb = float(os.environ.get("SCALE_MAX_LB", DEFAULT_MAX_LB))
 
     if args.flush_only:
         if not api_key:
@@ -354,13 +358,23 @@ async def run_service(args: argparse.Namespace) -> int:
 
             weight_kg = float(payload["weightKg"])
             impedance_ohm = payload.get("impedanceOhm")
+            lb = weight_kg * KG_TO_LB
+
+            if lb < min_lb or lb > max_lb:
+                log.info(
+                    "Ignored reading %.1f lb (outside %.0f-%.0f lb filter; likely someone else)",
+                    lb,
+                    min_lb,
+                    max_lb,
+                )
+                continue
+
             now_mono = time.monotonic()
 
             if is_duplicate(last_sent, weight_kg, impedance_ohm, now_mono):
-                log.info("Skipped duplicate reading: %.1f lb (%.2f kg)", weight_kg * KG_TO_LB, weight_kg)
+                log.info("Skipped duplicate reading: %.1f lb (%.2f kg)", lb, weight_kg)
                 continue
 
-            lb = weight_kg * KG_TO_LB
             imp_str = f", impedance={impedance_ohm} ohm" if impedance_ohm is not None else ""
             if args.dry_run:
                 log.info("[DRY RUN] %.1f lb (%.2f kg%s) -> %s", lb, weight_kg, imp_str, json.dumps(payload))

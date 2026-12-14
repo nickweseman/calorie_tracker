@@ -912,7 +912,9 @@ export const scaleReadingBody = z
 export const scaleReadingResponse = z.object({
   ok: z.boolean(),
   deduplicated: z.boolean(),
-  entry: weightEntryResponse,
+  ignored: z.boolean().optional(),
+  reason: z.string().optional(),
+  entry: weightEntryResponse.nullable(),
 });
 
 export const weightTrendResponse = z.object({

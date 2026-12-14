@@ -148,9 +148,10 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
   `measured_at` (exact timestamp), `stable` (boolean, default `true`), and optional body-composition
   fields (`impedance_ohm`, `body_fat_pct`, `body_composition` jsonb; migration `0023_scale_weights`).
 - `POST /v1/scale/reading` (authenticated with `X-API-Key` / Bearer secret phrase) is the dedicated
-  scale-ingest endpoint used by `listener/body_scale_service.py`: it rejects `stable: false`, explicitly
-  records `origin = 'scale'`, derives `measured_on` in `America/Chicago` from `measured_at`, and
-  deduplicates repeat deliveries within 5 minutes (`±0.05 kg`, `±2 Ω`).
+  scale-ingest endpoint used by `listener/body_scale_service.py`: it rejects `stable: false`, ignores
+  readings outside **140–210 lb** (other household members), explicitly records `origin = 'scale'`,
+  derives `measured_on` in `America/Chicago` from `measured_at`, and deduplicates repeat deliveries
+  within 5 minutes (`±0.05 kg`, `±2 Ω`).
 - `apps/api/src/lib/weights.ts` computes 7/14/30-day averages, weekly rate (`projectWeight`), goal progress,
   and latest scale reading (`origin = 'scale'`), shared across `/api/weights`, MCP (`log_weight`,
   `get_weight_trend`, `get_latest_scale_reading`), and `/v1/tools/*`.
