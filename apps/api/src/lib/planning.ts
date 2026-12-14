@@ -1354,6 +1354,7 @@ export async function applySavedMeal(
   id: string,
   body: ApplySavedMealBody,
   today = toDateKey(),
+  origin: Origin = 'web',
 ): Promise<{ logged: number; days: number } | null> {
   const [meal, slot] = await Promise.all([
     db
@@ -1434,7 +1435,7 @@ export async function applySavedMeal(
         gramsEstimated: item.gramsEstimated,
         eatenAt: at,
         ...snapshotFor(item.food, item.grams),
-        origin: 'web',
+        origin,
       });
     }
   }

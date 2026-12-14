@@ -28,6 +28,7 @@ import { mcpRoutes } from './routes/mcp.ts';
 import { oauthRoutes } from './routes/oauth.ts';
 import { meRoutes } from './routes/me.ts';
 import { planningRoutes } from './routes/planning.ts';
+import { restRoutes } from './routes/rest.ts';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -114,6 +115,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // Eats is its own authorization server, so an MCP client can connect with
   // nothing but the URL. Also not under /api, for the same reason.
   await app.register(oauthRoutes, { ...deps });
+  // API-key REST twin of the MCP tools (OpenAPI at /v1/openapi.json).
+  await app.register(restRoutes, { ...deps });
 
   // In production the same process serves the built SPA. Unknown non-API paths
   // fall through to index.html so client-side routes survive a hard refresh.
@@ -130,6 +133,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         req.url.startsWith('/.well-known/') ||
         req.url.startsWith('/oauth/') ||
         req.url.startsWith('/mcp') ||
+        req.url.startsWith('/v1/') ||
         // Not a page, and the path an OAuth client guesses at when it cannot
         // find metadata. Answering it with the SPA is what turned a missing
         // endpoint into "couldn't register with Eats's sign-in service".

@@ -7,7 +7,7 @@ import {
   formatNutrient,
   GOAL_KINDS,
   goalRemaining,
-  MEALS,
+  kgToLb,
   NUTRIENT_KEYS,
   nutrientDef,
   NUTRIENTS,
@@ -25,7 +25,6 @@ import {
   type DetailKey,
   type FoodResponse,
   type GoalTargets,
-  type Meal,
   type NutrientKey,
   type Per100gInput,
 } from '@eats/shared';
@@ -51,12 +50,25 @@ import {
   snapshotFor,
 } from '../lib/log.ts';
 import {
+  exactSnapshotForExplicit,
+  logMeal,
+  MealLogError,
+} from '../lib/meals.ts';
+import {
+  applySavedMeal,
   daySummariesWithDefaults,
   listMealSlots,
+  listSavedMeals,
   resolveDay,
   resolveSlot,
 } from '../lib/planning.ts';
+import {
+  getLatestScaleReading,
+  getWeightTrend,
+  upsertWeight,
+} from '../lib/weights.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
+import { clientIp } from '../lib/client-ip.ts';
 import { ExternalUnavailableError } from '../lib/external.ts';
 import {
   lookupBarcode,
@@ -76,9 +88,10 @@ import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
  * plain JSON rather than SSE -- the spec allows either, and nothing here
  * streams or pushes, so a session layer would be machinery with no purpose.
  *
- * Deliberately narrow: search, log, and read back or correct today and
- * yesterday. An agent cannot see your weight or your profile; older days can
- * be read and edited only if you have switched that on in Settings.
+ * Covers food search/creation/barcodes, single-item and conversational
+ * multi-item meal logging, custom meal slots, saved meals, daily goals, and
+ * body weight tracking & trends. Older food-log days can be read and edited
+ * when enabled in Settings.
  */
 
 const PROTOCOL_VERSION = '2025-06-18';
@@ -155,6 +168,76 @@ export const barcodeArgs = z.object({
     .string()
     .transform((s) => s.replace(/[\s-]/g, ''))
     .pipe(z.string().regex(/^\d{6,14}$/, 'Barcode digits only, 6 to 14 of them')),
+});
+
+export const createFoodArgs = z.object({
+  name: z.string().trim().min(1).max(200),
+  brand: z.string().max(120).optional(),
+  barcode: z
+    .string()
+    .transform((s) => s.replace(/[\s-]/g, ''))
+    .pipe(z.string().regex(/^\d{6,14}$/, 'Barcode digits only, 6 to 14 of them'))
+    .optional(),
+  createNew: z.boolean().optional(),
+  estimated: z.boolean().optional(),
+  ...nutrientsPer100gBody.shape,
+  portions: z.array(servingInput).max(10).optional(),
+});
+
+const mealItemDbArg = z.object({
+  foodId: foodIdArg,
+  grams: z.number().positive().max(5000),
+  gramsEstimated: z.boolean().optional(),
+});
+
+const mealItemExplicitArg = z.object({
+  name: z.string().trim().min(1).max(200),
+  grams: z.number().positive().max(5000),
+  kcal: z.number().min(0).max(20000),
+  fatG: z.number().min(0).max(2000),
+  carbsG: z.number().min(0).max(2000),
+  proteinG: z.number().min(0).max(2000),
+  ...nutrientFields(
+    DETAIL_NUTRIENTS,
+    (d) => d.key,
+    (d) => z.number().min(0).max(d.max100g * 50).optional(),
+  ),
+  sugarAlcoholFactor: z.number().min(0).max(1).optional(),
+  estimated: z.boolean().optional(),
+  gramsEstimated: z.boolean().optional(),
+});
+
+export const logMealArgs = z.object({
+  meal: z.string().trim().min(1).max(60),
+  date: dayArg,
+  status: z.enum(['planned', 'eaten']).optional(),
+  eatenAt: z.iso.datetime({ offset: true }).optional(),
+  items: z.array(z.union([mealItemDbArg, mealItemExplicitArg])).min(1).max(30),
+});
+
+export const logSavedMealArgs = z
+  .object({
+    savedMealId: z.uuid().optional(),
+    name: z.string().trim().min(1).max(120).optional(),
+    meal: z.string().trim().min(1).max(60).optional(),
+    date: dayArg,
+    status: z.enum(['planned', 'eaten']).optional(),
+  })
+  .refine((a) => Boolean(a.savedMealId || a.name), 'Provide savedMealId or name');
+
+export const logWeightArgs = z
+  .object({
+    weightLb: z.number().min(44).max(880).optional(),
+    weightKg: z.number().min(20).max(400).optional(),
+    date: dayArg,
+  })
+  .refine(
+    (a) => a.weightLb !== undefined || a.weightKg !== undefined,
+    'Provide weightLb (preferred) or weightKg',
+  );
+
+export const weightTrendArgs = z.object({
+  days: z.number().int().min(7).max(365).optional(),
 });
 
 export const logArgs = z.object({
@@ -415,9 +498,9 @@ export const TOOLS = [
       'Find a food already known to the app, by name or brand. Always try ' +
       'this first: logging by name creates a new food, and a second copy of ' +
       'something already there is worse than a search that finds nothing. ' +
-      "Searches the user's own foods first, then USDA FoodData Central " +
-      '(generic and branded US foods), then FatSecret (restaurant chains and ' +
-      'brands), then Open Food Facts, in that order. Foods already held come ' +
+      "Searches the user's own foods first, then FatSecret (restaurant chains and " +
+      'brands), then USDA FoodData Central (generic and branded US foods), ' +
+      'then Open Food Facts, in that order. Foods already held come ' +
       'with a uuid id and per-100g ' +
       'nutrients: calories, fat, carbs (and net carbs), protein, then any others known. ' +
       'Hits from the databases come with an id like "usda:2102157" or ' +
@@ -449,6 +532,50 @@ export const TOOLS = [
         id: { type: 'string', description: 'id from search_foods' },
       },
       required: ['id'],
+    },
+  },
+  {
+    name: 'create_food',
+    title: 'Create a reusable custom food',
+    description:
+      'Add a new custom food to the database without logging it yet (stored per 100g). ' +
+      'Always call search_foods first: refuses an exact duplicate name and returns the ' +
+      'matching ids unless createNew is true. Include any known label nutrients beyond ' +
+      'calories, fat, carbs, and protein, and leave unknown ones out (never guess 0).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Plain food name with no weight in it' },
+        brand: { type: 'string', description: 'Brand name, optional' },
+        barcode: {
+          type: 'string',
+          description: 'Optional UPC/EAN digits (6 to 14 digits) to bind to this food',
+        },
+        createNew: {
+          type: 'boolean',
+          description:
+            'Only after a duplicate refusal: create a second food under an existing name.',
+        },
+        kcal100g: { type: 'number', description: 'Calories per 100g' },
+        fat100g: { type: 'number', description: 'Fat grams per 100g' },
+        carbs100g: {
+          type: 'number',
+          description: 'Total carbohydrate grams per 100g',
+        },
+        protein100g: { type: 'number', description: 'Protein grams per 100g' },
+        ...DETAIL_PER100G_PROPS,
+        sugarAlcoholFactor: SUGAR_ALCOHOL_FACTOR_PROP,
+        estimated: {
+          type: 'boolean',
+          description:
+            'True if per-100g values are estimated rather than read from a label or database.',
+        },
+        portions: {
+          ...PORTIONS_SCHEMA,
+          description: 'Optional natural portion shortcuts, e.g. "1 slice" 35 g.',
+        },
+      },
+      required: ['name', 'kcal100g', 'fat100g', 'carbs100g', 'protein100g'],
     },
   },
   {
@@ -503,16 +630,19 @@ export const TOOLS = [
         },
         meal: {
           type: 'string',
-          enum: [...MEALS],
           description:
-            'Which meal this belongs to. Unless the user says, by local time: ' +
-            'breakfast until 10:00, lunch 12:00-13:30, dinner 17:30-18:30, ' +
-            'otherwise snack.',
+            'Which meal slot this belongs to: a default slug (breakfast, lunch, dinner, ' +
+            'snack), a custom slot name (call list_meal_slots to see them), or a slot UUID.',
         },
         date: {
           type: 'string',
           description:
             'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+        },
+        status: {
+          type: 'string',
+          enum: ['planned', 'eaten'],
+          description: 'Whether this entry is already eaten (default) or planned.',
         },
         foodId: {
           type: 'string',
@@ -593,10 +723,14 @@ export const TOOLS = [
         },
         meal: {
           type: 'string',
-          enum: [...MEALS],
           description:
-            'Which meal. Unless the user says, by local time: breakfast until ' +
-            '10:00, lunch 12:00-13:30, dinner 17:30-18:30, otherwise snack.',
+            'Which meal slot this belongs to: a default slug (breakfast, lunch, dinner, ' +
+            'snack), a custom slot name (call list_meal_slots to see them), or a slot UUID.',
+        },
+        status: {
+          type: 'string',
+          enum: ['planned', 'eaten'],
+          description: 'Whether this dish is already eaten (default) or planned.',
         },
         grams: {
           type: 'number',
@@ -637,6 +771,147 @@ export const TOOLS = [
         },
       },
       required: ['name', 'meal', 'grams', 'kcal', 'fatG', 'carbsG', 'proteinG'],
+    },
+  },
+  {
+    name: 'log_meal',
+    title: 'Log a whole multi-item meal in one call',
+    description:
+      'Log a complete meal (one or many items) atomically in a single call — built for the ' +
+      'conversational "push it" workflow after discussing a plate or meal with the user. ' +
+      'Each item is either a database food (foodId + grams, including "fatsecret:..." or ' +
+      '"usda:..." refs) OR explicit agreed macros (name, grams, kcal, fatG, carbsG, proteinG, ' +
+      'plus optional detail nutrients) which are saved verbatim with zero recalculation or ' +
+      'substitution. Never call this before the user confirms the meal. Returns every saved ' +
+      'item, the meal total, and the day\'s new totals in canonical order (calories, fat, ' +
+      'carbs/net carbs, protein).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        meal: {
+          type: 'string',
+          description:
+            'Meal slot name, slug (breakfast/lunch/dinner/snack), or slot UUID.',
+        },
+        date: {
+          type: 'string',
+          description:
+            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+        },
+        status: {
+          type: 'string',
+          enum: ['planned', 'eaten'],
+          description: 'Whether this meal is already eaten (default) or planned.',
+        },
+        eatenAt: {
+          type: 'string',
+          description:
+            'When it was eaten, ISO 8601 with UTC offset. Leave out to mean now.',
+        },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 30,
+          description:
+            'Items in the meal. Each item has EITHER { foodId, grams, gramsEstimated? } ' +
+            'OR { name, grams, kcal, fatG, carbsG, proteinG, fiberG?, ..., estimated?, gramsEstimated? }.',
+          items: {
+            type: 'object',
+            properties: {
+              foodId: {
+                type: 'string',
+                description:
+                  'Database food uuid or source ref ("fatsecret:123", "usda:456"). Omit for explicit macros.',
+              },
+              name: {
+                type: 'string',
+                description: 'Item name when logging explicit agreed macros (omit when using foodId).',
+              },
+              grams: {
+                type: 'number',
+                description: 'Weight eaten in grams (for gramsUnknown foods, servings x 100).',
+              },
+              kcal: { type: 'number', description: 'Exact agreed calories for this item' },
+              fatG: { type: 'number', description: 'Exact agreed fat grams for this item' },
+              carbsG: {
+                type: 'number',
+                description: 'Exact agreed total carbohydrate grams for this item',
+              },
+              proteinG: {
+                type: 'number',
+                description: 'Exact agreed protein grams for this item',
+              },
+              ...DETAIL_DISH_PROPS,
+              sugarAlcoholFactor: SUGAR_ALCOHOL_FACTOR_PROP,
+              estimated: {
+                type: 'boolean',
+                description: 'True if explicit macros are an AI estimate rather than label/database values.',
+              },
+              gramsEstimated: {
+                type: 'boolean',
+                description: 'True if the gram weight was estimated rather than weighed.',
+              },
+            },
+            required: ['grams'],
+          },
+        },
+      },
+      required: ['meal', 'items'],
+    },
+  },
+  {
+    name: 'list_meal_slots',
+    title: 'List custom meal slots',
+    description:
+      "List the user's active meal slots (such as Breakfast, Lunch, Dinner, Snacks, or " +
+      'custom slots like "4 PM Meal") with their ids, slugs, and default times. Call this ' +
+      'when unsure which meal slot name to pass to log_food, log_meal, or log_saved_meal.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_saved_meals',
+    title: 'List saved favorite meals',
+    description:
+      "List the user's saved multi-component favorite meals (their ids, names, preferred " +
+      'meal slot, ingredients with gram weights, and total macros in canonical order: ' +
+      'calories, fat, carbs/net carbs, protein) so any of them can be logged with log_saved_meal.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'log_saved_meal',
+    title: 'Log a saved favorite meal',
+    description:
+      "Log one of the user's saved favorite multi-item meals in one call, by savedMealId " +
+      'or exact/partial name (from list_saved_meals). Uses the meal\'s default slot unless ' +
+      'meal is specified. Returns the logged items and the day\'s new totals in canonical ' +
+      'order (calories, fat, carbs/net carbs, protein).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        savedMealId: {
+          type: 'string',
+          description: 'UUID of the saved meal from list_saved_meals (or pass name).',
+        },
+        name: {
+          type: 'string',
+          description: 'Name of the saved meal (used when savedMealId is omitted).',
+        },
+        meal: {
+          type: 'string',
+          description:
+            'Optional meal slot name, slug, or UUID; defaults to the saved meal\'s preferred slot.',
+        },
+        date: {
+          type: 'string',
+          description:
+            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+        },
+        status: {
+          type: 'string',
+          enum: ['planned', 'eaten'],
+          description: 'Whether to log as eaten (default) or planned.',
+        },
+      },
     },
   },
   {
@@ -719,12 +994,19 @@ export const TOOLS = [
               },
               amount: {
                 type: 'number',
-                description: "The day's amount, in the nutrient's unit",
+                description:
+                  "The day's amount (or max for a range goal), in the nutrient's unit",
+              },
+              min: {
+                type: 'number',
+                description:
+                  'Lower bound for a range goal (must be less than amount), in the nutrient\'s unit',
               },
               kind: {
                 type: 'string',
                 enum: [...GOAL_KINDS],
-                description: 'target: reach at least this; limit: stay at or under it',
+                description:
+                  'target: reach at least this; limit: stay at or under it; range: stay between min and amount',
               },
               remove: { type: 'boolean', description: 'Drop this goal' },
             },
@@ -749,10 +1031,14 @@ export const TOOLS = [
         entryId: { type: 'string', description: 'The entry id from get_day' },
         meal: {
           type: 'string',
-          enum: [...MEALS],
-          description: 'Move it to this meal',
+          description: 'Move it to this meal slot (name, slug, or UUID)',
         },
         date: { type: 'string', description: 'Move it to this day (YYYY-MM-DD)' },
+        status: {
+          type: 'string',
+          enum: ['planned', 'eaten'],
+          description: 'Mark the entry as planned or eaten',
+        },
         grams: { type: 'number', description: 'Correct the amount' },
         eatenAt: {
           type: 'string',
@@ -833,6 +1119,58 @@ export const TOOLS = [
       },
       required: ['entryId'],
     },
+  },
+  {
+    name: 'log_weight',
+    title: 'Log body weight',
+    description:
+      "Record or update the user's body weight for a day (stored in kg, reported in lb). " +
+      'Prefer passing weightLb (pounds), or weightKg if the user gave kilograms. Replaces ' +
+      'any existing weigh-in on that date, and returns the saved weight plus the current ' +
+      '7-day average and weekly trend.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        weightLb: {
+          type: 'number',
+          description: 'Body weight in pounds (preferred; e.g. 192.4)',
+        },
+        weightKg: {
+          type: 'number',
+          description: 'Body weight in kilograms (optional alternative to weightLb)',
+        },
+        date: {
+          type: 'string',
+          description: 'YYYY-MM-DD, today or an earlier date (not future). Defaults to today.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_weight_trend',
+    title: 'Read body weight trend and averages',
+    description:
+      "Read the user's body weight history and trend in pounds (with kg in parentheses): " +
+      'latest weigh-in, 7-day / 14-day / 30-day averages, weekly rate of change (lb/week), ' +
+      'progress and projected date toward goal weight, and recent weigh-ins.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {
+          type: 'number',
+          description: 'Window length in days (7 to 365). Defaults to 30.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_latest_scale_reading',
+    title: 'Read latest Bluetooth scale weigh-in',
+    description:
+      'Return the most recent body weight reading sent directly by the Bluetooth bathroom ' +
+      'scale (origin = scale) with its date and timestamp, or report if none has arrived ' +
+      'yet along with the most recent manual or assistant weigh-in.',
+    inputSchema: { type: 'object', properties: {} },
   },
 ] as const;
 
@@ -1380,6 +1718,216 @@ export async function callTool(
     );
   }
 
+  if (name === 'create_food') {
+    const parsed = createFoodArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+    const plain = stripEstimateMarker(a.name);
+    const refusal = refusePerPortion({
+      name: plain.name,
+      fat100g: a.fat100g,
+      carbs100g: a.carbs100g,
+      protein100g: a.protein100g,
+      portions: a.portions,
+    });
+    if (refusal) return text(refusal, true);
+    const existing = await searchLocal(db, owner.id, plain.name, 10, undefined, true);
+    const already = existing.filter((f) => sameName(f.name, plain.name));
+    if (already.length > 0 && !a.createNew) {
+      return text(
+        `"${plain.name}" is already in the database:\n` +
+          already.map((f) => `  ${describe(f)}`).join('\n') +
+          '\n\nUse that foodId. If this really is a different food, repeat the call with createNew: true.',
+        true,
+      );
+    }
+    const food = await db.transaction(async (tx) => {
+      const row = await insertCustomFood(
+        tx,
+        owner.id,
+        {
+          ...a,
+          name: plain.name,
+          brand: a.brand ?? null,
+          barcode: a.barcode ?? null,
+          estimated: a.estimated ?? plain.estimated,
+          servings: a.portions?.map((p) => ({ label: p.label.trim(), grams: p.grams })),
+        },
+        owner.origin,
+      );
+      await recordFoodView(tx, owner.id, row.id);
+      return row;
+    });
+    const [full] = await withServings(db, [food]);
+    return text(`Created. ${full ? describeFood(full) : `${food.name} — id ${food.id}`}`);
+  }
+
+  if (name === 'log_meal') {
+    const parsed = logMealArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+    const loggedOn = a.date ?? toDateKey();
+    const history = await readsHistory(db, owner.id);
+    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
+    try {
+      const res = await logMeal(
+        db,
+        owner.id,
+        {
+          meal: a.meal,
+          date: loggedOn,
+          ...(a.status ? { status: a.status } : {}),
+          ...(a.eatenAt ? { eatenAt: a.eatenAt } : {}),
+          items: a.items,
+        },
+        owner.origin,
+        clients,
+      );
+      const lines = res.entries.map(
+        (e) =>
+          `  ${e.food.name} — ${describeGrams(e.grams, e.gramsEstimated, e.food.gramsUnknown)}, ${describeMacros(e)}`,
+      );
+      return text(
+        `Logged ${res.entries.length} item(s) to ${res.meal} on ${res.loggedOn}:\n${lines.join('\n')}\n` +
+          `Meal total: ${describeMacros(res.mealTotals)}\n` +
+          `Day ${res.day.date} total: ${describeMacros(res.day.totals)}` +
+          (res.day.goal ? `\nGoals: ${describeGoals(orderTargets(res.day.goal.targets), res.day.totals)}` : ''),
+      );
+    } catch (err) {
+      if (err instanceof MealLogError) return text(err.message, true);
+      throw err;
+    }
+  }
+
+  if (name === 'list_meal_slots') {
+    const slots = await listMealSlots(db, owner.id);
+    return text(
+      slots
+        .map(
+          (s) =>
+            `${s.name}${s.slug ? ` (slug ${s.slug})` : ''}${s.defaultTime ? ` around ${s.defaultTime}` : ''} — id ${s.id}`,
+        )
+        .join('\n'),
+    );
+  }
+
+  if (name === 'list_saved_meals') {
+    const meals = await listSavedMeals(db, owner.id);
+    if (meals.length === 0) return text('No saved favorite meals yet.');
+    return text(
+      meals
+        .map(
+          (m) =>
+            `${m.name} — id ${m.id}: ${describeMacros(m.totals)}\n` +
+            m.items.map((i) => `  ${i.food.name} ${i.grams}g`).join('\n'),
+        )
+        .join('\n\n'),
+    );
+  }
+
+  if (name === 'log_saved_meal') {
+    const parsed = logSavedMealArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+    const all = await listSavedMeals(db, owner.id);
+    const needle = a.name?.toLowerCase();
+    const meal = a.savedMealId
+      ? all.find((m) => m.id === a.savedMealId)
+      : (all.find((m) => m.name.toLowerCase() === needle) ??
+        all.find((m) => m.name.toLowerCase().includes(needle!)));
+    if (!meal) return text('No such saved meal. Try list_saved_meals.', true);
+    const loggedOn = a.date ?? toDateKey();
+    const history = await readsHistory(db, owner.id);
+    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
+    const slot = a.meal
+      ? await resolveSlot(db, owner.id, { meal: a.meal })
+      : await resolveSlot(db, owner.id, { slotId: meal.defaultSlotId ?? undefined });
+    if (!slot) {
+      const slots = await listMealSlots(db, owner.id);
+      return text(
+        `Say which meal slot to use (${slots.map((s) => s.name).join(', ')}).`,
+        true,
+      );
+    }
+    await applySavedMeal(
+      db,
+      owner.id,
+      meal.id,
+      { slotId: slot.id, dates: [loggedOn], status: a.status ?? 'eaten' },
+      toDateKey(),
+      owner.origin,
+    );
+    const day = await resolveDay(db, owner.id, loggedOn);
+    return text(
+      `Logged ${meal.name} to ${slot.slug ?? slot.name} on ${loggedOn}: ${describeMacros(meal.totals)}.\n` +
+        `Day total: ${describeMacros(day.totals)}`,
+    );
+  }
+
+  if (name === 'log_weight') {
+    const parsed = logWeightArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const a = parsed.data;
+    const measuredOn = a.date ?? toDateKey();
+    if (measuredOn > toDateKey()) return text(`${measuredOn} is in the future.`, true);
+    const saved = await upsertWeight(
+      db,
+      owner.id,
+      { measuredOn, weightLb: a.weightLb, weightKg: a.weightKg },
+      owner.origin,
+    );
+    const t = await getWeightTrend(db, owner.id);
+    return text(
+      `Saved ${saved.weightLb} lb (${saved.weightKg} kg) for ${saved.measuredOn}.` +
+        (t.avg7dLb !== null ? ` 7-day average ${t.avg7dLb} lb.` : '') +
+        (t.lbPerWeek !== null ? ` Trend ${t.lbPerWeek} lb/week.` : ''),
+    );
+  }
+
+  if (name === 'get_weight_trend') {
+    const parsed = weightTrendArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const t = await getWeightTrend(db, owner.id, { days: parsed.data.days ?? 30 });
+    if (!t.latest) return text('No weigh-ins recorded yet.');
+    const avg = (label: string, lb: number | null, kg: number | null, n: number) =>
+      lb === null ? `${label}: none` : `${label}: ${lb} lb (${kg} kg, ${n} weigh-ins)`;
+    return text(
+      [
+        `Latest: ${t.latest.weightLb} lb (${t.latest.weightKg} kg) on ${t.latest.measuredOn} via ${t.latest.origin}`,
+        avg('7-day avg', t.avg7dLb, t.avg7dKg, t.count7d),
+        avg('14-day avg', t.avg14dLb, t.avg14dKg, t.count14d),
+        avg('30-day avg', t.avg30dLb, t.avg30dKg, t.count30d),
+        t.lbPerWeek !== null
+          ? `Rate: ${t.lbPerWeek} lb/week (${t.kgPerWeek} kg/week)`
+          : 'Rate: not enough data yet',
+        t.targetWeightLb !== null
+          ? `Goal: ${t.targetWeightLb} lb` +
+            (t.projection
+              ? ` — ${t.projection.status}` +
+                (t.projection.reachedOn ? `, projected ${t.projection.reachedOn}` : '')
+              : '')
+          : 'No goal weight set.',
+        'Recent: ' + t.entries.slice(-14).map((e) => `${e.measuredOn} ${e.weightLb}`).join(', '),
+      ].join('\n'),
+    );
+  }
+
+  if (name === 'get_latest_scale_reading') {
+    const r = await getLatestScaleReading(db, owner.id);
+    const fmt = (w: NonNullable<typeof r.latestAny>) =>
+      `${w.weightLb} lb (${w.weightKg} kg) on ${w.measuredOn}, recorded ${w.recordedAt}, via ${w.origin}`;
+    if (r.scaleReading) return text(`Latest scale reading: ${fmt(r.scaleReading)}`);
+    return text(
+      'No reading from the Bluetooth scale yet.' +
+        (r.latestAny ? ` Most recent weigh-in: ${fmt(r.latestAny)}` : ''),
+    );
+  }
+
   if (name === 'get_day') {
     const parsed = dayArgs.safeParse(args ?? {});
     if (!parsed.success)
@@ -1703,17 +2251,18 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       }
 
       if (!owner) {
-        if (attempts.blocked(req.ip)) {
+        const ip = clientIp(req);
+        if (attempts.blocked(ip)) {
           return reply
             .status(429)
-            .header('retry-after', String(attempts.retryAfter(req.ip)))
+            .header('retry-after', String(attempts.retryAfter(ip)))
             .send({ error: 'Too many failed attempts. Try again later.' });
         }
         // Only a wrong phrase counts against the guessing budget. An expired
         // access token is an ordinary event -- Claude refreshes reactively on
         // a 401 -- and must never push anyone towards a lockout.
-        if (!looksLikeOAuthToken(presented)) attempts.fail(req.ip);
-        req.log.warn({ ip: req.ip }, 'mcp auth failed');
+        if (!looksLikeOAuthToken(presented)) attempts.fail(ip);
+        req.log.warn({ ip }, 'mcp auth failed');
         return (
           reply
             .status(401)
@@ -1802,6 +2351,14 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
                 'description. estimated: you judged the per-100g values of a ' +
                 'new food. A photo of a known food is usually only the first; ' +
                 'a dish is usually both, so log_dish assumes both.\n\n' +
+                'Conversational logging: when the user has talked a meal through ' +
+                'and says to push/log it, call log_meal ONCE with exactly the ' +
+                'agreed items (foodId + grams, or explicit name/grams/macros), ' +
+                'no recalculation or substitution, then confirm back using the ' +
+                'returned day totals. Never log before that go-ahead. Meal ' +
+                'slots can be custom: use list_meal_slots. Body weight is ' +
+                'available through log_weight, get_weight_trend and ' +
+                'get_latest_scale_reading (pounds).\n\n' +
                 'Today and yesterday can always be changed. Earlier days can be ' +
                 'read and edited when the user asks about them, if they have ' +
                 'allowed it in Settings.',

@@ -149,7 +149,7 @@ function AgentAccessCard() {
       hint={
         connections.data?.length ? `${connections.data.length} connected` : undefined
       }
-      description="Let AI assistants (Claude, Gemini, Meta Muse, ChatGPT, or any MCP client) search foods, log meals, and fix entries. By default they can only access today and yesterday — never your weight or account settings."
+      description="Let AI assistants (Claude, Gemini, Meta Muse, ChatGPT, or any MCP client) search foods, log meals, and fix entries. By default they can only change food entries for today and yesterday, and they can't touch your account settings."
     >
       <div className="bg-surface border-line mb-4 rounded-xl border p-3">
         <p className="text-muted mb-1 text-[11px] font-medium">Address</p>

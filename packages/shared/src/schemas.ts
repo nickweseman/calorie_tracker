@@ -540,8 +540,8 @@ export const createLogBody = z
     grams: z.number().min(0.1).max(5000),
     /** Preferred: customizable meal slot id. */
     slotId: z.uuid().optional(),
-    /** Legacy alias ('breakfast' | 'lunch' | 'dinner' | 'snack') resolved to the matching slot. */
-    meal: mealSchema.optional(),
+    /** Meal slot slug ('breakfast' | 'lunch' | 'dinner' | 'snack') or custom slot name. */
+    meal: z.string().trim().min(1).max(60).optional(),
     loggedOn: dateKey,
     /** Planned ahead vs already eaten. Defaults to 'planned' on future dates, 'eaten' on today/past. */
     status: entryStatusSchema.optional(),
@@ -557,10 +557,51 @@ export const createLogBatchBody = z.object({
   entries: z.array(createLogBody).min(1).max(20),
 });
 
+/**
+ * One item in a conversational/multi-item `log_meal` call: either a database
+ * food (`foodId` + `grams`) or explicit agreed macros (logged verbatim as a
+ * one-off item with no recalculation or substitution).
+ */
+export const logMealDbItem = z.object({
+  foodId: z.string().min(1),
+  grams: z.number().positive().max(5000),
+  gramsEstimated: z.boolean().optional(),
+});
+
+export const logMealExplicitItem = z.object({
+  name: z.string().trim().min(1).max(200),
+  grams: z.number().positive().max(5000),
+  kcal: z.number().min(0).max(20000),
+  fatG: z.number().min(0).max(2000),
+  carbsG: z.number().min(0).max(2000),
+  proteinG: z.number().min(0).max(2000),
+  ...nutrientFields(
+    DETAIL_NUTRIENTS,
+    (d) => d.key,
+    (d) => z.number().min(0).max(d.max100g * 50).optional(),
+  ),
+  sugarAlcoholFactor: z.number().min(0).max(1).optional(),
+  estimated: z.boolean().optional(),
+  gramsEstimated: z.boolean().optional(),
+});
+
+export const logMealItem = z.union([logMealDbItem, logMealExplicitItem]);
+
+export const logMealBody = z
+  .object({
+    slotId: z.uuid().optional(),
+    meal: z.string().trim().min(1).max(60).optional(),
+    date: dateKey.optional(),
+    status: entryStatusSchema.optional(),
+    eatenAt: z.iso.datetime({ offset: true }).optional(),
+    items: z.array(logMealItem).min(1).max(30),
+  })
+  .refine((b) => Boolean(b.slotId || b.meal), 'provide slotId or meal');
+
 export const updateLogBody = z.object({
   grams: z.number().min(0.1).max(5000).optional(),
   slotId: z.uuid().optional(),
-  meal: mealSchema.optional(),
+  meal: z.string().trim().min(1).max(60).optional(),
   status: entryStatusSchema.optional(),
   /** Changing this moves the entry to another day. */
   loggedOn: dateKey.optional(),
@@ -826,9 +867,67 @@ export const daySummaryResponse = z.object({
 
 /* ------------------------------------------------------------- weights --- */
 
-export const createWeightBody = z.object({
+export const createWeightBody = z
+  .object({
+    measuredOn: dateKey.optional(),
+    weightKg: z.number().min(20).max(400).optional(),
+    weightLb: z.number().min(44).max(880).optional(),
+  })
+  .refine(
+    (b) => b.weightKg !== undefined || b.weightLb !== undefined,
+    'provide weightLb or weightKg',
+  );
+
+export const weightEntryResponse = z.object({
   measuredOn: dateKey,
-  weightKg: z.number().min(20).max(400),
+  weightKg: z.number(),
+  weightLb: z.number(),
+  origin: originSchema,
+});
+
+export const weightTrendResponse = z.object({
+  days: z.number(),
+  latest: weightEntryResponse.nullable(),
+  targetWeightKg: z.number().nullable(),
+  targetWeightLb: z.number().nullable(),
+  avg7dLb: z.number().nullable(),
+  avg14dLb: z.number().nullable(),
+  avg30dLb: z.number().nullable(),
+  avg7dKg: z.number().nullable(),
+  avg14dKg: z.number().nullable(),
+  avg30dKg: z.number().nullable(),
+  count7d: z.number(),
+  count14d: z.number(),
+  count30d: z.number(),
+  lbPerWeek: z.number().nullable(),
+  kgPerWeek: z.number().nullable(),
+  projection: z
+    .object({
+      status: z.enum(['reached', 'on-track', 'wrong-way', 'flat', 'insufficient']),
+      currentLb: z.number(),
+      currentKg: z.number(),
+      lbPerWeek: z.number(),
+      kgPerWeek: z.number(),
+      daysToTarget: z.number().nullable(),
+      reachedOn: dateKey.nullable(),
+    })
+    .nullable(),
+  entries: z.array(weightEntryResponse),
+});
+
+export const latestScaleReadingResponse = z.object({
+  scaleReading: weightEntryResponse.extend({ recordedAt: z.string() }).nullable(),
+  latestAny: weightEntryResponse.extend({ recordedAt: z.string() }).nullable(),
+});
+
+export const logMealResponse = z.object({
+  loggedOn: dateKey,
+  slotId: z.string(),
+  slotName: z.string(),
+  meal: z.string(),
+  entries: z.array(logEntryResponse),
+  mealTotals: nutrientsResponse,
+  day: dayResponse,
 });
 
 /* --------------------------------------------------------------- types --- */
@@ -864,6 +963,9 @@ export type ConfirmSlotBody = z.infer<typeof confirmSlotBody>;
 export type CopyLogBody = z.infer<typeof copyLogBody>;
 export type CreateLogBody = z.infer<typeof createLogBody>;
 export type CreateLogBatchBody = z.infer<typeof createLogBatchBody>;
+export type LogMealItem = z.infer<typeof logMealItem>;
+export type LogMealBody = z.infer<typeof logMealBody>;
+export type LogMealResponse = z.infer<typeof logMealResponse>;
 export type UpdateLogBody = z.infer<typeof updateLogBody>;
 export type LogEntryResponse = z.infer<typeof logEntryResponse>;
 export type DaySlotResponse = z.infer<typeof daySlotResponse>;
@@ -871,6 +973,9 @@ export type DayResponse = z.infer<typeof dayResponse>;
 export type DaySummaryResponse = z.infer<typeof daySummaryResponse>;
 export type DuplicateGroupResponse = z.infer<typeof duplicateGroupResponse>;
 export type CreateWeightBody = z.infer<typeof createWeightBody>;
+export type WeightEntryResponse = z.infer<typeof weightEntryResponse>;
+export type WeightTrendResponse = z.infer<typeof weightTrendResponse>;
+export type LatestScaleReadingResponse = z.infer<typeof latestScaleReadingResponse>;
 export type ErrorResponse = z.infer<typeof errorResponse>;
 export type OffCandidate = z.infer<typeof offCandidate>;
 export type FoodSearchResponse = z.infer<typeof foodSearchResponse>;

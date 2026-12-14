@@ -353,11 +353,11 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
            <li>Add food to a meal on your log</li>
            <li>Read back today and yesterday</li>
            <li>Move or remove entries on those two days</li>
+           <li>Log whole meals and your body weight, and read your weight trend</li>
            <li>Read and edit earlier days, only if you turn that on in Settings</li>
          </ul>
          <p>Unless you turn on earlier days in Settings, it cannot change
-            anything before yesterday. It cannot see your weight or change your
-            account.</p>
+            food entries before yesterday. It cannot change your account.</p>
          <form method="post" action="/oauth/authorize">
            ${hidden}
            <input type="hidden" name="csrf" value="${esc(csrf)}">

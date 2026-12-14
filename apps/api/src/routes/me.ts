@@ -26,6 +26,7 @@ import { type AppDeps, requireUser } from '../app.ts';
 import { goals, users, weights } from '../db/schema.ts';
 import { goalOf, goalOn } from '../lib/log.ts';
 import { freezePastAutoEatenDefaults } from '../lib/planning.ts';
+import { upsertWeight } from '../lib/weights.ts';
 import { listGrants, revokeGrant } from '../lib/oauth.ts';
 import {
   createToken,
@@ -411,16 +412,8 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     async (req) => {
       const user = await requireUser(req);
       // One weight per day: logging again replaces it rather than stacking up.
-      const [row] = await db
-        .insert(weights)
-        .values({ userId: user.id, ...req.body, origin: 'web' })
-        .onConflictDoUpdate({
-          target: [weights.userId, weights.measuredOn],
-          set: { weightKg: req.body.weightKg, origin: 'web' },
-        })
-        .returning();
-      if (!row) throw new Error('weight upsert returned no row');
-      return { measuredOn: row.measuredOn, weightKg: row.weightKg };
+      const saved = await upsertWeight(db, user.id, req.body, 'web');
+      return { measuredOn: saved.measuredOn, weightKg: saved.weightKg };
     },
   );
 

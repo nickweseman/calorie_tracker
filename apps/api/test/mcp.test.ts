@@ -193,9 +193,14 @@ describe('mcp tool declarations', () => {
       [
         'search_foods',
         'get_food',
+        'create_food',
         'lookup_barcode',
         'log_food',
         'log_dish',
+        'log_meal',
+        'list_meal_slots',
+        'list_saved_meals',
+        'log_saved_meal',
         'get_day',
         'get_days',
         'get_goals',
@@ -205,6 +210,9 @@ describe('mcp tool declarations', () => {
         'find_duplicates',
         'merge_foods',
         'delete_entry',
+        'log_weight',
+        'get_weight_trend',
+        'get_latest_scale_reading',
       ],
     );
     for (const tool of TOOLS) {

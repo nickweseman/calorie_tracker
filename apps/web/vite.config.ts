@@ -82,6 +82,7 @@ export default defineConfig({
           /^\/oauth\//,
           /^\/\.well-known\//,
           /^\/mcp/,
+          /^\/v1\//,
           /^\/register/,
         ],
         cleanupOutdatedCaches: true,
