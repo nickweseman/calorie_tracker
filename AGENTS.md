@@ -100,10 +100,11 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `http://localhost:3000`), protected by Cloudflare Access (`nickweseman@yahoo.com`) with bypasses on
     `/mcp`, `/.well-known/*`, `/oauth/*`, and `/v1/*`. `PUBLIC_URL=https://body.nickweseman.com` in `.env`.
   - Windows Scheduled Tasks (`Author: _Nick`, `scripts/install-tasks.ps1`):
-    - `BodyTracker-Server`: starts at boot (30 s delay) + 5-min watchdog trigger (`LogonType S4U`,
-      `MultipleInstancesPolicy=IgnoreNew`), runs `scripts/start-server.ps1` (`NODE_ENV=production`,
-      `WEB_DIST=apps/web/dist`, supervisor restart loop with backoff, daily logs + `supervisor.log` in
-      `logs/`). Use `scripts/restart-server.ps1` after every `npm run build`.
+    - `BodyTracker-Server`: starts at boot (30 s delay, `LogonType S4U`,
+      `MultipleInstancesPolicy=StopExisting` so clicking Run in Task Scheduler cleanly restarts it), runs
+      `scripts/start-server.ps1` (`NODE_ENV=production`, `WEB_DIST=apps/web/dist`, supervisor restart loop
+      with backoff, daily logs + `supervisor.log` in `logs/`). Use `scripts/restart-server.ps1` after every
+      `npm run build`.
     - `BodyTracker-Backup`: nightly at 3:15 AM (`LogonType S4U`), runs `scripts/backup-db.ps1`
       (`pg_dump --format=custom --compress=9` into git-ignored `backups/`, retaining 14+ days & 14+ files).
   - iPhone Home Screen PWA moved to `https://body.nickweseman.com` (Tailscale bookmark no longer needed).
@@ -161,8 +162,8 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        `scripts/install-tasks.ps1`):** auto-discovers & caches ESF-551 locally (`captures/scale-device.json`),
        ignores readings outside 140–210 lb, deduplicates repeats, queues unsent readings in
        `captures/pending-readings.jsonl` for automatic retry, periodically cycles the WinRT BLE scanner for
-       sleep/wake resilience, and registers `BodyTracker-ScaleListener` (`Author: _Nick`, boot + 5-min
-       watchdog, S4U).
+       sleep/wake resilience, and registers `BodyTracker-ScaleListener` (`Author: _Nick`, boot, S4U,
+       `StopExisting` so clicking Run in Task Scheduler cleanly restarts it).
   - **Live test verified (2026-12-14):** ESF-551 discovered from its usual spot in 1 s, reading posted to
     `POST /v1/scale/reading` (`origin = 'scale'`, impedance stored), and `BodyTracker-ScaleListener` is
     running.

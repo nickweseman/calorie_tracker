@@ -1,7 +1,8 @@
 # Registers Windows Scheduled Tasks for Body Tracker with Author = _Nick:
-#   1. BodyTracker-Server         (runs at boot + 5-min watchdog trigger, S4U, IgnoreNew, no time limit)
-#   2. BodyTracker-Backup         (runs nightly at 3:15 AM, S4U, StartWhenAvailable)
-#   3. BodyTracker-ScaleListener  (runs at boot + 5-min watchdog trigger, S4U, IgnoreNew, no time limit)
+#   1. BodyTracker-Server         (runs at boot, S4U, StopExisting, no time limit)
+#   2. BodyTracker-Backup         (runs nightly at 3:15 AM, S4U, StopExisting, StartWhenAvailable)
+#   3. BodyTracker-ScaleListener  (runs at boot, S4U, StopExisting, no time limit)
+# All 3 tasks are safely rerunnable from Task Scheduler (StopExisting + process cleanup in scripts).
 # Run in an Administrator PowerShell (required for AtStartup / S4U).
 
 $ErrorActionPreference = 'Stop'
@@ -69,17 +70,11 @@ $serverAction = New-ScheduledTaskAction `
 $bootTrigger = New-ScheduledTaskTrigger -AtStartup
 $bootTrigger.Delay = 'PT30S'
 
-# Watchdog trigger: every 5 minutes, if the task isn't already running, start it.
-# Combined with MultipleInstances=IgnoreNew, this is a no-op while healthy and
-# revives the server automatically if powershell.exe itself is ever terminated.
-$watchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-    -RepetitionInterval (New-TimeSpan -Minutes 5)
-
 $serverSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances StopExisting `
     -RestartCount 999 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -StartWhenAvailable
@@ -91,11 +86,11 @@ Register-ScheduledTask `
     -TaskName 'BodyTracker-Server' `
     -Description 'Body Tracker production API and PWA server on port 3000.' `
     -Action $serverAction `
-    -Trigger @($bootTrigger, $watchdogTrigger) `
+    -Trigger $bootTrigger `
     -Settings $serverSettings `
     -Principal $serverPrincipal `
     -Force | Out-Null
-Set-TaskAuthorNick -TaskName 'BodyTracker-Server'
+Set-TaskAuthorNick -TaskName 'BodyTracker-Server' -MultipleInstancesPolicy 'StopExisting'
 
 # 2. BodyTracker-Backup
 $backupAction = New-ScheduledTaskAction `
@@ -109,7 +104,7 @@ $backupSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances StopExisting `
     -StartWhenAvailable
 
 $backupPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited
@@ -122,7 +117,7 @@ Register-ScheduledTask `
     -Settings $backupSettings `
     -Principal $backupPrincipal `
     -Force | Out-Null
-Set-TaskAuthorNick -TaskName 'BodyTracker-Backup'
+Set-TaskAuthorNick -TaskName 'BodyTracker-Backup' -MultipleInstancesPolicy 'StopExisting'
 
 # 3. BodyTracker-ScaleListener
 $scaleAction = New-ScheduledTaskAction `
@@ -133,14 +128,11 @@ $scaleAction = New-ScheduledTaskAction `
 $scaleBootTrigger = New-ScheduledTaskTrigger -AtStartup
 $scaleBootTrigger.Delay = 'PT45S'
 
-$scaleWatchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-    -RepetitionInterval (New-TimeSpan -Minutes 5)
-
 $scaleSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances StopExisting `
     -RestartCount 999 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -StartWhenAvailable
@@ -151,11 +143,11 @@ Register-ScheduledTask `
     -TaskName 'BodyTracker-ScaleListener' `
     -Description 'Persistent Bluetooth listener for the Etekcity ESF-551 body scale.' `
     -Action $scaleAction `
-    -Trigger @($scaleBootTrigger, $scaleWatchdogTrigger) `
+    -Trigger $scaleBootTrigger `
     -Settings $scaleSettings `
     -Principal $scalePrincipal `
     -Force | Out-Null
-Set-TaskAuthorNick -TaskName 'BodyTracker-ScaleListener'
+Set-TaskAuthorNick -TaskName 'BodyTracker-ScaleListener' -MultipleInstancesPolicy 'StopExisting'
 
 Get-ScheduledTask -TaskName 'BodyTracker-*' |
     Select-Object TaskName, Author, State |
