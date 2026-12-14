@@ -142,7 +142,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     (`FoodPicker`, `EntrySheet`, `Defaults`, `Favorites`), daily goals & height/goal weight (`Settings`),
     and today's weight (`WeightCard`). Removed `autoFocus` on `QuantitySheet` and added scroll-to-top on
     mount in `Sheet.tsx` so opening a food on iPhone stays at the top of the sheet.
-- **Phase 7 (Live body weight): IMPLEMENTED, awaiting Nick's live scale check (2026-12-14).**
+- **Phase 7 (Live body weight): DONE, approved 2026-12-14.**
   - **Current baseline (2026-12-14):** latest migration is `0023_scale_weights.sql` (next is `0024_...`),
     **303 tests passing**, `npm run typecheck` and `npm run build` clean.
   - **Implemented:**
