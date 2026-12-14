@@ -1,5 +1,5 @@
 # Registers Windows Scheduled Tasks for Body Tracker with Author = _Nick:
-#   1. BodyTracker-Server  (runs at boot, S4U, restarts on failure, no time limit)
+#   1. BodyTracker-Server  (runs at boot + 5-min watchdog trigger, S4U, IgnoreNew, no time limit)
 #   2. BodyTracker-Backup  (runs nightly at 3:15 AM, S4U, StartWhenAvailable)
 # Run in an Administrator PowerShell (required for AtStartup / S4U).
 
@@ -12,7 +12,10 @@ $psExe        = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\power
 $currentUser  = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 
 function Set-TaskAuthorNick {
-    param([string]$TaskName)
+    param(
+        [string]$TaskName,
+        [string]$MultipleInstancesPolicy = ''
+    )
 
     $xmlText = Export-ScheduledTask -TaskName $TaskName
     [xml]$doc = $xmlText
@@ -38,17 +41,17 @@ function Set-TaskAuthorNick {
     }
     $authorNode.InnerText = '_Nick'
 
-    # PowerShell 5.1's New-ScheduledTaskSettingsSet omits StopExisting from its
-    # enum even though Task Scheduler's XML schema supports it natively.
-    $policyNode = $doc.SelectSingleNode('//t:Settings/t:MultipleInstancesPolicy', $ns)
-    if ($policyNode) {
-        $policyNode.InnerText = 'StopExisting'
-    } else {
-        $settingsNode = $doc.SelectSingleNode('//t:Settings', $ns)
-        if ($settingsNode) {
-            $policyNode = $doc.CreateElement('MultipleInstancesPolicy', $nsUri)
-            $policyNode.InnerText = 'StopExisting'
-            $settingsNode.PrependChild($policyNode) | Out-Null
+    if ($MultipleInstancesPolicy) {
+        $policyNode = $doc.SelectSingleNode('//t:Settings/t:MultipleInstancesPolicy', $ns)
+        if ($policyNode) {
+            $policyNode.InnerText = $MultipleInstancesPolicy
+        } else {
+            $settingsNode = $doc.SelectSingleNode('//t:Settings', $ns)
+            if ($settingsNode) {
+                $policyNode = $doc.CreateElement('MultipleInstancesPolicy', $nsUri)
+                $policyNode.InnerText = $MultipleInstancesPolicy
+                $settingsNode.PrependChild($policyNode) | Out-Null
+            }
         }
     }
 
@@ -61,8 +64,14 @@ $serverAction = New-ScheduledTaskAction `
     -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$startScript`"" `
     -WorkingDirectory $repoRoot
 
-$serverTrigger = New-ScheduledTaskTrigger -AtStartup
-$serverTrigger.Delay = 'PT30S'
+$bootTrigger = New-ScheduledTaskTrigger -AtStartup
+$bootTrigger.Delay = 'PT30S'
+
+# Watchdog trigger: every 5 minutes, if the task isn't already running, start it.
+# Combined with MultipleInstances=IgnoreNew, this is a no-op while healthy and
+# revives the server automatically if powershell.exe itself is ever terminated.
+$watchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 5)
 
 $serverSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -80,7 +89,7 @@ Register-ScheduledTask `
     -TaskName 'BodyTracker-Server' `
     -Description 'Body Tracker production API and PWA server on port 3000.' `
     -Action $serverAction `
-    -Trigger $serverTrigger `
+    -Trigger @($bootTrigger, $watchdogTrigger) `
     -Settings $serverSettings `
     -Principal $serverPrincipal `
     -Force | Out-Null

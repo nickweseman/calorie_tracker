@@ -14,9 +14,10 @@ foreach ($p in $targets) {
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
 }
 
-# Wait briefly for port 3000 to be released
+# Wait briefly for port 3000 on localhost/wildcard to be released (ignore Tailscale IP)
 for ($i = 0; $i -lt 10; $i++) {
-    $conn = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue
+    $conn = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::', '::1') }
     if (-not $conn) { break }
     Start-Sleep -Milliseconds 300
 }
