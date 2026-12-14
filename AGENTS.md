@@ -8,7 +8,7 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 (SPEC.md → "Approved decisions"). The work goes in phases (SPEC.md → Phases); do one phase at a time and
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
-## Status (as of 2026-12-13)
+## Status (as of 2026-12-14)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
   home PC + Cloudflare Tunnel. Reasoning: `docs/phase-0-plan.md`. Label reading moved to Phase 3.
 - **Phase 1 (Bluetooth): body scale DONE; food scale ON HOLD (user's decision).** Details in
@@ -124,9 +124,27 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `CF-Connecting-IP` (when peer is loopback) for per-client failed-auth rate limiting (`apps/api/src/lib/client-ip.ts`).
   - Verified live over `https://body.nickweseman.com`: Claude (push + pull), Gemini (pull), ChatGPT (pull),
     and Meta Muse (pull).
+- **Post-Phase 6 UI, Fiber & Input Polish (2026-12-14): DONE, approved (`69aa368`, `ee7690a`).**
+  - **Smart-cap fiber-adjusted calories:** `adjustedKcal` / `adjustedKcalPer100g` in
+    `packages/shared/src/nutrients.ts` (applied inside `snapshotNutrients` and UI previews) subtracts up
+    to `4 kcal/g` of non-net carbs down to `fat × 9 + netCarbs × 4 + protein × 4` so keto/high-fiber
+    labels that already exclude fiber are never double-subtracted. Explicit-macro `log_meal` items still
+    store agreed calories verbatim.
+  - **Redesigned Today summary panel + first-class Fiber:** Hero Calories card + 2×2 macro grid
+    (**Fat**, **Net Carbs** with `tot`, **Protein**, **Fiber**) in `apps/web/src/components/Macros.tsx`
+    with range sweet-spot zone meters, clear under / in-range / over status pills, Fiber focus mode on
+    Today, Fiber in `PRIMARY_GOAL_KEYS` (`Settings.tsx`), and Fiber in `QuantitySheet` / `EntrySheet`
+    macro previews.
+  - **10:1 high-protein entry dot:** `isHighProtein` in `packages/shared/src/balance.ts` — green dot
+    shown on Today entry tiles only when `protein * 10 > kcal`, blank otherwise.
+  - **Immediately-editable inputs & `−` / `+` steppers:** iOS-safe auto-select (`selectInputContents`,
+    default `autoSelect = true` on `Field`) + reusable `StepperField` (`ui.tsx`) on food amounts/servings
+    (`FoodPicker`, `EntrySheet`, `Defaults`, `Favorites`), daily goals & height/goal weight (`Settings`),
+    and today's weight (`WeightCard`). Removed `autoFocus` on `QuantitySheet` and added scroll-to-top on
+    mount in `Sheet.tsx` so opening a food on iPhone stays at the top of the sheet.
 - **Next — Phase 7 (Live body weight): READY TO START.**
-  - **Current baseline (2026-12-13):** latest migration is `0022_favorite_meals.sql` (next is `0023_...`),
-    **295 tests passing**, `npm run typecheck` and `npm run build` clean, live production server running
+  - **Current baseline (2026-12-14):** latest migration is `0022_favorite_meals.sql` (next is `0023_...`),
+    **301 tests passing**, `npm run typecheck` and `npm run build` clean, live production server running
     via `BodyTracker-Server` on port 3000 behind `https://body.nickweseman.com`.
   - **Scope for Phase 7:**
     1. Turn `listener/read_body.py` (Etekcity ESF-551 BLE, uses `.\.venv\Scripts\python.exe`) into a
