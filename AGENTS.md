@@ -125,10 +125,18 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     and Meta Muse (pull).
 - **Next — Phase 7 (Live body weight): READY TO START.**
   - **Current baseline (2026-12-13):** latest migration is `0022_favorite_meals.sql` (next is `0023_...`),
-    **295 tests passing**, `npm run typecheck` and `npm run build` clean.
-  - Phase 7 turns `listener/read_body.py` (Etekcity ESF-551 BLE) into a persistent Windows background
-    service / Scheduled Task (`Author: _Nick`) that posts stable weigh-ins (deduplicated, with body
-    composition if available) directly to the local API with `origin = 'scale'`, plus weight trend UI/polish.
+    **295 tests passing**, `npm run typecheck` and `npm run build` clean, live production server running
+    via `BodyTracker-Server` on port 3000 behind `https://body.nickweseman.com`.
+  - **Scope for Phase 7:**
+    1. Turn `listener/read_body.py` (Etekcity ESF-551 BLE, uses `.\.venv\Scripts\python.exe`) into a
+       persistent Windows background service / Scheduled Task (`Author: _Nick`, boot + S4U, auto-reconnect
+       after drops/reboots) that posts stable, deduplicated weigh-ins directly to `http://127.0.0.1:3000`.
+    2. **Scale ingest & `origin = 'scale'`:** note that `originFromClientName` intentionally never returns
+       `'scale'` (enforced by `apps/api/test/origin.test.ts`), so add a dedicated scale-ingest endpoint or
+       device-token path that explicitly records `origin = 'scale'` (plus impedance / body-composition
+       fields & `measured_at` / `stable` flag if extending `weights` with migration `0023_...`).
+    3. Weight trend UI/polish (7-day average, weekly rate, goal progress, body-comp display if present)
+       and confirm PC Bluetooth range from the body scale's usual spot.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
@@ -149,8 +157,9 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`.
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
     `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0022_favorite_meals`),
-    `lib/` (foods, log, planning, sources, usda, fatsecret, off, label, oauth, tokens, dedupe),
-    `routes/` (REST under `/api`, `planning.ts`, `mcp.ts` at `/mcp`, `oauth.ts`).
+    `lib/` (foods, log, meals, planning, weights, sources, usda, fatsecret, off, label, oauth, tokens,
+    dedupe, client-ip),
+    `routes/` (REST under `/api`, `planning.ts`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
   - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Week, Defaults, Favorites, Add,
     NewFood, Foods, Trends, Settings, Login; `components/` including `BarcodeScanner.tsx`,
     `FoodPicker.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
@@ -158,7 +167,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
     against the local Postgres dev DB with throwaway users).
-- `listener/`: Python Bluetooth scripts (Phase 1; the Phase 7 scale service later). Own `requirements.txt`.
+- `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`, `backup-db.ps1`,
+  `install-tasks.ps1`). Logs go to git-ignored `logs/`; nightly dumps go to git-ignored `backups/`.
+- `listener/`: Python Bluetooth scripts (Phase 1; Phase 7 turns `read_body.py` into a persistent scale
+  service). Own `requirements.txt`.
 
 ## Rules from the spec (do not regress)
 - **Macro order is always calories, fat, carbs, protein** — UI, REST, MCP responses, export, everything.
@@ -200,23 +212,23 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   in `.env`); app role and database `calories` (`DATABASE_URL` in `.env`). No pgAdmin.
 - Docker Desktop is installed by the user but NOT used: Postgres runs natively (a Windows service starts
   with the PC; Docker Desktop needs to be running).
-- **Run locally:** `npm run dev:api` (port 3000; reads root `.env`, applies migrations on start) and
-  `npm run dev:web` (Vite on 5173, proxies `/api` to 3000). `.claude/launch.json` has both ("api",
-  "web") for the browser preview. The root `npm run dev` uses `&` and doesn't work in cmd: run the two
-  separately. Production-style: `npm run build`, then run `node --env-file-if-exists=.env apps/api/src/index.ts`
-  with `WEB_DIST` pointing at `apps/web/dist` (serves everything on port 3000).
+- **Production & hosting (live):** `BodyTracker-Server` Windows Scheduled Task runs `scripts/start-server.ps1`
+  (`NODE_ENV=production`, `WEB_DIST=apps/web/dist`, port 3000), exposed at `https://body.nickweseman.com`
+  via Nick's Cloudflare Tunnel (`home-pc` Windows service) + Cloudflare Access (bypasses on `/mcp`,
+  `/.well-known/*`, `/oauth/*`, `/v1/*`).
   **Important:** `@fastify/static` registers `apps/web/dist` files once at startup (`wildcard: false`),
-  so **always restart the port-3000 server after every `npm run build`** or new hashed JS/CSS chunks 404.
-- **Phone testing over Tailscale HTTPS (temporary until Phase 5 Cloudflare Tunnel):** Tailscale Serve
-  proxies `https://nickpc-24.tail930f4f.ts.net:3000/` → `http://127.0.0.1:3000`. Note: Tailscale port 443
-  proxies a separate app on `127.0.0.1:8000` — **do NOT modify or reset Tailscale port 443**.
-  Nick uses the app installed as an iPhone Home Screen PWA (added via Edge; iOS runs it in Safari WebKit).
+  so **always run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-server.ps1`
+  after every `npm run build`** or new hashed JS/CSS chunks 404.
+- **Dev mode:** `npm run dev:api` (port 3000; stop `BodyTracker-Server` first if running dev API) and
+  `npm run dev:web` (Vite on 5173, proxies `/api` to 3000). `.claude/launch.json` has both ("api", "web").
+- **Tailscale note:** Nick now uses `https://body.nickweseman.com` as his iPhone Home Screen PWA (Tailscale
+  bookmark retired). Tailscale port 443 proxies a separate app on `127.0.0.1:8000` — **do NOT modify or
+  reset Tailscale port 443**.
 - **Accounts:** registration needs an invite code; the first is `INVITE_BOOTSTRAP_CODE` in `.env`.
 - Python: native 3.12 at `C:\programs\Python\Python312\python.exe`. The WindowsApps `python.exe` stub
   shadows `python` in PATH, so always call `.\.venv\Scripts\python.exe` (repo-root venv; bleak and
   etekcity-esf551-ble installed from `listener\requirements.txt`).
 - Shells: Claude Code runs Git Bash (forward slashes; `&&` works). Windows PowerShell 5.1 has no `&&`; use `;`.
-- Domain nickweseman.com, DNS moving to Cloudflare (Phase 5).
 
 ## Bluetooth findings (Phase 1, 2026-12-13)
 - `listener/scan.py` finds both scales; `read_body.py` reads the body scale; `read_food.py` decodes the

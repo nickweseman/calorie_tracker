@@ -134,6 +134,18 @@ Any nutrient, including `netCarbsG`, can have a goal. The UI leads with **Net Ca
 Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 g fat, 300 g carbs,
 180 g protein** (calories/fat/carbs as limits, protein a target).
 
+## Body weight & AI access (Phase 6)
+
+- `weights` stores one weigh-in per `(user_id, measured_on)` in `weight_kg` (displayed/entered in **lb** via
+  `kgToLb`/`lbToKg`), tagged with `origin` (`web`, `claude`, `gemini`, `muse`, `api`, `scale`).
+- `apps/api/src/lib/weights.ts` computes 7/14/30-day averages, weekly rate (`projectWeight`), goal progress,
+  and latest scale reading (`origin = 'scale'`), shared across `/api/weights`, MCP (`log_weight`,
+  `get_weight_trend`, `get_latest_scale_reading`), and `/v1/tools/*`.
+- `apps/api/src/lib/meals.ts` powers atomic multi-item `log_meal`: database items snapshot via `snapshotFor`,
+  while explicit-macro items store agreed calories, fat, carbs, protein, and optional details **verbatim**
+  with zero recalculation drift (and `net_carbs_g` computed via `netCarbs`), creating a `one_off` food row
+  only so later grams edits can rescale.
+
 ## Days and units
 
 - Days are America/Chicago: the API forces `process.env.TZ = 'America/Chicago'` at startup (before any
