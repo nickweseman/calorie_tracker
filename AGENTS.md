@@ -188,9 +188,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - **Live test verified (2026-12-14):** connected to Etekcity Nutrition Scale in Bluefy on iPhone via
     1-tap Apple Shortcut (`bluefy://open?url=https://body.nickweseman.com/add`) and streamed live grams.
 - **Next — Phase 9 (Depth): READY TO START.**
-  - Recipes with scaling, reports (daily/weekly/monthly totals & averages vs goals, streaks, charts over
-    7/14/30/90 days), notes on entries and days, CSV/JSON export polish, and checking off remaining VeSync
-    parity items in `SPEC.md`.
+  - Reports (daily/weekly/monthly totals & averages vs goals, streaks, charts over 7/14/30/90 days),
+    notes on entries and days, CSV/JSON export polish, and checking off remaining VeSync parity items in
+    `SPEC.md`. **Scope note (2026-12-14):** Recipes are dropped (never used), and Saved/Favorite meals
+    stay as-is from Phase 4 (no extra screens needed).
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist

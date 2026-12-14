@@ -270,7 +270,7 @@ The app is done when every item is ticked.
 - [x] Custom foods
 - [x] Barcode scanning
 - [ ] AI photo scan of a meal
-- [ ] Saved recipes, with scaling
+- ~~Saved recipes, with scaling~~ *(dropped 2026-12-14 — not used)*
 - [x] Log food for future days
 - [x] Weigh food in grams and get calories and nutrients
 - [ ] Units: g, oz, lb:oz, mL for water and milk
@@ -311,7 +311,7 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day. **Done 2026-12-13:** approved; `log_meal` ("push it" atomic multi-item logging with zero recalculation), `create_food`, `list_meal_slots`, `list_saved_meals`, `log_saved_meal`, `log_weight`, `get_weight_trend`, `get_latest_scale_reading`, custom meal slots & `planned`/`eaten` support, REST API twin (`/v1/tools/:tool` with `X-API-Key` / Bearer + open `/v1/openapi.json`), `CF-Connecting-IP` rate limiting, MCP `2025-11-25` support for Gemini. Verified across Claude (push + pull), Gemini, ChatGPT, and Meta Muse.
 7. **Live body weight.** The phase 1 script becomes a service that posts stable weigh-ins to the app; weight trends. Exit: stepping on the scale shows the weight in the app within seconds, with no phone involved. **Done 2026-12-14:** approved; `0023_scale_weights` schema, `POST /v1/scale/reading` (`origin = 'scale'`, 140–210 lb household filter, 5-min deduplication, impedance/body-comp storage), live auto-refreshing `WeightCard` with `Scale` badge + 7-day avg / weekly rate / goal delta strip, persistent `listener/body_scale_service.py` with offline queue + `BodyTracker-ScaleListener` Windows Scheduled Task (`Author: _Nick`). Verified live from the scale's usual spot (auto-updated on iPhone Trends within seconds).
 8. **Live food scale.** Web Bluetooth directly from the PWA via **Bluefy** on iPhone (no Pi Zero 2 W or ESP32 needed). Grams stream live onto the logging screen and auto-fill the Amount field while food is on the scale. **Done 2026-12-14:** approved; ESN00 BLE decoder in `packages/shared/src/foodScale.ts` (+ 6 unit tests), Web Bluetooth singleton manager in `apps/web/src/lib/foodScale.ts`, live auto-syncing `FoodScalePanel` & header status pill (`FoodScale.tsx`) on Add / QuantitySheet / EntrySheet / Settings with zero clutter in Safari/Edge iOS PWA. Verified live in Bluefy on iPhone (`bluefy://open?url=https://body.nickweseman.com/add` Home Screen shortcut).
-9. **Depth.** Recipes with scaling, saved meals, reports, notes, export. Exit: every VeSync parity item is ticked.
+9. **Depth.** Reports, notes on entries and days, export polish. *(Recipes dropped; saved/favorite meals kept as-is from Phase 4 — no extra screens.)* Exit: remaining VeSync parity items are ticked.
 10. **Extras.** Whole-meal photo scanning in the app (label reading moved to phase 3), Apple Health, second profile, as decided in Open questions.
 
 ## Approved decisions (phase 0, 2026-12-13)
@@ -353,6 +353,9 @@ Full reasoning in `docs/phase-0-plan.md`.
 - **Phase 7 & 8 scale decisions (2026-12-14):**
   - Automatic Bluetooth body-scale readings outside **140–210 lb** are ignored (both in `listener/body_scale_service.py` and in `recordScaleReading` / `POST /v1/scale/reading`) so weigh-ins from other household members are never recorded.
   - For Phase 8 (live food scale), implemented **Web Bluetooth** directly in the web app for **Bluefy** on iPhone (no Pi/ESP32 purchased); positive scale readings live-sync into the Amount field automatically when logging a new food (holding the last weighed weight when food is lifted off the scale, pausing on manual edits with a "Use scale" re-sync button).
+- **Phase 9 scope note (2026-12-14):**
+  - **Drop Recipes** — Nick never uses recipes, so skip recipe building/scaling.
+  - **Keep Saved / Favorite meals as-is** — already built in Phase 4; no extra screens needed.
 
 ## Open questions
 
