@@ -99,10 +99,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - Permanent `https://body.nickweseman.com` via Nick's Cloudflare Tunnel (`home-pc` Windows service →
     `http://localhost:3000`), protected by Cloudflare Access (`nickweseman@yahoo.com`) with bypasses on
     `/mcp`, `/.well-known/*`, `/oauth/*`, and `/v1/*`. `PUBLIC_URL=https://body.nickweseman.com` in `.env`.
-  - Windows Scheduled Tasks (`Author: _Nick`, `scripts/install-tasks.ps1`):
+  - Windows Scheduled Tasks (`Author: _Nick`, `scripts/install-tasks.ps1`, both `MultipleInstancesPolicy=StopExisting` so re-running cleanly replaces any running instance):
     - `BodyTracker-Server`: starts at boot (30 s delay, `LogonType S4U`, restarts on failure), runs
       `scripts/start-server.ps1` (`NODE_ENV=production`, `WEB_DIST=apps/web/dist`, daily logs in `logs/`).
-      Use `scripts/restart-server.ps1` after every `npm run build`.
+      Use `scripts/restart-server.ps1` (or re-run the task) after every `npm run build`.
     - `BodyTracker-Backup`: nightly at 3:15 AM (`LogonType S4U`), runs `scripts/backup-db.ps1`
       (`pg_dump --format=custom --compress=9` into git-ignored `backups/`, retaining 14+ days & 14+ files).
   - iPhone Home Screen PWA moved to `https://body.nickweseman.com` (Tailscale bookmark no longer needed).
