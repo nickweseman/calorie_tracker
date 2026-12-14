@@ -33,3 +33,11 @@ export function balanceOf(m: {
     return 'heavy';
   return 'mixed';
 }
+
+/**
+ * 10:1 protein-density rule for the Today entry dot: true when
+ * `proteinG * 10 > kcal` (at least 10 g protein per 100 kcal).
+ */
+export function isHighProtein(m: { proteinG: number; kcal: number }): boolean {
+  return m.proteinG * 10 > m.kcal;
+}

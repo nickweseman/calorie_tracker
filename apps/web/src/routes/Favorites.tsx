@@ -1,4 +1,5 @@
 import {
+  adjustedKcalPer100g,
   formatAmount,
   netCarbsPer100g,
   round,
@@ -10,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { ApplyFavoriteSheet } from '../components/FavoriteMealSheets.tsx';
-import { Button, Card, Empty, ErrorNote, Field, Spinner } from '../components/ui.tsx';
+import { Button, Card, Empty, ErrorNote, Field, Spinner, StepperField } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useMealSlots, useRecentFoods, useSavedMeals } from '../lib/queries.ts';
 
@@ -44,7 +45,7 @@ function draftFromFood(food: FoodResponse): DraftItem {
     name: food.name,
     brand: food.brand,
     gramsUnknown: byServing,
-    kcal100g: food.kcal100g,
+    kcal100g: adjustedKcalPer100g(food),
     fat100g: food.fat100g,
     carbs100g: food.carbs100g,
     netCarbs100g: netCarbsPer100g(food),
@@ -432,25 +433,24 @@ function FavoriteMealEditor({
                     {Math.round(kcal)} kcal · {round(proteinG, 0)} g pro
                   </p>
                 </div>
-                <div className="flex w-28 items-center gap-1">
-                  <input
+                <div className="w-36 shrink-0">
+                  <StepperField
+                    compact
                     value={item.amount}
-                    inputMode="decimal"
-                    aria-label={`${item.name} amount`}
-                    onChange={(e) =>
+                    step={item.gramsUnknown ? 0.5 : 10}
+                    min={item.gramsUnknown ? 0.5 : 1}
+                    dp={item.gramsUnknown ? 2 : 1}
+                    suffix={item.gramsUnknown ? 'srv' : 'g'}
+                    ariaLabel={`${item.name} amount`}
+                    invalid={!valid}
+                    onChange={(next) =>
                       setItems((prev) =>
                         prev.map((x) =>
-                          x.key === item.key ? { ...x, amount: e.target.value } : x,
+                          x.key === item.key ? { ...x, amount: next } : x,
                         ),
                       )
                     }
-                    className={`bg-raised text-ink nums min-h-9 w-full rounded-lg border px-2 text-right text-[13px] focus:outline-none ${
-                      valid ? 'border-line focus:border-accent' : 'border-danger'
-                    }`}
                   />
-                  <span className="text-faint shrink-0 text-[11px]">
-                    {item.gramsUnknown ? 'srv' : 'g'}
-                  </span>
                 </div>
                 <button
                   type="button"

@@ -10,10 +10,10 @@ import {
 
 /**
  * Which measure the day is currently being read in terms of. Chosen in the
- * summary and applied down the whole screen, so "where is my protein coming
- * from" is answered by the list you are already looking at.
+ * summary and applied down the whole screen, so "where is my protein or fiber
+ * coming from" is answered by the list you are already looking at.
  */
-export type MacroFocus = 'kcal' | 'fatG' | 'netCarbsG' | 'proteinG';
+export type MacroFocus = 'kcal' | 'fatG' | 'netCarbsG' | 'proteinG' | 'fiberG';
 
 export const MACRO_META: Record<
   MacroFocus,
@@ -23,6 +23,7 @@ export const MACRO_META: Record<
   fatG: { label: 'Fat', color: 'var(--color-fat)', unit: 'g' },
   netCarbsG: { label: 'Net carbs', color: 'var(--color-carbs)', unit: 'g' },
   proteinG: { label: 'Protein', color: 'var(--color-protein)', unit: 'g' },
+  fiberG: { label: 'Fiber', color: 'var(--color-fiber)', unit: 'g' },
 };
 
 /**
@@ -80,13 +81,15 @@ export function MacroSplit({
 
 /**
  * Dual-layer progress meter: solid bar for eaten, translucent extension for
- * planned total, plus optional min-bound tick for range goals.
+ * planned total, plus an optional shaded sweet-spot zone (`minMark`..`maxMark`)
+ * for range goals so under / in-range / over is readable at a glance.
  */
 export function Meter({
   eatenFill,
   plannedFill,
   color,
   minMark,
+  maxMark,
   className,
 }: {
   eatenFill: number;
@@ -94,6 +97,8 @@ export function Meter({
   color: string;
   /** Fraction (0..1) where a range goal's minimum sits. */
   minMark?: number | undefined;
+  /** Fraction (0..1) where a range goal's maximum sits (defaults to 1 when minMark is set). */
+  maxMark?: number | undefined;
   className: string;
 }) {
   const eatenClamped = Math.max(0, Math.min(eatenFill, 1));
@@ -101,13 +106,27 @@ export function Meter({
     eatenClamped,
     Math.min(plannedFill ?? eatenFill, 1),
   );
+  const hasZone = minMark !== undefined && minMark > 0 && minMark < 1;
+  const zoneEnd = Math.min(1, Math.max(minMark ?? 0, maxMark ?? 1));
+
   return (
     <span
-      className={`bg-line relative block w-full overflow-hidden rounded-full ${className}`}
+      className={`bg-line/80 relative block w-full overflow-hidden rounded-full ${className}`}
     >
+      {hasZone && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0"
+          style={{
+            left: `${minMark * 100}%`,
+            width: `${Math.max(0, zoneEnd - minMark) * 100}%`,
+            background: 'color-mix(in oklch, var(--color-lean) 24%, transparent)',
+          }}
+        />
+      )}
       {plannedClamped > eatenClamped && (
         <span
-          className="absolute inset-y-0 left-0 block w-full origin-left opacity-35 transition-transform duration-200 ease-(--ease-out)"
+          className="absolute inset-y-0 left-0 block w-full origin-left opacity-40 transition-transform duration-200 ease-(--ease-out)"
           style={{
             transform: `scaleX(${plannedClamped})`,
             background: color,
@@ -121,65 +140,144 @@ export function Meter({
           background: color,
         }}
       />
-      {minMark !== undefined && minMark > 0 && minMark < 1 && (
-        <span
-          aria-hidden
-          className="bg-surface/90 pointer-events-none absolute top-0 bottom-0 w-0.5"
-          style={{ left: `${minMark * 100}%` }}
-        />
+      {hasZone && (
+        <>
+          <span
+            aria-hidden
+            className="bg-ink/60 pointer-events-none absolute top-0 bottom-0 w-0.5"
+            style={{ left: `${minMark * 100}%` }}
+          />
+          {zoneEnd < 0.995 && (
+            <span
+              aria-hidden
+              className="bg-ink/60 pointer-events-none absolute top-0 bottom-0 w-0.5"
+              style={{ left: `${zoneEnd * 100}%` }}
+            />
+          )}
+        </>
       )}
     </span>
   );
 }
 
-export function goalSubtitle(goal: GoalTarget | null): string {
-  if (!goal) return '\u00a0';
+export function goalSubtitle(goal: GoalTarget | null, unit?: string): string {
+  if (!goal) return 'No goal';
+  const u = unit ? ` ${unit}` : '';
   if (goal.kind === 'range' && goal.min !== undefined) {
-    return `${Math.round(goal.min)}–${Math.round(goal.amount)}`;
-  }
-  if (goal.kind === 'target') return `${Math.round(goal.amount)}+`;
-  return `≤ ${Math.round(goal.amount)}`;
-}
-
-/** Compact remaining figure for one macro tile against its goal. */
-function remainingChip(
-  value: number,
-  goal: GoalTarget | null,
-): { text: string; tone: 'muted' | 'danger' | 'ok' } | null {
-  if (!goal) return null;
-  if (goal.kind === 'range' && goal.min !== undefined) {
-    if (value > goal.amount) {
-      return { text: `+${Math.round(value - goal.amount)}`, tone: 'danger' };
-    }
-    if (value < goal.min) {
-      return { text: `${Math.round(goal.min - value)} min`, tone: 'muted' };
-    }
-    return { text: `${Math.round(goal.amount - value)} left`, tone: 'ok' };
+    return `${Math.round(goal.min).toLocaleString('en-US')}–${Math.round(goal.amount).toLocaleString('en-US')}${u}`;
   }
   if (goal.kind === 'target') {
-    const left = Math.round(goal.amount - value);
-    return left > 0
-      ? { text: `${left} to go`, tone: 'muted' }
-      : { text: 'met ✓', tone: 'ok' };
+    return `${Math.round(goal.amount).toLocaleString('en-US')}+${u}`;
   }
-  const left = Math.round(goal.amount - value);
-  return left < 0
-    ? { text: `+${Math.abs(left)}`, tone: 'danger' }
-    : { text: `${left} left`, tone: 'muted' };
+  return `≤ ${Math.round(goal.amount).toLocaleString('en-US')}${u}`;
+}
+
+type StatusTone = 'under' | 'ok' | 'over' | 'muted';
+
+interface GoalStatus {
+  label: string;
+  tone: StatusTone;
 }
 
 /**
- * One macro tile: shows planned, eaten, and remaining side by side with a
- * dual-layer meter towards its limit, target, or range.
+ * Evaluate a planned total against its goal (range, target, or limit).
+ * - Range: clearly distinguishes under-min (warn/amber), in-range (ok/green), over-max (over/red).
+ * - Target (minimum): clearly distinguishes under-target (muted) vs met (ok/green).
+ * - Limit (maximum): under-limit (muted) vs over-limit (over/red).
  */
-function MacroTile({
+function goalStatus(
+  value: number,
+  goal: GoalTarget | null,
+  unit: string,
+  verbose = false,
+): GoalStatus | null {
+  if (!goal) return null;
+  const u = unit === 'kcal' ? (verbose ? ' kcal' : '') : ` ${unit}`;
+  if (goal.kind === 'range' && goal.min !== undefined) {
+    if (value > goal.amount) {
+      const over = Math.round(value - goal.amount).toLocaleString('en-US');
+      return { label: `+${over}${u} over`, tone: 'over' };
+    }
+    if (value < goal.min) {
+      const need = Math.round(goal.min - value).toLocaleString('en-US');
+      return { label: `${need}${u} to min`, tone: 'under' };
+    }
+    const left = Math.round(goal.amount - value).toLocaleString('en-US');
+    return {
+      label: verbose ? `In range · ${left}${u} left` : `In range`,
+      tone: 'ok',
+    };
+  }
+  if (goal.kind === 'target') {
+    const left = Math.round(goal.amount - value);
+    if (left <= 0) return { label: 'Met ✓', tone: 'ok' };
+    return { label: `${left.toLocaleString('en-US')}${u} to go`, tone: 'muted' };
+  }
+  const left = Math.round(goal.amount - value);
+  if (left < 0) {
+    return { label: `+${Math.abs(left).toLocaleString('en-US')}${u} over`, tone: 'over' };
+  }
+  return { label: `${left.toLocaleString('en-US')}${u} left`, tone: 'muted' };
+}
+
+function statusPillClasses(tone: StatusTone): string {
+  switch (tone) {
+    case 'ok':
+      return 'bg-lean/15 text-lean border-lean/30';
+    case 'over':
+      return 'bg-danger/15 text-danger border-danger/35';
+    case 'under':
+      return 'bg-warn/15 text-warn border-warn/30';
+    case 'muted':
+      return 'bg-raised text-muted border-line';
+  }
+}
+
+function barColorFor(tone: StatusTone | undefined, baseColor: string, forceOver?: boolean): string {
+  if (forceOver || tone === 'over') return 'var(--color-danger)';
+  if (tone === 'ok') return 'var(--color-lean)';
+  return baseColor;
+}
+
+/**
+ * Compute track scale & range markers so range goals leave ~15% headroom on
+ * the right to make exceeding the upper bound visually obvious.
+ */
+function meterGeometry(
+  eaten: number,
+  planned: number,
+  goal: GoalTarget | null,
+  fallbackScale: number,
+) {
+  if (goal?.kind === 'range' && goal.min !== undefined && goal.amount > 0) {
+    const trackMax = Math.max(goal.amount * 1.15, planned, 1);
+    return {
+      eatenFill: eaten / trackMax,
+      plannedFill: planned / trackMax,
+      minMark: goal.min / trackMax,
+      maxMark: goal.amount / trackMax,
+    };
+  }
+  const trackMax = Math.max(goal?.amount ?? fallbackScale, planned, 1);
+  return {
+    eatenFill: eaten / trackMax,
+    plannedFill: planned / trackMax,
+    minMark: undefined,
+    maxMark: undefined,
+  };
+}
+
+/**
+ * One macro card in the 2×2 grid: big bold total, clear range/target status
+ * badge, dual-layer zone bar, and eaten/planned split only when they differ.
+ */
+function MacroCard({
   label,
   eaten,
   planned,
   goal,
-  scale,
+  fallbackScale,
   color,
-  over: overGiven,
   unit = 'g',
   note,
   selected,
@@ -189,21 +287,19 @@ function MacroTile({
   eaten: number;
   planned: number;
   goal: GoalTarget | null;
-  scale: number;
+  fallbackScale: number;
   color: string;
-  over?: boolean;
   unit?: string;
   note?: string | undefined;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const capped = goal?.kind === 'limit' || goal?.kind === 'range';
-  const over = overGiven ?? (Boolean(capped) && goal !== null && planned > goal.amount);
-  const minMark =
-    goal?.kind === 'range' && goal.min !== undefined && scale > 0
-      ? goal.min / scale
-      : undefined;
-  const rem = remainingChip(planned, goal);
+  const status = goalStatus(planned, goal, unit);
+  const geom = meterGeometry(eaten, planned, goal, fallbackScale);
+  const barColor = barColorFor(status?.tone, color);
+  const planRounded = Math.round(planned);
+  const eatenRounded = Math.round(eaten);
+  const splitDiff = planRounded !== eatenRounded;
 
   return (
     <button
@@ -211,66 +307,80 @@ function MacroTile({
       onClick={onSelect}
       aria-pressed={selected}
       aria-label={
-        `${label}: eaten ${round(eaten)} ${unit}, planned ${round(planned)} ${unit}` +
-        (goal ? `, goal ${goalSubtitle(goal)} ${unit}` : '') +
-        (rem ? `, ${rem.text}` : '') +
+        `${label}: ${planRounded} ${unit}` +
+        (splitDiff ? ` (${eatenRounded} ${unit} eaten)` : '') +
+        (goal ? `, goal ${goalSubtitle(goal, unit)}` : '') +
+        (status ? `, ${status.label}` : '') +
         (note ? `, ${note}` : '')
       }
-      className={`press min-w-0 rounded-xl px-1.5 py-2 text-left ${
-        selected ? 'bg-raised' : ''
+      className={`press min-w-0 rounded-2xl border p-3 text-left transition-colors ${
+        selected
+          ? 'border-accent/60 bg-raised'
+          : 'border-line/60 bg-surface/60 active:bg-raised'
       }`}
     >
-      <span
-        className={`block truncate text-[12px] font-medium ${selected ? 'text-ink' : 'text-muted'}`}
-      >
-        {label}
-      </span>
-      <span className="figure text-faint mb-1.5 block truncate text-[10px]">
-        {goalSubtitle(goal)}
-      </span>
-      <Meter
-        eatenFill={scale > 0 ? eaten / scale : 0}
-        plannedFill={scale > 0 ? planned / scale : 0}
-        color={over ? 'var(--color-danger)' : color}
-        minMark={minMark}
-        className="mb-2 h-1.5"
-      />
-      <div className="figure space-y-0.5 text-[11px] leading-tight">
-        <div className="flex items-baseline justify-between gap-1">
-          <span className="text-faint text-[10px]">Plan</span>
-          <span className={`font-semibold ${over ? 'text-danger' : 'text-ink'}`}>
-            {Math.round(planned)}
+      <div className="mb-1 flex items-center justify-between gap-1.5">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            aria-hidden
+            className="size-2 shrink-0 rounded-full"
+            style={{ background: color }}
+          />
+          <span
+            className={`truncate text-[12px] font-semibold ${
+              selected ? 'text-ink' : 'text-muted'
+            }`}
+          >
+            {label}
           </span>
-        </div>
-        <div className="flex items-baseline justify-between gap-1">
-          <span className="text-faint text-[10px]">Eaten</span>
-          <span className="text-muted">{Math.round(eaten)}</span>
-        </div>
-        {rem && (
-          <div className="flex items-baseline justify-between gap-1">
-            <span className="text-faint text-[10px]">Left</span>
-            <span
-              className={`truncate text-[10px] font-medium ${
-                rem.tone === 'danger'
-                  ? 'text-danger'
-                  : rem.tone === 'ok'
-                    ? 'text-accent'
-                    : 'text-muted'
-              }`}
-            >
-              {rem.text}
-            </span>
-          </div>
+        </span>
+        {goal && (
+          <span className="figure text-faint shrink-0 text-[10px]">
+            {goalSubtitle(goal)}
+          </span>
         )}
       </div>
-      {note && (
-        <span className="figure text-faint mt-1 block truncate text-[10px]">{note}</span>
+
+      <div className="mb-2 flex items-baseline justify-between gap-1.5">
+        <span
+          className={`figure text-[21px] leading-none font-bold ${
+            status?.tone === 'over' ? 'text-danger' : 'text-ink'
+          }`}
+        >
+          {planRounded.toLocaleString('en-US')}
+          <span className="text-faint ml-0.5 text-[11px] font-normal">{unit}</span>
+        </span>
+        {status && (
+          <span
+            className={`figure shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium ${statusPillClasses(status.tone)}`}
+          >
+            {status.label}
+          </span>
+        )}
+      </div>
+
+      <Meter
+        eatenFill={geom.eatenFill}
+        plannedFill={geom.plannedFill}
+        color={barColor}
+        minMark={geom.minMark}
+        maxMark={geom.maxMark}
+        className="h-2"
+      />
+
+      {(splitDiff || note) && (
+        <div className="figure text-faint mt-1.5 flex items-center justify-between gap-1 text-[10px] leading-tight">
+          <span className="truncate">
+            {splitDiff ? `Eaten ${eatenRounded} ${unit}` : '\u00a0'}
+          </span>
+          {note && <span className="shrink-0">{note}</span>}
+        </div>
       )}
     </button>
   );
 }
 
-const MACROS = ['fatG', 'netCarbsG', 'proteinG'] as const;
+const GRID_MACROS = ['fatG', 'netCarbsG', 'proteinG', 'fiberG'] as const;
 
 type MacroTotalsBag = {
   kcal: number;
@@ -278,11 +388,13 @@ type MacroTotalsBag = {
   carbsG: number;
   proteinG: number;
   netCarbsG: number;
+  fiberG?: number | null | undefined;
 } & Partial<Record<NutrientKey, number | null>>;
 
 /**
- * Calories, fat, net carbs (with total carbs underneath) and protein, side by
- * side on one line, showing planned, eaten, and remaining for each macro.
+ * Option B summary panel: full-width Hero Calories card on top + 2×2 grid of
+ * Fat, Net Carbs (with total carbs), Protein, and Fiber underneath.
+ * Canonical order: Calories, Fat, Net Carbs, Protein, Fiber.
  */
 export function DaySummary({
   totals,
@@ -306,15 +418,18 @@ export function DaySummary({
 
   const kcalPlan = Math.round(planned.kcal);
   const kcalEaten = Math.round(eaten.kcal);
+  const kcalSplitDiff = kcalPlan !== kcalEaten;
   const targets = goal?.targets ?? {};
   const left = goalRemaining(targets, planned);
   const kcalGoal = targets.kcal ?? null;
-  const target = kcalGoal?.amount ?? null;
-  const remaining = target === null ? null : Math.round(target - kcalPlan);
+  const kcalStatus = goalStatus(kcalPlan, kcalGoal, 'kcal', true);
   const overGoal =
     (kcalGoal?.kind === 'limit' || kcalGoal?.kind === 'range') &&
-    target !== null &&
-    kcalPlan > target;
+    kcalGoal !== null &&
+    kcalPlan > kcalGoal.amount;
+  const overMaintenance = maintenance !== null && kcalPlan > maintenance;
+  const alarmed = maintenance === null ? overGoal : overMaintenance;
+  const kcalGeom = meterGeometry(kcalEaten, kcalPlan, kcalGoal, Math.max(kcalPlan, 2000));
 
   const carbGoal = targets.netCarbsG ?? targets.carbsG ?? null;
   const usedCarbsFallback = !targets.netCarbsG && Boolean(targets.carbsG);
@@ -323,77 +438,130 @@ export function DaySummary({
     'fatG',
     'netCarbsG',
     'proteinG',
+    'fiberG',
     ...(usedCarbsFallback ? (['carbsG'] as const) : []),
   ]);
   const others = NUTRIENTS.filter((n) => targets[n.key] && !shownOnTiles.has(n.key));
-  const overMaintenance = maintenance !== null && kcalPlan > maintenance;
-  const alarmed = maintenance === null ? overGoal : overMaintenance;
 
-  const macroGoals: Record<(typeof MACROS)[number], GoalTarget | null> = {
+  const macroGoals: Record<(typeof GRID_MACROS)[number], GoalTarget | null> = {
     fatG: targets.fatG ?? null,
     netCarbsG: carbGoal,
     proteinG: targets.proteinG ?? null,
+    fiberG: targets.fiberG ?? null,
   };
 
+  const maxMacroFallback = Math.max(
+    planned.fatG,
+    planned.netCarbsG,
+    planned.proteinG,
+    planned.fiberG ?? 0,
+    1,
+  );
+
   return (
-    <div className="space-y-1.5">
-      {kcalGoal && remaining !== null && (
-        <p className="figure flex flex-wrap items-baseline justify-between gap-x-3 text-[12px]">
-          <span className="text-faint text-[11px]">
-            {kcalPlan !== kcalEaten
-              ? `${kcalEaten} eaten · ${kcalPlan} planned`
-              : `${kcalEaten} kcal eaten`}
-          </span>
-          <span className={alarmed ? 'text-danger font-medium' : 'text-muted font-medium'}>
-            {kcalGoal.kind === 'range' && kcalGoal.min !== undefined
-              ? kcalPlan < kcalGoal.min
-                ? `${Math.round(kcalGoal.min - kcalPlan)} kcal to min`
-                : kcalPlan > kcalGoal.amount
-                  ? `${Math.round(kcalPlan - kcalGoal.amount)} over max`
-                  : `In range · ${remaining} left`
-              : kcalGoal.kind === 'target'
-                ? remaining > 0
-                  ? `${remaining} kcal to go`
-                  : 'Calorie target reached'
-                : remaining < 0
-                  ? `${Math.abs(remaining)} over goal`
-                  : `${remaining} kcal left`}
-          </span>
-          {overGoal && maintenance !== null && (
-            <span className={`w-full text-right text-[11px] ${overMaintenance ? 'text-danger' : 'text-faint'}`}>
-              {overMaintenance
-                ? `${kcalPlan - maintenance} over maintenance`
-                : `${maintenance - kcalPlan} under maintenance`}
+    <div className="space-y-2.5">
+      {/* Hero Calories card */}
+      <button
+        type="button"
+        onClick={() => onFocus('kcal')}
+        aria-pressed={focus === 'kcal'}
+        aria-label={
+          `Calories: ${kcalPlan} kcal` +
+          (kcalSplitDiff ? ` (${kcalEaten} kcal eaten)` : '') +
+          (kcalGoal ? `, goal ${goalSubtitle(kcalGoal, 'kcal')}` : '') +
+          (kcalStatus ? `, ${kcalStatus.label}` : '')
+        }
+        className={`press block w-full rounded-2xl border p-3.5 text-left transition-colors ${
+          focus === 'kcal'
+            ? 'border-accent/60 bg-raised'
+            : 'border-line/60 bg-surface/60 active:bg-raised'
+        }`}
+      >
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div>
+            <span className="text-muted flex items-center gap-1.5 text-[11px] font-semibold tracking-wide uppercase">
+              <span
+                aria-hidden
+                className="size-2 rounded-full"
+                style={{ background: MACRO_META.kcal.color }}
+              />
+              Calories
             </span>
-          )}
-        </p>
-      )}
-      <div className="-mx-1.5 grid grid-cols-4 gap-1">
-        <MacroTile
-          label="Calories"
-          eaten={kcalEaten}
-          planned={kcalPlan}
-          goal={kcalGoal}
-          scale={target ?? Math.max(kcalPlan, 1)}
-          color="var(--color-mark)"
-          over={alarmed}
-          unit="kcal"
-          selected={focus === 'kcal'}
-          onSelect={() => onFocus('kcal')}
+            <div className="figure mt-1 flex items-baseline gap-1.5">
+              <span
+                className={`text-[30px] leading-none font-bold ${
+                  alarmed || kcalStatus?.tone === 'over' ? 'text-danger' : 'text-ink'
+                }`}
+              >
+                {kcalPlan.toLocaleString('en-US')}
+              </span>
+              <span className="text-faint text-[13px]">kcal</span>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            {kcalStatus && (
+              <span
+                className={`figure rounded-full border px-2.5 py-1 text-[11px] leading-none font-semibold ${statusPillClasses(alarmed ? 'over' : kcalStatus.tone)}`}
+              >
+                {kcalStatus.label}
+              </span>
+            )}
+            {kcalGoal && (
+              <span className="figure text-faint text-[11px]">
+                Goal {goalSubtitle(kcalGoal, 'kcal')}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <Meter
+          eatenFill={kcalGeom.eatenFill}
+          plannedFill={kcalGeom.plannedFill}
+          color={barColorFor(kcalStatus?.tone, MACRO_META.kcal.color, alarmed)}
+          minMark={kcalGeom.minMark}
+          maxMark={kcalGeom.maxMark}
+          className="h-2.5"
         />
-        {MACROS.map((key) => {
+
+        {(kcalSplitDiff || (overGoal && maintenance !== null)) && (
+          <div className="figure mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+            {kcalSplitDiff && (
+              <span className="text-faint">
+                Eaten {kcalEaten.toLocaleString('en-US')} · Planned{' '}
+                {kcalPlan.toLocaleString('en-US')}
+              </span>
+            )}
+            {overGoal && maintenance !== null && (
+              <span className={`ml-auto ${overMaintenance ? 'text-danger' : 'text-faint'}`}>
+                {overMaintenance
+                  ? `${(kcalPlan - maintenance).toLocaleString('en-US')} over maintenance`
+                  : `${(maintenance - kcalPlan).toLocaleString('en-US')} under maintenance`}
+              </span>
+            )}
+          </div>
+        )}
+      </button>
+
+      {/* 2×2 Macro Grid: Fat, Net Carbs, Protein, Fiber */}
+      <div className="grid grid-cols-2 gap-2">
+        {GRID_MACROS.map((key) => {
           const g = macroGoals[key];
+          const plannedVal = planned[key] ?? 0;
+          const eatenVal = eaten[key] ?? 0;
           return (
-            <MacroTile
+            <MacroCard
               key={key}
               label={MACRO_META[key].label}
-              eaten={eaten[key]}
-              planned={planned[key]}
+              eaten={eatenVal}
+              planned={plannedVal}
               goal={g}
-              scale={g?.amount ?? Math.max(...MACROS.map((k) => planned[k]), 1)}
+              fallbackScale={key === 'fiberG' ? Math.max(plannedVal, 30) : maxMacroFallback}
               color={MACRO_META[key].color}
               note={
-                key === 'netCarbsG' ? `tot ${Math.round(planned.carbsG)} g` : undefined
+                key === 'netCarbsG'
+                  ? `tot ${Math.round(planned.carbsG)} g`
+                  : undefined
               }
               selected={focus === key}
               onSelect={() => onFocus(key)}
@@ -401,8 +569,10 @@ export function DaySummary({
           );
         })}
       </div>
+
+      {/* Any extra nutrient goals (sodium, added sugars, etc.) */}
       {others.length > 0 && (
-        <p className="figure text-faint flex flex-wrap gap-x-3 text-[11px]">
+        <p className="figure text-faint flex flex-wrap gap-x-3 pt-0.5 text-[11px]">
           {others.map((n) => {
             const t = targets[n.key]!;
             const val = planned[n.key] ?? 0;

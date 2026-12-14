@@ -101,7 +101,7 @@ describe('logging against the database', { skip }, () => {
     });
     assert.equal(logged.statusCode, 200, logged.body);
     const entry = logged.json();
-    assert.equal(entry.kcal, 175);
+    assert.equal(entry.kcal, 154); // smart-cap adjusted: (15*9 + 10*4 + 33*4) / 2 = 153.5 -> 154
     assert.equal(entry.fiberG, 10);
     assert.equal(entry.sodiumMg, 200);
     assert.equal(entry.netCarbsG, 5); // (40 - 20 - 10 x 1) / 2
@@ -117,7 +117,7 @@ describe('logging against the database', { skip }, () => {
     const day = (await call('GET', `/api/log?date=${today}`)).json();
     const snackSlot = day.slots.find((s: { slug: string | null }) => s.slug === 'snack');
     const after = snackSlot.entries.find((e: { id: string }) => e.id === entry.id);
-    assert.equal(after.kcal, 175, 'past entries keep their snapshot');
+    assert.equal(after.kcal, 154, 'past entries keep their snapshot');
     assert.equal(after.fiberG, 10);
     assert.equal(after.netCarbsG, 5);
 
@@ -125,7 +125,7 @@ describe('logging against the database', { skip }, () => {
     const moved = (
       await call('PATCH', `/api/log/${entry.id}`, { meal: 'lunch' })
     ).json();
-    assert.equal(moved.kcal, 175);
+    assert.equal(moved.kcal, 154);
     const regrammed = (
       await call('PATCH', `/api/log/${entry.id}`, { grams: 100 })
     ).json();

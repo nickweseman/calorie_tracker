@@ -1,5 +1,6 @@
 import {
   addDays,
+  adjustedKcalPer100g,
   netCarbsPer100g,
   originLabel,
   round,
@@ -10,7 +11,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Sheet } from './Sheet.tsx';
-import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, Toggle } from './ui.tsx';
+import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Toggle } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { removeEntry } from '../lib/pendingRemoval.ts';
 import { useLogMutations, useMealSlots } from '../lib/queries.ts';
@@ -159,12 +160,15 @@ export function EntrySheet({
           </div>
         </fieldset>
 
-        <Field
+        <StepperField
           label={byServing ? 'Servings' : 'Amount'}
           value={grams}
-          onChange={(e) => changeGrams(e.target.value)}
+          onChange={changeGrams}
+          step={byServing ? 0.5 : 10}
+          min={byServing ? 0.5 : 1}
+          dp={byServing ? 2 : 1}
           inputMode="decimal"
-          suffix={byServing ? (typedValue === 1 ? 'serving' : 'servings') : 'g'}
+          suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
           invalid={grams !== '' && !valid}
         />
 
@@ -244,24 +248,30 @@ export function EntrySheet({
         </div>
 
         {food.data && (
-          <dl className="bg-surface figure grid grid-cols-4 gap-2 rounded-xl p-3 text-center">
+          <dl className="bg-surface figure grid grid-cols-5 gap-1 rounded-xl p-3 text-center">
             {(
               [
-                ['kcal', Math.round(food.data.kcal100g * factor)],
-                ['fat', round(food.data.fat100g * factor)],
+                ['kcal', String(Math.round(adjustedKcalPer100g(food.data) * factor))],
+                ['fat', String(round(food.data.fat100g * factor))],
                 [
-                  'net carbs',
-                  round(netCarbsPer100g(food.data) * factor),
-                  round(food.data.carbs100g * factor),
+                  'net c.',
+                  String(round(netCarbsPer100g(food.data) * factor)),
+                  `tot ${round(food.data.carbs100g * factor)}`,
                 ],
-                ['protein', round(food.data.protein100g * factor)],
-              ] as const
-            ).map(([label, v, tot]) => (
+                ['pro', String(round(food.data.protein100g * factor))],
+                [
+                  'fiber',
+                  food.data.fiber100g === null
+                    ? '—'
+                    : String(round(food.data.fiber100g * factor)),
+                ],
+              ] as readonly (readonly [string, string, string?])[]
+            ).map(([label, v, sub]) => (
               <div key={label}>
                 <dt className="text-faint text-[11px]">{label}</dt>
                 <dd className="text-ink text-sm font-medium">{v}</dd>
-                {tot !== undefined && (
-                  <dd className="text-faint text-[10px]">tot {tot}</dd>
+                {sub !== undefined && (
+                  <dd className="text-faint text-[10px]">{sub}</dd>
                 )}
               </div>
             ))}

@@ -345,6 +345,11 @@ Full reasoning in `docs/phase-0-plan.md`.
   - REST API at `POST /v1/tools/:tool` requires `X-API-Key` or `Authorization: Bearer` (secret phrase or OAuth token); `GET /v1/openapi.json` stays publicly readable (no user data, only schema) so custom connectors like Meta Muse can import it before auth.
   - Failed-auth rate limiting reads `CF-Connecting-IP` when the peer is loopback (Cloudflare Tunnel).
   - MCP supports protocol version `2025-11-25` (required by Gemini) alongside `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+- **Today UI, fiber & input polish (2026-12-14):**
+  - Fiber is a first-class nutrient on the Today screen (Hero Calories + 2×2 macro grid: Fat, Net Carbs, Protein, Fiber) and in Settings → Daily goal, with range sweet-spot zone meters and clear under / in-range / over status pills.
+  - Smart-cap fiber-adjusted calories (`adjustedKcal`): subtracts up to `4 kcal/g` of non-net carbs down to `fat × 9 + netCarbs × 4 + protein × 4` so keto labels that already exclude fiber are never double-subtracted.
+  - Entry dot simplified to a green high-protein indicator only when `protein * 10 > kcal` (blank otherwise).
+  - All inputs auto-select on focus/tap (iOS-safe), with `−` / `+` stepper controls on numeric fields (amounts, servings, goals, weight, height).
 
 ## Open questions
 

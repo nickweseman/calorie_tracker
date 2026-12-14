@@ -1,7 +1,7 @@
 import {
   addDays,
-  balanceOf,
   formatAmount,
+  isHighProtein,
   round,
   type DaySlotResponse,
   type LogEntryResponse,
@@ -302,14 +302,14 @@ export function Today() {
                 const entries = slot.entries;
                 const meta = MACRO_META[focus];
                 const total = round(
-                  entries.reduce((a, e) => a + e[focus], 0),
+                  entries.reduce((a, e) => a + (e[focus] ?? 0), 0),
                   focus === 'kcal' ? 0 : 1,
                 );
                 const plannedCount = entries.filter((e) => e.status === 'planned').length;
                 const eatenTotal = round(
                   entries
                     .filter((e) => e.status === 'eaten')
-                    .reduce((a, e) => a + e[focus], 0),
+                    .reduce((a, e) => a + (e[focus] ?? 0), 0),
                   focus === 'kcal' ? 0 : 1,
                 );
                 const targeted =
@@ -709,8 +709,14 @@ function EntryTile({
               className="figure shrink-0 text-[12px]"
               style={{ color: focus === 'kcal' ? 'var(--color-muted)' : meta.color }}
             >
-              {round(entry[focus], focus === 'kcal' ? 0 : 1)}
-              <span className="text-faint text-[10px]"> {meta.unit}</span>
+              {entry[focus] === null ? (
+                <span className="text-faint">?</span>
+              ) : (
+                <>
+                  {round(entry[focus], focus === 'kcal' ? 0 : 1)}
+                  <span className="text-faint text-[10px]"> {meta.unit}</span>
+                </>
+              )}
               {focus === 'netCarbsG' && (
                 <span className="text-faint text-[10px]">
                   {' '}
@@ -740,21 +746,16 @@ function EntryTile({
   );
 }
 
-const BALANCE = {
-  lean: { color: 'var(--color-lean)', label: 'Protein-led' },
-  mixed: { color: 'var(--color-faint)', label: 'Mixed' },
-  heavy: { color: 'var(--color-danger)', label: 'Mostly fat or carbs' },
-} as const;
-
 function BalanceDot({ entry }: { entry: LogEntryResponse }) {
-  const { color, label } = BALANCE[balanceOf(entry)];
+  if (!isHighProtein(entry)) return null;
+  const label = 'High protein (10+ g per 100 kcal)';
   return (
     <span
       role="img"
       aria-label={label}
       title={label}
       className="size-1.5 shrink-0 rounded-full"
-      style={{ background: color }}
+      style={{ background: 'var(--color-lean)' }}
     />
   );
 }

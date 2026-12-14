@@ -73,6 +73,7 @@
   --color-protein: oklch(0.55 0.17 290);
   --color-carbs: oklch(0.66 0.15 65);
   --color-fat: oklch(0.58 0.18 5);
+  --color-fiber: oklch(0.68 0.14 155);
 
   /* What a food is marked as, each its own hue: clear of the accent, the four
      data colours and danger, so none reads as one of those. */
@@ -81,8 +82,9 @@
   --color-one-off: oklch(0.8 0.13 48);
   --color-hidden: oklch(0.78 0.12 325);
 
-  /* The dot beside an entry whose calories are mostly protein. */
+  /* The dot beside a high-protein entry (protein * 10 > kcal) and in-range/met state. */
   --color-lean: oklch(0.78 0.15 150);
+  --color-warn: oklch(0.8 0.13 80);
 
   --color-danger: oklch(0.7 0.17 22);
 

@@ -1,4 +1,5 @@
 import {
+  adjustedKcalPer100g,
   guessFoods,
   matchFoods,
   netCarbsPer100g,
@@ -29,7 +30,7 @@ import { ApplyFavoriteSheet } from './FavoriteMealSheets.tsx';
 import { Sheet } from './Sheet.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
-import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner } from './ui.tsx';
+import { Button, Empty, ErrorNote, EstimatedMark, Spinner, StepperField, selectInputContents } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
 import { AddPlate, SEGMENT, WeighList } from './WeighIn.tsx';
 import { api, ApiError } from '../lib/api.ts';
@@ -878,18 +879,18 @@ function QuantitySheet({
             </button>
           </div>
         )}
-        <Field
+        <StepperField
           label={byServing ? 'Servings' : 'Amount'}
           value={grams}
-          onChange={(e) => {
-            setGrams(e.target.value);
+          onChange={(next) => {
+            setGrams(next);
             setPortion(null);
           }}
-          // Selected rather than cleared, so the number is still there to
-          // nudge up or down from, while typing replaces it outright.
-          autoSelect
+          step={byServing ? 0.5 : 10}
+          min={byServing ? 0.5 : 1}
+          dp={byServing ? 2 : 1}
           inputMode="decimal"
-          suffix={byServing ? (typedValue === 1 ? 'serving' : 'servings') : 'g'}
+          suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
           autoFocus
           invalid={grams !== '' && !valid}
         />
@@ -941,7 +942,7 @@ function QuantitySheet({
                   <input
                     value={portion.count}
                     onChange={(e) => setCount(e.target.value)}
-                    onFocus={(e) => e.target.select()}
+                    onFocus={(e) => selectInputContents(e.currentTarget)}
                     inputMode="decimal"
                     aria-label={`Number of ${s.label}`}
                     aria-invalid={!(counted > 0) || undefined}
@@ -984,20 +985,28 @@ function QuantitySheet({
                 ? `In ${round(counted)} × ${serving.label} · ${round(value)} g`
                 : `In ${formatAmount(value, byServing)}`}
           </p>
-          <dl className="figure grid grid-cols-4 gap-2 text-center">
+          <dl className="figure grid grid-cols-5 gap-1 text-center">
             {(
               [
-                ['kcal', Math.round(food.kcal100g * factor)],
-                ['fat', round(food.fat100g * factor)],
-                ['carbs', round(food.carbs100g * factor), round(netCarbsPer100g(food) * factor)],
-                ['protein', round(food.protein100g * factor)],
-              ] as const
-            ).map(([label, v, net]) => (
+                ['kcal', String(Math.round(adjustedKcalPer100g(food) * factor))],
+                ['fat', String(round(food.fat100g * factor))],
+                [
+                  'net c.',
+                  String(round(netCarbsPer100g(food) * factor)),
+                  `tot ${round(food.carbs100g * factor)}`,
+                ],
+                ['pro', String(round(food.protein100g * factor))],
+                [
+                  'fiber',
+                  food.fiber100g === null ? '—' : String(round(food.fiber100g * factor)),
+                ],
+              ] as readonly (readonly [string, string, string?])[]
+            ).map(([label, v, sub]) => (
               <div key={label}>
                 <dt className="text-faint text-[11px]">{label}</dt>
                 <dd className="text-ink text-sm font-medium">{v}</dd>
-                {net !== undefined && (
-                  <dd className="text-faint text-[10px]">net {net}</dd>
+                {sub !== undefined && (
+                  <dd className="text-faint text-[10px]">{sub}</dd>
                 )}
               </div>
             ))}
@@ -1007,9 +1016,10 @@ function QuantitySheet({
               tell whether 297 kcal is the food or the portion. */}
           <p className="text-faint nums border-line border-t pt-2 text-center text-[11px]">
             {byServing ? 'Per serving (weight unknown)' : 'Per 100 g'}:{' '}
-            {Math.round(food.kcal100g)} kcal · {round(food.fat100g)} g fat ·{' '}
-            {round(food.carbs100g)} g carbs (net {round(netCarbsPer100g(food))} g) ·{' '}
+            {Math.round(adjustedKcalPer100g(food))} kcal · {round(food.fat100g)} g fat ·{' '}
+            {round(netCarbsPer100g(food))} g net carbs (tot {round(food.carbs100g)} g) ·{' '}
             {round(food.protein100g)} g protein
+            {food.fiber100g !== null ? ` · ${round(food.fiber100g)} g fiber` : ''}
             {food.estimated && (
               <>
                 <br />

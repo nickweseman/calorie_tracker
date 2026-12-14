@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import { round } from '@eats/shared';
 
 const cx = (...parts: (string | false | null | undefined)[]) =>
   parts.filter(Boolean).join(' ');
@@ -232,12 +233,61 @@ export function Toggle({
   );
 }
 
+const NON_SELECTABLE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range', 'file', 'checkbox', 'radio']);
+
+/**
+ * Reliably select all text in an <input>, including on iOS Safari / WebKit
+ * where a tap often places the caret after the focus event fires.
+ */
+export function selectInputContents(el: HTMLInputElement) {
+  if (NON_SELECTABLE_TYPES.has(el.type)) return;
+  const selectAll = () => {
+    if (document.activeElement !== el) return;
+    try {
+      el.setSelectionRange(0, el.value.length);
+    } catch {
+      el.select();
+    }
+  };
+  selectAll();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(selectAll);
+  }
+}
+
+/**
+ * Event props that make any raw <input> immediately ready to overwrite on
+ * tap/focus (both desktop mouse click and iPhone touch).
+ */
+export function useAutoSelect(enabled = true) {
+  const justFocused = useRef(false);
+  return {
+    onFocus: (e: React.FocusEvent<HTMLInputElement>) => {
+      if (!enabled) return;
+      justFocused.current = true;
+      selectInputContents(e.currentTarget);
+    },
+    onMouseUp: (e: React.MouseEvent<HTMLInputElement>) => {
+      if (!enabled || !justFocused.current) return;
+      justFocused.current = false;
+      // Prevent the mouseup from collapsing the selection placed on focus.
+      if (e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
+        e.preventDefault();
+        selectInputContents(e.currentTarget);
+      }
+    },
+    onBlur: () => {
+      justFocused.current = false;
+    },
+  };
+}
+
 export function Field({
   label,
   hint,
   suffix,
   invalid,
-  autoSelect,
+  autoSelect = true,
   className,
   ...props
 }: InputHTMLAttributes<HTMLInputElement> & {
@@ -245,7 +295,7 @@ export function Field({
   hint?: string;
   suffix?: string;
   invalid?: boolean;
-  /** Highlight the current value on focus, so typing replaces it. */
+  /** Highlight the current value on focus so typing replaces it (default true). */
   autoSelect?: boolean;
 }) {
   // Explicit association rather than relying on the wrapping <label>: with the
@@ -254,16 +304,18 @@ export function Field({
   const id = useId();
   const hintId = `${id}-hint`;
   const ref = useRef<HTMLInputElement>(null);
+  const canSelect = autoSelect && !NON_SELECTABLE_TYPES.has(props.type ?? 'text');
+  const selectHandlers = useAutoSelect(canSelect);
 
   // autoFocus focuses the input while React is still committing, which is
   // before the delegated focus listener exists -- so an onFocus handler never
   // sees that first focus and the value sits there unselected. Select it here
   // instead, and let onFocus cover every later tap.
   useEffect(() => {
-    if (!autoSelect) return;
+    if (!canSelect) return;
     const el = ref.current;
-    if (el && document.activeElement === el) el.select();
-  }, [autoSelect]);
+    if (el && document.activeElement === el) selectInputContents(el);
+  }, [canSelect]);
 
   return (
     <div className="block">
@@ -276,8 +328,16 @@ export function Field({
           ref={ref}
           id={id}
           onFocus={(e) => {
-            if (autoSelect) e.target.select();
+            selectHandlers.onFocus(e);
             props.onFocus?.(e);
+          }}
+          onMouseUp={(e) => {
+            selectHandlers.onMouseUp(e);
+            props.onMouseUp?.(e);
+          }}
+          onBlur={(e) => {
+            selectHandlers.onBlur();
+            props.onBlur?.(e);
           }}
           aria-invalid={invalid || undefined}
           aria-describedby={hint ? hintId : undefined}
@@ -295,6 +355,146 @@ export function Field({
           </span>
         )}
       </span>
+      {hint && (
+        <span id={hintId} className="text-faint mt-1 block text-xs">
+          {hint}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Numeric field with large − and + stepper buttons flanking an auto-selecting
+ * numeric input. Preferred over bare text inputs wherever a number can be
+ * nudged up or down.
+ */
+export function StepperField({
+  label,
+  value,
+  onChange,
+  step = 1,
+  min = 0,
+  max,
+  dp = 1,
+  suffix,
+  hint,
+  invalid,
+  autoFocus,
+  inputMode = 'decimal',
+  placeholder,
+  ariaLabel,
+  compact = false,
+}: {
+  label?: string;
+  value: string;
+  onChange: (next: string) => void;
+  step?: number;
+  min?: number;
+  max?: number;
+  dp?: number;
+  suffix?: string;
+  hint?: string;
+  invalid?: boolean;
+  autoFocus?: boolean;
+  inputMode?: 'decimal' | 'numeric';
+  placeholder?: string;
+  ariaLabel?: string;
+  compact?: boolean;
+}) {
+  const id = useId();
+  const hintId = `${id}-hint`;
+  const ref = useRef<HTMLInputElement>(null);
+  const selectHandlers = useAutoSelect(true);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el && document.activeElement === el) selectInputContents(el);
+  }, []);
+
+  const parsed = Number.parseFloat(value.replace(',', '.'));
+  const current = Number.isFinite(parsed) ? parsed : 0;
+  const nudge = (dir: -1 | 1) => {
+    let next = round(current + dir * step, dp);
+    if (next < min) next = min;
+    if (max !== undefined && next > max) next = max;
+    onChange(String(next));
+  };
+  const atMin = Number.isFinite(parsed) && current <= min;
+  const atMax = max !== undefined && Number.isFinite(parsed) && current >= max;
+  const btnSize = compact ? 'size-9 text-base' : 'size-11 text-xl';
+
+  return (
+    <div className="block">
+      {label && (
+        <label htmlFor={id} className="text-muted mb-1.5 block text-[13px] font-medium">
+          {label}
+        </label>
+      )}
+      <div
+        className={cx(
+          'bg-raised flex items-center rounded-2xl border transition-colors focus-within:border-accent',
+          invalid ? 'border-danger' : 'border-line',
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => nudge(-1)}
+          disabled={atMin}
+          aria-label={`Decrease ${label ?? ariaLabel ?? 'value'} by ${step}`}
+          className={cx(
+            'press text-ink active:bg-surface grid shrink-0 place-items-center rounded-l-2xl font-medium select-none disabled:opacity-35',
+            btnSize,
+          )}
+        >
+          −
+        </button>
+        <div className="relative min-w-0 flex-1">
+          <input
+            ref={ref}
+            id={id}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            onFocus={selectHandlers.onFocus}
+            onMouseUp={selectHandlers.onMouseUp}
+            onBlur={selectHandlers.onBlur}
+            inputMode={inputMode}
+            autoFocus={autoFocus}
+            autoComplete="off"
+            placeholder={placeholder}
+            aria-label={ariaLabel ?? label}
+            aria-invalid={invalid || undefined}
+            aria-describedby={hint ? hintId : undefined}
+            className={cx(
+              'text-ink nums placeholder:text-faint w-full bg-transparent text-center font-medium focus:outline-none',
+              compact ? 'min-h-9 px-1 text-[13px]' : 'min-h-11 px-2 text-[15px]',
+              suffix && (compact ? 'pr-7' : 'pr-10'),
+            )}
+          />
+          {suffix && (
+            <span
+              className={cx(
+                'text-faint pointer-events-none absolute top-1/2 -translate-y-1/2',
+                compact ? 'right-1.5 text-[11px]' : 'right-2.5 text-xs',
+              )}
+            >
+              {suffix}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => nudge(1)}
+          disabled={atMax}
+          aria-label={`Increase ${label ?? ariaLabel ?? 'value'} by ${step}`}
+          className={cx(
+            'press text-ink active:bg-surface grid shrink-0 place-items-center rounded-r-2xl font-medium select-none disabled:opacity-35',
+            btnSize,
+          )}
+        >
+          +
+        </button>
+      </div>
       {hint && (
         <span id={hintId} className="text-faint mt-1 block text-xs">
           {hint}

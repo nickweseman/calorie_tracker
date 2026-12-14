@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Button, Card, ErrorNote } from './ui.tsx';
+import { Button, Card, ErrorNote, StepperField } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useProfile, WEIGHT_WINDOW_DAYS } from '../lib/queries.ts';
 
@@ -207,6 +207,7 @@ export function WeightCard({
 
       <TodayWeight
         loggedTodayLb={loggedTodayLb}
+        latestLb={latest?.weightLb ?? null}
         onSaved={() => {
           void qc.invalidateQueries({ queryKey: ['weights'] });
           void qc.invalidateQueries({ queryKey: ['tdee'] });
@@ -225,10 +226,12 @@ export function WeightCard({
 function TodayWeight({
   today,
   loggedTodayLb,
+  latestLb,
   onSaved,
 }: {
   today: string;
   loggedTodayLb: number | null;
+  latestLb: number | null;
   onSaved: () => void;
 }) {
   const [value, setValue] = useState('');
@@ -254,26 +257,34 @@ function TodayWeight({
           if (valid) save.mutate(parsed);
         }}
       >
-        <label className="text-muted shrink-0 text-[13px]" htmlFor="today-weight">
-          Today
-        </label>
-        {/* Capped on a wide screen: a weight is five characters, and a
-            field the width of the chart above made it look like a search. */}
-        <div className="relative min-w-0 flex-1 lg:max-w-xs">
-          <input
-            id="today-weight"
+        <span className="text-muted shrink-0 text-[13px]">Today</span>
+        <div className="min-w-0 flex-1 lg:max-w-xs">
+          <StepperField
             value={value}
-            onChange={(e) => setValue(e.target.value)}
-            onFocus={(e) => e.target.select()}
-            inputMode="decimal"
-            autoComplete="off"
+            onChange={(next) => {
+              if (value === '' && latestLb !== null) {
+                const n = Number.parseFloat(next);
+                if (n === 0.2 || n === 50) {
+                  setValue(String(round(latestLb + (n === 0.2 ? 0.2 : -0.2), 1)));
+                  return;
+                }
+              }
+              setValue(next);
+            }}
+            step={0.2}
+            min={50}
+            max={700}
+            dp={1}
+            suffix="lb"
+            ariaLabel="Today's weight in pounds"
             placeholder={
-              loggedTodayLb === null ? 'lb' : `${round(loggedTodayLb)} lb logged`
+              loggedTodayLb === null
+                ? latestLb !== null
+                  ? String(round(latestLb))
+                  : 'lb'
+                : `${round(loggedTodayLb)}`
             }
-            aria-invalid={(value !== '' && !valid) || undefined}
-            className={`bg-raised text-ink nums placeholder:text-faint focus:border-accent min-h-11 w-full rounded-full border px-4 focus:outline-none ${
-              value !== '' && !valid ? 'border-danger' : 'border-line'
-            }`}
+            invalid={value !== '' && !valid}
           />
         </div>
         <Button type="submit" disabled={!valid || save.isPending} className="shrink-0">

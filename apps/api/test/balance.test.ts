@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { balanceOf } from '@eats/shared';
+import { balanceOf, isHighProtein } from '@eats/shared';
 
 describe('balanceOf', () => {
   it('calls protein-led food lean', () => {
@@ -26,5 +26,19 @@ describe('balanceOf', () => {
 
   it('has no opinion on almost nothing', () => {
     assert.equal(balanceOf({ proteinG: 0.3, carbsG: 0.5, fatG: 0.1 }), 'mixed');
+  });
+});
+
+describe('isHighProtein (10:1 rule)', () => {
+  it('is true when protein * 10 > kcal', () => {
+    assert.equal(isHighProtein({ proteinG: 31, kcal: 165 }), true); // chicken breast
+    assert.equal(isHighProtein({ proteinG: 15, kcal: 149 }), true);
+  });
+
+  it('is false when protein * 10 <= kcal', () => {
+    assert.equal(isHighProtein({ proteinG: 15, kcal: 150 }), false); // exact boundary
+    assert.equal(isHighProtein({ proteinG: 6, kcal: 72 }), false); // large egg
+    assert.equal(isHighProtein({ proteinG: 1, kcal: 40 }), false); // half & half
+    assert.equal(isHighProtein({ proteinG: 0, kcal: 0 }), false);
   });
 });

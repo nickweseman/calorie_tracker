@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { BarcodeScanner } from '../components/BarcodeScanner.tsx';
-import { Button, Disclosure, ErrorNote, Field, Toggle } from '../components/ui.tsx';
+import { Button, Disclosure, ErrorNote, Field, Toggle, selectInputContents } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useBrands } from '../lib/queries.ts';
 import { prepareLabelPhoto } from '../lib/scanner.ts';
@@ -806,6 +806,7 @@ export function NewFood() {
             <input
               value={typedBarcode}
               onChange={(e) => setTypedBarcode(e.target.value)}
+              onFocus={(e) => selectInputContents(e.currentTarget)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
@@ -866,6 +867,7 @@ export function NewFood() {
                   aria-label={`Portion ${i + 1} name`}
                   value={serving.label}
                   placeholder="1 egg"
+                  onFocus={(e) => selectInputContents(e.currentTarget)}
                   onChange={(e) =>
                     setServings(
                       servings.map((s, j) =>
@@ -880,6 +882,7 @@ export function NewFood() {
                   value={serving.grams}
                   placeholder="60"
                   inputMode="decimal"
+                  onFocus={(e) => selectInputContents(e.currentTarget)}
                   onChange={(e) =>
                     setServings(
                       servings.map((s, j) =>

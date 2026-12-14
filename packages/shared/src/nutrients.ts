@@ -174,16 +174,57 @@ export const netCarbsPer100g = (
 ): number => netCarbs(per100gNutrients(food), food.sugarAlcoholFactor ?? 0);
 
 /**
+ * Fiber- and allulose-adjusted calories (smart cap): when non-net carbs
+ * (fiber, allulose, counted sugar alcohols) are subtracted for net carbs,
+ * subtract up to 4 kcal/g from the label calories, but never below the
+ * net-macro energy floor (`fat * 9 + netCarbs * 4 + protein * 4`) so labels
+ * that already excluded fiber are never double-subtracted.
+ */
+export function adjustedKcal(
+  n: {
+    kcal: number;
+    fatG: number;
+    carbsG: number;
+    proteinG: number;
+    fiberG?: number | null | undefined;
+    alluloseG?: number | null | undefined;
+    sugarAlcoholsG?: number | null | undefined;
+  },
+  sugarAlcoholFactor = 0,
+): number {
+  const net = netCarbs(n, sugarAlcoholFactor);
+  const nonNetCarbs = Math.max(0, n.carbsG - net);
+  if (nonNetCarbs <= 0) return Math.max(0, round(n.kcal, 1));
+  const netMacroKcal = n.fatG * 9 + net * 4 + n.proteinG * 4;
+  const adjusted = Math.max(
+    0,
+    n.kcal - nonNetCarbs * 4,
+    Math.min(n.kcal, netMacroKcal),
+  );
+  return round(adjusted, 1);
+}
+
+/** A food's fiber-adjusted calories per 100 g, at its sugar-alcohol factor. */
+export const adjustedKcalPer100g = (
+  food: Per100gInput & { sugarAlcoholFactor?: number | undefined },
+): number => adjustedKcal(per100gNutrients(food), food.sugarAlcoholFactor ?? 0);
+
+/**
  * What an entry is frozen with: every nutrient for this many grams of the
- * food, plus net carbs at the food's sugar-alcohol factor. Net carbs is worked
- * out per 100 g and scaled like the rest, so it never depends on rounding.
+ * food, plus net carbs and fiber-adjusted calories at the food's sugar-alcohol
+ * factor. Computed per 100 g and scaled like the rest, so it never depends on
+ * rounding.
  */
 export function snapshotNutrients(
   food: Per100gInput & { sugarAlcoholFactor?: number | undefined },
   grams: number,
 ): NutrientsWithNet {
   return scaleNutrients(
-    { ...per100gNutrients(food), netCarbsG: netCarbsPer100g(food) },
+    {
+      ...per100gNutrients(food),
+      kcal: adjustedKcalPer100g(food),
+      netCarbsG: netCarbsPer100g(food),
+    },
     grams,
   );
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  adjustedKcal,
   DETAIL_KEYS,
   MACRO_KEYS,
   missingNutrients,
@@ -79,11 +80,61 @@ describe('netCarbs', () => {
   });
 });
 
+describe('adjustedKcal (smart fiber/allulose calorie cap)', () => {
+  it('leaves foods with no fiber/allulose unchanged', () => {
+    assert.equal(
+      adjustedKcal({ kcal: 143, fatG: 9.5, carbsG: 0.7, proteinG: 12.6 }),
+      143,
+    );
+  });
+
+  it('subtracts fiber calories when the label counted fiber at 4 kcal/g', () => {
+    // Oats per 100 g: 6.9g fat (62.1) + 55.7g net carbs (222.8) + 16.9g protein (67.6) = 352.5
+    assert.equal(
+      adjustedKcal({
+        kcal: 389,
+        fatG: 6.9,
+        carbsG: 66.3,
+        fiberG: 10.6,
+        proteinG: 16.9,
+      }),
+      352.5,
+    );
+  });
+
+  it('does not double-subtract keto labels that already excluded fiber', () => {
+    // Mission Carb Balance Tortilla (per 45g serving): 70 kcal, 2.5g fat, 19g carbs, 15g fiber, 5g pro
+    // netCarbs = 4 -> netMacroKcal = 22.5 + 16 + 20 = 58.5 (NOT 70 - 60 = 10)
+    assert.equal(
+      adjustedKcal({
+        kcal: 70,
+        fatG: 2.5,
+        carbsG: 19,
+        fiberG: 15,
+        proteinG: 5,
+      }),
+      58.5,
+    );
+  });
+
+  it('zeros out pure fiber or allulose calories without going negative', () => {
+    assert.equal(
+      adjustedKcal({ kcal: 20, fatG: 0, carbsG: 5, fiberG: 5, proteinG: 0 }),
+      0,
+    );
+    assert.equal(
+      adjustedKcal({ kcal: 4, fatG: 0, carbsG: 10, alluloseG: 10, proteinG: 0 }),
+      0,
+    );
+  });
+});
+
 describe('snapshotNutrients', () => {
-  it('scales everything and adds net carbs at the food factor', () => {
+  it('scales everything and adds net carbs and fiber-adjusted kcal at the food factor', () => {
     const s = snapshotNutrients({ ...BAR, sugarAlcoholFactor: 1 }, 50);
     assert.equal(s.carbsG, 20);
     assert.equal(s.netCarbsG, 5); // (40 - 20 - 10) / 2
+    assert.equal(s.kcal, 154); // smart cap: (15*9 + 10*4 + 33*4) / 2 = 307 / 2 = 153.5 -> 154
     assert.equal(s.ironMg, null);
     assert.deepEqual(Object.keys(s), [...NUTRIENT_KEYS]);
   });

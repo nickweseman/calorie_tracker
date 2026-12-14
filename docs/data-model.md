@@ -39,12 +39,19 @@ of the US Nutrition Facts set:
 - Final list still an open question (SPEC: "checked against VeSync's 19"); adding one = a row here, a
   column pair, a migration.
 
-### Net carbs
+### Net carbs & fiber-adjusted calories
 `net = carbs − fiber − allulose − sugarAlcohols × sugarAlcoholFactor`, floored at 0; unknown fiber,
 allulose or sugar alcohols count as 0. `foods.sugar_alcohol_factor` (real, default 0 = not subtracted;
 1 = fully subtracted, e.g. erythritol) is the spec's optional per-food factor. Net carbs is computed at
 log time and **snapshotted** (`log_entries.net_carbs_g`) like every other nutrient, so changing a
 food's factor never rewrites history.
+
+**Fiber-adjusted calories (smart cap, `adjustedKcal`):** when non-net carbs (`carbs − netCarbs > 0`) are
+present, subtract up to `4 kcal/g` of non-net carbs from the label calories, floored at the net-macro
+energy (`fat × 9 + netCarbs × 4 + protein × 4`) and at 0. That removes fiber/allulose calories from labels
+that counted them at 4 kcal/g without double-subtracting keto/high-fiber labels that already excluded fiber.
+Applied inside `snapshotNutrients` (and UI previews); explicit-macro `log_meal` items still store agreed
+calories verbatim.
 
 ## Food sources
 

@@ -26,6 +26,7 @@ import {
   Disclosure,
   ErrorNote,
   Field,
+  StepperField,
   Toggle,
 } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
@@ -662,9 +663,13 @@ function GoalsCard() {
                 </div>
                 {row.kind === 'range' ? (
                   <div className="grid grid-cols-2 gap-2">
-                    <Field
+                    <StepperField
+                      compact
                       label="Min"
                       suffix={n.unit}
+                      step={n.key === 'kcal' ? 50 : 5}
+                      min={0}
+                      dp={0}
                       inputMode="decimal"
                       value={row.min}
                       invalid={
@@ -675,11 +680,15 @@ function GoalsCard() {
                             Number(row.min) < Number(row.amount))
                         )
                       }
-                      onChange={(e) => set(n.key, { ...row, min: e.target.value })}
+                      onChange={(next) => set(n.key, { ...row, min: next })}
                     />
-                    <Field
+                    <StepperField
+                      compact
                       label="Max"
                       suffix={n.unit}
+                      step={n.key === 'kcal' ? 50 : 5}
+                      min={0}
+                      dp={0}
                       inputMode="decimal"
                       value={row.amount}
                       invalid={
@@ -690,16 +699,20 @@ function GoalsCard() {
                             Number(row.min) < Number(row.amount))
                         )
                       }
-                      onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                      onChange={(next) => set(n.key, { ...row, amount: next })}
                     />
                   </div>
                 ) : (
-                  <Field
+                  <StepperField
+                    compact
                     label={row.kind === 'target' ? 'At least' : 'At most'}
                     suffix={n.unit}
+                    step={n.key === 'kcal' ? 50 : 5}
+                    min={0}
+                    dp={0}
                     inputMode="decimal"
                     value={row.amount}
-                    onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                    onChange={(next) => set(n.key, { ...row, amount: next })}
                   />
                 )}
               </div>
@@ -737,28 +750,40 @@ function GoalsCard() {
                   />
                   {row.kind === 'range' ? (
                     <div className="grid grid-cols-2 gap-2">
-                      <Field
+                      <StepperField
+                        compact
                         label="Min"
                         suffix={n.unit}
+                        step={n.unit === 'mg' ? 100 : 5}
+                        min={0}
+                        dp={0}
                         inputMode="decimal"
                         value={row.min}
-                        onChange={(e) => set(n.key, { ...row, min: e.target.value })}
+                        onChange={(next) => set(n.key, { ...row, min: next })}
                       />
-                      <Field
+                      <StepperField
+                        compact
                         label="Max"
                         suffix={n.unit}
+                        step={n.unit === 'mg' ? 100 : 5}
+                        min={0}
+                        dp={0}
                         inputMode="decimal"
                         value={row.amount}
-                        onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                        onChange={(next) => set(n.key, { ...row, amount: next })}
                       />
                     </div>
                   ) : (
-                    <Field
+                    <StepperField
+                      compact
                       label={row.kind === 'target' ? 'At least' : 'At most'}
                       suffix={n.unit}
+                      step={n.unit === 'mg' ? 100 : 5}
+                      min={0}
+                      dp={0}
                       inputMode="decimal"
                       value={row.amount}
-                      onChange={(e) => set(n.key, { ...row, amount: e.target.value })}
+                      onChange={(next) => set(n.key, { ...row, amount: next })}
                     />
                   )}
                 </div>
@@ -895,7 +920,7 @@ function GoalsCard() {
   );
 }
 
-const PRIMARY_GOAL_KEYS = ['kcal', 'fatG', 'netCarbsG', 'proteinG'] as const;
+const PRIMARY_GOAL_KEYS = ['kcal', 'fatG', 'netCarbsG', 'proteinG', 'fiberG'] as const;
 
 type GoalRow = { min: string; amount: string; kind: GoalKind };
 type GoalForm = Partial<Record<NutrientKey, GoalRow>>;
@@ -1343,23 +1368,33 @@ function ProfileCard() {
         <div>
           <span className="text-muted mb-1.5 block text-[13px] font-medium">Height</span>
           <div className="grid grid-cols-2 gap-2">
-            <Field
+            <StepperField
+              compact
               label="Feet"
               suffix="ft"
+              step={1}
+              min={1}
+              max={8}
+              dp={0}
               inputMode="numeric"
               value={heightFt}
               placeholder="5"
               invalid={heightInvalid}
-              onChange={(e) => setHeightFt(e.target.value)}
+              onChange={setHeightFt}
             />
-            <Field
+            <StepperField
+              compact
               label="Inches"
               suffix="in"
+              step={0.5}
+              min={0}
+              max={11.5}
+              dp={1}
               inputMode="decimal"
               value={heightIn}
               placeholder="10"
               invalid={heightInvalid}
-              onChange={(e) => setHeightIn(e.target.value)}
+              onChange={setHeightIn}
             />
           </div>
           {heightInvalid && (
@@ -1374,12 +1409,16 @@ function ProfileCard() {
           onChange={(v) => setActivityLevel(v as ActivityLevel | '')}
           options={ACTIVITY_LEVEL_KEYS.map((k) => [k, ACTIVITY_LABELS[k]])}
         />
-        <Field
+        <StepperField
           label="Goal weight"
           suffix="lb"
+          step={1}
+          min={50}
+          max={700}
+          dp={1}
           inputMode="decimal"
           value={targetWeight}
-          onChange={(e) => setTargetWeight(e.target.value)}
+          onChange={setTargetWeight}
           placeholder="—"
           hint="Trends marks this on the weight chart and estimates when your trend reaches it. Leave empty for no goal."
         />
