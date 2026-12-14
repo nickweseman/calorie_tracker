@@ -52,6 +52,15 @@ $stamp    = Get-Date -Format 'yyyy-MM-dd-HHmmss'
 $outFile  = Join-Path $backupsDir "calories-$stamp.dump"
 $tmpFile  = "$outFile.tmp"
 
+# Clean up any interrupted previous backup run (e.g. from Task Scheduler StopExisting)
+$existingDump = Get-CimInstance Win32_Process -Filter "Name = 'pg_dump.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -like "*$backupsDir*" }
+foreach ($p in $existingDump) {
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+}
+Get-ChildItem -Path $backupsDir -Filter '*.tmp' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
 try {
     $errFile = Join-Path $logsDir 'backup-pgdump.err.tmp'
     $proc = Start-Process -FilePath $pgDump `

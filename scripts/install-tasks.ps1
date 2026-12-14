@@ -54,7 +54,7 @@ $serverSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances StopExisting `
     -RestartCount 999 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -StartWhenAvailable
@@ -84,7 +84,7 @@ $backupSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances StopExisting `
     -StartWhenAvailable
 
 $backupPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited

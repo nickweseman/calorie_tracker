@@ -34,6 +34,18 @@ $errLog = Join-Path $logsDir "server-$stamp.err.log"
 $env:NODE_ENV = 'production'
 $env:WEB_DIST = $webDist
 
+# Stop any previous instance cleanly (e.g. when re-run via Task Scheduler StopExisting)
+$existing = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -like '*calorie_tracker*apps*api*src*index.ts*' }
+foreach ($p in $existing) {
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+}
+for ($i = 0; $i -lt 10; $i++) {
+    $conn = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue
+    if (-not $conn) { break }
+    Start-Sleep -Milliseconds 300
+}
+
 $proc = Start-Process -FilePath $nodeExe `
     -ArgumentList @('--env-file-if-exists=.env', $entry) `
     -WorkingDirectory $repoRoot `
