@@ -38,6 +38,20 @@ function Set-TaskAuthorNick {
     }
     $authorNode.InnerText = '_Nick'
 
+    # PowerShell 5.1's New-ScheduledTaskSettingsSet omits StopExisting from its
+    # enum even though Task Scheduler's XML schema supports it natively.
+    $policyNode = $doc.SelectSingleNode('//t:Settings/t:MultipleInstancesPolicy', $ns)
+    if ($policyNode) {
+        $policyNode.InnerText = 'StopExisting'
+    } else {
+        $settingsNode = $doc.SelectSingleNode('//t:Settings', $ns)
+        if ($settingsNode) {
+            $policyNode = $doc.CreateElement('MultipleInstancesPolicy', $nsUri)
+            $policyNode.InnerText = 'StopExisting'
+            $settingsNode.PrependChild($policyNode) | Out-Null
+        }
+    }
+
     Register-ScheduledTask -TaskName $TaskName -Xml $doc.OuterXml -Force | Out-Null
 }
 
@@ -54,7 +68,7 @@ $serverSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-    -MultipleInstances StopExisting `
+    -MultipleInstances IgnoreNew `
     -RestartCount 999 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -StartWhenAvailable
@@ -84,7 +98,7 @@ $backupSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
-    -MultipleInstances StopExisting `
+    -MultipleInstances IgnoreNew `
     -StartWhenAvailable
 
 $backupPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited
