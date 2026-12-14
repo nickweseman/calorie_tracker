@@ -1,19 +1,13 @@
 # Registers Windows Scheduled Tasks for Body Tracker with Author = _Nick:
-#   1. BodyTracker-Server  (runs at logon, restarts on failure, no time limit)
-#   2. BodyTracker-Backup  (runs nightly at 3:15 AM, StartWhenAvailable)
-# Optional: if -IncludeTunnel is passed (or cloudflared is configured), also
-# registers BodyTracker-Tunnel.
-
-param(
-    [switch]$IncludeTunnel
-)
+#   1. BodyTracker-Server  (runs at boot, S4U, restarts on failure, no time limit)
+#   2. BodyTracker-Backup  (runs nightly at 3:15 AM, S4U, StartWhenAvailable)
+# Run in an Administrator PowerShell (required for AtStartup / S4U).
 
 $ErrorActionPreference = 'Stop'
 
 $repoRoot     = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $startScript  = Join-Path $repoRoot 'scripts\start-server.ps1'
 $backupScript = Join-Path $repoRoot 'scripts\backup-db.ps1'
-$tunnelScript = Join-Path $repoRoot 'scripts\start-tunnel.ps1'
 $psExe        = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $currentUser  = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 
@@ -53,8 +47,8 @@ $serverAction = New-ScheduledTaskAction `
     -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$startScript`"" `
     -WorkingDirectory $repoRoot
 
-$serverTrigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
-$serverTrigger.Delay = 'PT15S'
+$serverTrigger = New-ScheduledTaskTrigger -AtStartup
+$serverTrigger.Delay = 'PT30S'
 
 $serverSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -65,7 +59,8 @@ $serverSettings = New-ScheduledTaskSettingsSet `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -StartWhenAvailable
 
-$serverPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
+# S4U = "Run whether user is logged on or not" (no stored password; local disk & localhost Postgres work).
+$serverPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited
 
 Register-ScheduledTask `
     -TaskName 'BodyTracker-Server' `
@@ -92,7 +87,7 @@ $backupSettings = New-ScheduledTaskSettingsSet `
     -MultipleInstances IgnoreNew `
     -StartWhenAvailable
 
-$backupPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
+$backupPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited
 
 Register-ScheduledTask `
     -TaskName 'BodyTracker-Backup' `
@@ -103,38 +98,6 @@ Register-ScheduledTask `
     -Principal $backupPrincipal `
     -Force | Out-Null
 Set-TaskAuthorNick -TaskName 'BodyTracker-Backup'
-
-# 3. Optional BodyTracker-Tunnel (when running cloudflared as a user task)
-if ($IncludeTunnel -and (Test-Path $tunnelScript)) {
-    $tunnelAction = New-ScheduledTaskAction `
-        -Execute $psExe `
-        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$tunnelScript`"" `
-        -WorkingDirectory $repoRoot
-
-    $tunnelTrigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
-    $tunnelTrigger.Delay = 'PT20S'
-
-    $tunnelSettings = New-ScheduledTaskSettingsSet `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-        -MultipleInstances IgnoreNew `
-        -RestartCount 999 `
-        -RestartInterval (New-TimeSpan -Minutes 1) `
-        -StartWhenAvailable
-
-    $tunnelPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
-
-    Register-ScheduledTask `
-        -TaskName 'BodyTracker-Tunnel' `
-        -Description 'Cloudflare Tunnel connector for body.nickweseman.com -> localhost:3000.' `
-        -Action $tunnelAction `
-        -Trigger $tunnelTrigger `
-        -Settings $tunnelSettings `
-        -Principal $tunnelPrincipal `
-        -Force | Out-Null
-    Set-TaskAuthorNick -TaskName 'BodyTracker-Tunnel'
-}
 
 Get-ScheduledTask -TaskName 'BodyTracker-*' |
     Select-Object TaskName, Author, State |

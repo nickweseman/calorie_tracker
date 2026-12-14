@@ -95,7 +95,12 @@ import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
  */
 
 const PROTOCOL_VERSION = '2025-06-18';
-const SUPPORTED_VERSIONS = new Set([PROTOCOL_VERSION, '2025-03-26']);
+const SUPPORTED_VERSIONS = new Set([
+  '2025-11-25',
+  PROTOCOL_VERSION,
+  '2025-03-26',
+  '2024-11-05',
+]);
 
 const JSONRPC_PARSE_ERROR = -32700;
 const JSONRPC_INVALID_REQUEST = -32600;
@@ -2213,8 +2218,13 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const { db } = deps;
 
   // The spec's GET is for server-initiated messages over SSE. Nothing here
-  // pushes, so 405 is the correct answer.
-  app.get('/mcp', async (_req, reply) => reply.status(405).send());
+  // pushes, so 405 with Allow: POST is the spec-compliant answer.
+  app.get('/mcp', async (_req, reply) =>
+    reply.status(405).header('allow', 'POST').send(),
+  );
+
+  // Session termination in Streamable HTTP: we are stateless, so acknowledge cleanly.
+  app.delete('/mcp', async (_req, reply) => reply.status(204).send());
 
   // The secret is a memorable phrase, so wrong guesses -- not request volume
   // -- are the threat. Fastify's limiter keys on the address, which is the
@@ -2279,12 +2289,6 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         );
       }
 
-      // Absent means the pre-header protocol version, which is still supported.
-      const version = req.headers['mcp-protocol-version'];
-      if (typeof version === 'string' && !SUPPORTED_VERSIONS.has(version)) {
-        return reply.status(400).send({ error: `Unsupported MCP version ${version}.` });
-      }
-
       const body = req.body;
       if (typeof body !== 'object' || body === null) {
         return reply
@@ -2298,6 +2302,18 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         method?: string;
         params?: unknown;
       };
+
+      // Absent means the pre-header protocol version, which is still supported.
+      // Never reject initialize on an unknown header version: initialize is where
+      // version negotiation happens per the MCP spec.
+      const version = req.headers['mcp-protocol-version'];
+      if (
+        message.method !== 'initialize' &&
+        typeof version === 'string' &&
+        !SUPPORTED_VERSIONS.has(version)
+      ) {
+        return reply.status(400).send({ error: `Unsupported MCP version ${version}.` });
+      }
 
       // No id means a notification or a response: acknowledge, return nothing.
       if (message.id === undefined) return reply.status(202).send();

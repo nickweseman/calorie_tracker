@@ -285,8 +285,8 @@ The app is done when every item is ticked.
 
 - [x] Pre-planned meals with the day's totals visible immediately
 - [x] Default meals per slot, so nothing needs copying forward (no 5-day copy limit)
-- [ ] Photo-and-discuss logging: talk a meal through with Claude, then log exactly what was agreed
-- [ ] Logging through Claude, Gemini and Muse
+- [x] Photo-and-discuss logging: talk a meal through with Claude, then log exactly what was agreed
+- [x] Logging through Claude, Gemini and Muse
 - [x] Net carbs (fiber and allulose subtracted)
 - [ ] Notes on entries and days
 - [ ] Weigh-ins that arrive without opening any app
@@ -307,8 +307,8 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 2. **Core app.** Fork set up with US data sources, foods per 100 g, logging by grams, custom foods, goals, Today screen, net carbs. Exit: Nick logs a full day by hand on his phone. **Done 2026-12-13:** approved; body weight shown in lb, app branded **Body Tracker**.
 3. **Barcode.** Everything in the barcode section, plus nutrition-label reading by a vision API (moved here from phase 10; approved 2026-12-13). Exit: a week of groceries scans and logs without problems. **Done 2026-12-13:** approved; live ZXing-WASM scanner, multi-barcode + reassignment + scan history, Gemini vision label reader, copy-to-edit shared foods, iOS PWA safe-area polish, FatSecret-first search, range goals, Net Carbs primary, full-width Search bar.
 4. **Planning and default meals.** Planned vs eaten, week view, default meals per slot. Exit: defaults fill a month of days automatically and planned totals show on future days. **Done 2026-12-13:** approved; planned vs. eaten entries + future-day totals, customizable meal slots, versioned default meals with single-day skip/override and auto-eaten setting, Sun–Sat week view, selective multi-day copy, favorite multi-item meals, 12-hour AM/PM times, height in ft/in, MCP earlier-day editing when enabled.
-5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home.
-6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day.
+5. **Hosting.** Public HTTPS (Cloudflare Tunnel or cloud host), backups, PWA install on the iPhone. Exit: the app works away from home. **Done 2026-12-13:** approved; `https://body.nickweseman.com` via Cloudflare Tunnel (`home-pc` Windows service) + Cloudflare Access (bypass on `/mcp`, `/.well-known/*`, `/oauth/*`, `/v1/*`), permanent `BodyTracker-Server` (boot + S4U) and nightly `BodyTracker-Backup` (`pg_dump`, 14+ days) Windows Scheduled Tasks (`Author: _Nick`), iPhone PWA moved to `body.nickweseman.com` (Tailscale bookmark retired).
+6. **AI access.** MCP server, REST API, OAuth and tokens; the photo-and-discuss logging flow. Exit: a meal discussed with Claude logs exactly as agreed; Gemini and Muse can each log and read a day. **Done 2026-12-13:** approved; `log_meal` ("push it" atomic multi-item logging with zero recalculation), `create_food`, `list_meal_slots`, `list_saved_meals`, `log_saved_meal`, `log_weight`, `get_weight_trend`, `get_latest_scale_reading`, custom meal slots & `planned`/`eaten` support, REST API twin (`/v1/tools/:tool` with `X-API-Key` / Bearer + open `/v1/openapi.json`), `CF-Connecting-IP` rate limiting, MCP `2025-11-25` support for Gemini. Verified across Claude (push + pull), Gemini, ChatGPT, and Meta Muse.
 7. **Live body weight.** The phase 1 script becomes a service that posts stable weigh-ins to the app; weight trends. Exit: stepping on the scale shows the weight in the app within seconds, with no phone involved.
 8. **Live food scale.** **On hold (2026-12-13):** needs a Pi Zero 2 W or ESP32 near the scale, which Nick isn't buying for now; skip this phase until he does. Grams stream to the logging screen. Exit: "Use scale" fills the weight while food is on the scale.
 9. **Depth.** Recipes with scaling, saved meals, reports, notes, export. Exit: every VeSync parity item is ticked.
@@ -339,6 +339,12 @@ Full reasoning in `docs/phase-0-plan.md`.
   - Favorite (saved) multi-item meals built early in Phase 4 (`saved_meals`, `saved_meal_items`) so multi-component meals can be saved from a day and applied/planned across multiple days in one step.
   - All clocks and times app-wide use **12-hour AM/PM**; height is entered in **feet & inches** (stored as `height_cm`); Foods defaults to **Most used** descending and calls external database foods **Public** (instead of Shared).
   - When `agentHistory` (**Read & edit earlier days**) is turned on in Settings, MCP tools can both read and edit older days (future days stay blocked).
+- **Phase 5 & 6 hosting & AI access decisions (2026-12-13):**
+  - Public HTTPS at `https://body.nickweseman.com` via Cloudflare Tunnel (`home-pc` Windows service → `http://localhost:3000`) protected by Cloudflare Access (`nickweseman@yahoo.com`) with bypass rules on `/mcp`, `/.well-known/*`, `/oauth/*`, and `/v1/*`.
+  - AI assistants have full access to body weight tools (`log_weight`, `get_weight_trend`, `get_latest_scale_reading`) with no Settings gate.
+  - REST API at `POST /v1/tools/:tool` requires `X-API-Key` or `Authorization: Bearer` (secret phrase or OAuth token); `GET /v1/openapi.json` stays publicly readable (no user data, only schema) so custom connectors like Meta Muse can import it before auth.
+  - Failed-auth rate limiting reads `CF-Connecting-IP` when the peer is loopback (Cloudflare Tunnel).
+  - MCP supports protocol version `2025-11-25` (required by Gemini) alongside `2025-06-18`, `2025-03-26`, and `2024-11-05`.
 
 ## Open questions
 

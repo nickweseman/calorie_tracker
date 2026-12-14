@@ -95,45 +95,40 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        ft & inches (`cmToFtIn`/`ftInToCm` in `nutrition.ts`, `ProfileCard` in `Settings.tsx`), clearer
        **Secret phrases** UI + removed redundant `Data sources` card (`Settings.tsx`), Foods default sort
        changed to **Most used** descending and external foods relabeled **Public** (`Foods.tsx`, `ui.tsx`).
-- **Next — Phase 5 (Hosting) + Phase 6 (AI access): READY TO START.**
+- **Phase 5 (Hosting): DONE, approved 2026-12-13.**
+  - Permanent `https://body.nickweseman.com` via Nick's Cloudflare Tunnel (`home-pc` Windows service →
+    `http://localhost:3000`), protected by Cloudflare Access (`nickweseman@yahoo.com`) with bypasses on
+    `/mcp`, `/.well-known/*`, `/oauth/*`, and `/v1/*`. `PUBLIC_URL=https://body.nickweseman.com` in `.env`.
+  - Windows Scheduled Tasks (`Author: _Nick`, `scripts/install-tasks.ps1`):
+    - `BodyTracker-Server`: starts at boot (30 s delay, `LogonType S4U`, restarts on failure), runs
+      `scripts/start-server.ps1` (`NODE_ENV=production`, `WEB_DIST=apps/web/dist`, daily logs in `logs/`).
+      Use `scripts/restart-server.ps1` after every `npm run build`.
+    - `BodyTracker-Backup`: nightly at 3:15 AM (`LogonType S4U`), runs `scripts/backup-db.ps1`
+      (`pg_dump --format=custom --compress=9` into git-ignored `backups/`, retaining 14+ days & 14+ files).
+  - iPhone Home Screen PWA moved to `https://body.nickweseman.com` (Tailscale bookmark no longer needed).
+- **Phase 6 (AI access): DONE, approved 2026-12-13.**
+  - MCP (`apps/api/src/routes/mcp.ts`, Streamable HTTP at `/mcp`, OAuth 2.1 + PKCE + DCR + secret phrases):
+    - Added `log_meal` (conversational "push it" atomic multi-item logging mixing `foodId` + `grams` and
+      explicit agreed macros stored verbatim with zero recalculation via `apps/api/src/lib/meals.ts`),
+      `create_food`, `list_meal_slots`, `list_saved_meals`, `log_saved_meal`, `log_weight`,
+      `get_weight_trend`, and `get_latest_scale_reading` (`apps/api/src/lib/weights.ts`).
+    - Weight tools are always enabled for AI assistants (approved by Nick; OAuth consent + Settings text updated).
+    - Removed legacy 4-meal enum restriction on `log_food`, `log_dish`, `move_entry` and added `status`
+      (`planned | eaten`) and range-goal `min` support.
+    - Supported MCP protocol versions `2025-11-25` (required by Gemini), `2025-06-18`, `2025-03-26`,
+      `2024-11-05`; `GET /mcp` returns `405` with `Allow: POST`; `DELETE /mcp` returns `204`.
+  - REST API (`apps/api/src/routes/rest.ts`): `POST /v1/tools/:tool` authenticated by `X-API-Key` or
+    `Authorization: Bearer` (secret phrase or OAuth token), plus public `GET /v1/openapi.json` (OpenAPI 3.1,
+    intentionally open for connector discovery — no user data). Both `/mcp` and `/v1/tools/:tool` use
+    `CF-Connecting-IP` (when peer is loopback) for per-client failed-auth rate limiting (`apps/api/src/lib/client-ip.ts`).
+  - Verified live over `https://body.nickweseman.com`: Claude (push + pull), Gemini (pull), ChatGPT (pull),
+    and Meta Muse (pull).
+- **Next — Phase 7 (Live body weight): READY TO START.**
   - **Current baseline (2026-12-13):** latest migration is `0022_favorite_meals.sql` (next is `0023_...`),
-    `npm run db:generate` reports no changes, **291 tests passing** (`npm test` requires `BypassSandbox: true`
-    for local Postgres 17 on `127.0.0.1:5432`), `npm run typecheck` and `npm run build` clean.
-  - **Note on combining Phase 5 & Phase 6:** Nick is setting up Cloudflare DNS / Tunnel for
-    `nickweseman.com` in parallel and asked about combining Phase 5 + Phase 6. Recommended order in the
-    next session:
-    - **Phase 5 (Hosting — commit first):**
-      1. Set up Body Tracker as a permanent Windows auto-start background service / Windows Scheduled Task
-         (`Author: _Nick`, running `node --env-file-if-exists=.env apps/api/src/index.ts` with `WEB_DIST`
-         set to `apps/web/dist`, restarting on failure) so it no longer depends on an agent session.
-      2. Connect Nick's Cloudflare Tunnel (`cloudflared`) on his chosen `nickweseman.com` subdomain →
-         `http://127.0.0.1:3000`, set `PUBLIC_URL=https://<subdomain>.nickweseman.com` in `.env` (never
-         commit tunnel credentials or `.env`), and verify HTTPS + OAuth discovery (`/.well-known/...`).
-         **Reminder:** do NOT modify or reset Tailscale port 443 (`127.0.0.1:8000` is a separate app).
-      3. Automated nightly `pg_dump` backup script + Windows Scheduled Task (`Author: _Nick`) keeping
-         at least 14 days of backups (git-ignored directory).
-      4. Re-add the iPhone Home Screen PWA on the permanent `nickweseman.com` URL and verify it works
-         away from home (cellular).
-    - **Phase 6 (AI access — can build in parallel while Cloudflare propagates, test once HTTPS is live):**
-      1. Already present from eats + Phases 2–4: Streamable HTTP `/mcp`, OAuth 2.1 + PKCE + DCR, secret
-         phrases, `origin`, `search_foods`, `get_food`, `lookup_barcode`, `log_food`, `log_dish`,
-         `get_day`, `get_days`, `get_goals`, `set_goals`, `move_entry`, `delete_entry`, `set_portions`,
-         `find_duplicates`, `merge_foods`, and `agentHistory` read+edit older days.
-      2. Still needed for Phase 6 (`SPEC.md` → AI assistant access):
-         - **`log_meal` tool** for the "push it" conversational workflow (logs a whole multi-item meal in
-           one call with food IDs or explicit macros, no recalculation, returns saved items + day's new
-           totals in canonical order: calories, fat, carbs/net carbs, protein).
-         - **Update MCP schemas for Phase 4 features:** remove the legacy `enum: [...MEALS]` restriction
-           from `log_food`, `log_dish`, `move_entry` `inputSchema.properties.meal` so agents can use
-           custom meal slots; add `list_meal_slots`, `list_saved_meals`, `log_saved_meal`, and
-           `update_entry` (or confirm `move_entry` covers it), plus `status` (`planned | eaten`) in tool
-           schemas.
-         - **Weight tools (`log_weight`, `get_weight_trend`):** confirm with Nick before enabling, since
-           `SPEC.md` lists them while eats' original guardrail hid weight from agents.
-         - **REST API with API-key auth + OpenAPI spec** (for Meta Muse custom connectors, scripts, and
-           the Phase 7 scale listener).
-         - **End-to-end verification** over the live Cloudflare HTTPS URL with Claude, Gemini, and Meta
-           Muse.
+    **295 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - Phase 7 turns `listener/read_body.py` (Etekcity ESF-551 BLE) into a persistent Windows background
+    service / Scheduled Task (`Author: _Nick`) that posts stable weigh-ins (deduplicated, with body
+    composition if available) directly to the local API with `origin = 'scale'`, plus weight trend UI/polish.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
