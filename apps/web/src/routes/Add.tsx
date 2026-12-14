@@ -2,6 +2,7 @@ import { guessSlot } from '@eats/shared';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { FoodPicker } from '../components/FoodPicker.tsx';
+import { FoodScaleHeaderButton } from '../components/FoodScale.tsx';
 import { MealSwitch } from '../components/MealMenu.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { humanDate } from '../lib/labels.ts';
@@ -102,27 +103,30 @@ export function Add() {
               />
             </label>
           </div>
-          <button
-            type="button"
-            onClick={() => setScanning(true)}
-            aria-label="Scan a barcode"
-            className="text-faint active:text-accent -mr-3 inline-flex size-11 shrink-0 items-center justify-center"
-          >
-            <span aria-hidden>&#8203;</span>
-            <svg
-              viewBox="0 0 24 24"
-              className="relative top-px size-5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              aria-hidden
+          <div className="-mr-3 flex shrink-0 items-center gap-0.5">
+            <FoodScaleHeaderButton />
+            <button
+              type="button"
+              onClick={() => setScanning(true)}
+              aria-label="Scan a barcode"
+              className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
             >
-              <path
-                d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M11 8v8M15 8v8"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+              <span aria-hidden>&#8203;</span>
+              <svg
+                viewBox="0 0 24 24"
+                className="relative top-px size-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                aria-hidden
+              >
+                <path
+                  d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M11 8v8M15 8v8"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 

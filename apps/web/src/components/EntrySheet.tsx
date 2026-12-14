@@ -11,6 +11,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Sheet } from './Sheet.tsx';
+import { FoodScalePanel } from './FoodScale.tsx';
 import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Toggle } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { removeEntry } from '../lib/pendingRemoval.ts';
@@ -41,7 +42,11 @@ export function EntrySheet({
     String(byServing ? round(entry.grams / 100, 2) : round(entry.grams)),
   );
   const [guessed, setGuessed] = useState(entry.gramsEstimated);
-  const changeGrams = (next: string) => {
+  // Start paused when editing an existing entry so a bowl already on the scale
+  // never silently overwrites a saved weight; tapping "Use scale" enables live sync.
+  const [scaleSynced, setScaleSynced] = useState(false);
+  const changeGrams = (next: string, fromScale = false) => {
+    if (!fromScale) setScaleSynced(false);
     setGrams(next);
     setGuessed(false);
   };
@@ -171,6 +176,14 @@ export function EntrySheet({
           suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
           invalid={grams !== '' && !valid}
         />
+
+        {!byServing && (
+          <FoodScalePanel
+            synced={scaleSynced}
+            onResumeSync={() => setScaleSynced(true)}
+            onUseGrams={(g) => changeGrams(String(g), true)}
+          />
+        )}
 
         {!byServing && (food.data?.servings.length ?? 0) > 0 && (
           <div className="flex flex-wrap gap-2">

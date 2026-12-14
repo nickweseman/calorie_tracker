@@ -169,19 +169,28 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     stored) and auto-updated on iPhone Trends within seconds. All 3 Windows Scheduled Tasks
     (`BodyTracker-Server`, `BodyTracker-ScaleListener`, `BodyTracker-Backup`) use `Author: _Nick` and
     `MultipleInstancesPolicy=StopExisting` so clicking **Run** in Task Scheduler cleanly restarts them.
-- **Next — Phase 8 (Live food scale via Bluefy Web Bluetooth): READY TO START.**
-  - **Approach (user's decision 2026-12-14):** no Raspberry Pi or ESP32 hardware is purchased. Instead,
-    implement **Web Bluetooth** directly in the web app (`apps/web/`) for Nick's **Etekcity Nutrition Scale
-    (ESN00)** so he can use **Bluefy** (the free iPhone browser that supports Web Bluetooth) when weighing
-    food.
-  - **Protocol already decoded in `listener/read_food.py`:** service `0x1910`, characteristics `0x2C10`
-    (read), `0x2C11` (write), `0x2C12` (notify) — port the frame decoder from `listener/read_food.py` to
-    TypeScript in `packages/shared/` or `apps/web/src/lib/` with unit tests!
-  - **Graceful fallback (critical):** Safari/Edge iOS PWA lacks `navigator.bluetooth`; the food scale UI
-    ("Connect scale" / live grams / "Use scale" button) MUST only activate when Web Bluetooth is available
-    (or show a non-intrusive hint) and never block or break normal manual gram entry in any browser.
-  - **Exit criteria:** In Bluefy on iPhone, connecting to the Etekcity Nutrition Scale streams live grams
-    onto the food logging screen and "Use scale" fills the gram field cleanly.
+- **Phase 8 (Live food scale via Bluefy Web Bluetooth): DONE, approved 2026-12-14.**
+  - **Current baseline (2026-12-14):** latest migration is `0023_scale_weights.sql` (next is `0024_...`),
+    **309 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Implemented:**
+    1. **ESN00 BLE protocol decoder (`packages/shared/src/foodScale.ts`, `apps/api/test/foodScale.test.ts`):**
+       ported framing (`FE EF C0 A2`), checksum verification, big-endian measurement parsing, settling state,
+       and unit-to-gram conversion (`g`, `mL`, `mL milk`, `oz`; compound units prompt to switch to `g`)
+       with 6 unit tests.
+    2. **Web Bluetooth singleton manager (`apps/web/src/lib/foodScale.ts`):** `useSyncExternalStore`-backed
+       connection persisting across screens, 128-bit + 16-bit UUID fallbacks, `acceptAllDevices` fallback on
+       filter `TypeError`, sliced `DataView` decoding, silent cancel handling, and 1-tap reconnect.
+    3. **Live auto-sync UI (`apps/web/src/components/FoodScale.tsx`, `Add.tsx`, `FoodPicker.tsx`,
+       `EntrySheet.tsx`, `Settings.tsx`):** header connect button / live grams pill on Add, live auto-syncing
+       Amount field in `QuantitySheet` (keeps last positive weight when food is lifted off; pauses on manual
+       edits with a **Use scale** button to re-sync), explicit **Use scale** in `EntrySheet`, and a
+       **Food scale** disclosure in Settings. Completely hidden on logging screens in Safari/Edge iOS PWA.
+  - **Live test verified (2026-12-14):** connected to Etekcity Nutrition Scale in Bluefy on iPhone via
+    1-tap Apple Shortcut (`bluefy://open?url=https://body.nickweseman.com/add`) and streamed live grams.
+- **Next — Phase 9 (Depth): READY TO START.**
+  - Recipes with scaling, reports (daily/weekly/monthly totals & averages vs goals, streaks, charts over
+    7/14/30/90 days), notes on entries and days, CSV/JSON export polish, and checking off remaining VeSync
+    parity items in `SPEC.md`.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist

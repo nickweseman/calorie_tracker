@@ -29,6 +29,7 @@ import { BottomBar, BottomBarSpacer } from './BottomBar.tsx';
 import { ApplyFavoriteSheet } from './FavoriteMealSheets.tsx';
 import { Sheet } from './Sheet.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
+import { FoodScalePanel } from './FoodScale.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
 import { Button, Empty, ErrorNote, EstimatedMark, Spinner, StepperField, selectInputContents } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
@@ -815,6 +816,9 @@ function QuantitySheet({
   const [portion, setPortion] = useState<{ id: string; count: string } | null>(
     !byServing && food.servings[0] ? { id: food.servings[0].id, count: '1' } : null,
   );
+  // When a Bluetooth food scale is connected, track its live positive grams
+  // automatically until the user manually types an amount or picks a serving.
+  const [scaleSynced, setScaleSynced] = useState(true);
   const serving = food.servings.find((s) => s.id === portion?.id);
   const { add } = useLogMutations(date);
 
@@ -824,6 +828,7 @@ function QuantitySheet({
    */
   const setCount = (count: string, of = serving) => {
     if (!of) return;
+    setScaleSynced(false);
     setPortion({ id: of.id, count });
     const n = Number.parseFloat(count.replace(',', '.'));
     if (Number.isFinite(n) && n > 0) setGrams(String(round(n * of.grams)));
@@ -883,6 +888,7 @@ function QuantitySheet({
           label={byServing ? 'Servings' : 'Amount'}
           value={grams}
           onChange={(next) => {
+            setScaleSynced(false);
             setGrams(next);
             setPortion(null);
           }}
@@ -893,6 +899,17 @@ function QuantitySheet({
           suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
           invalid={grams !== '' && !valid}
         />
+
+        {!byServing && (
+          <FoodScalePanel
+            synced={scaleSynced}
+            onResumeSync={() => setScaleSynced(true)}
+            onUseGrams={(g) => {
+              setGrams(String(g));
+              setPortion(null);
+            }}
+          />
+        )}
 
         {byServing && (
           <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">

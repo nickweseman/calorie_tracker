@@ -30,6 +30,7 @@ import {
   Toggle,
 } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
+import { useFoodScale } from '../lib/foodScale.ts';
 import { formatTime12h } from '../lib/labels.ts';
 import { buildDate, commit, version } from '../lib/version.ts';
 import { keys, useGoals, useMe, useMealSlots, useProfile } from '../lib/queries.ts';
@@ -55,6 +56,8 @@ export function Settings() {
         <ProfileCard />
 
         <AgentAccessCard />
+
+        <FoodScaleCard />
 
         <FoodSourcesCard />
 
@@ -1429,6 +1432,75 @@ function ProfileCard() {
           {save.isPending ? 'Saving…' : save.isSuccess ? 'Saved' : 'Save'}
         </Button>
       </form>
+    </Disclosure>
+  );
+}
+
+function FoodScaleCard() {
+  const scale = useFoodScale();
+  const hint = !scale.supported
+    ? 'Bluefy'
+    : scale.status === 'connected'
+      ? scale.reading && scale.reading.grams !== null
+        ? `${round(scale.reading.grams, 1)} g`
+        : 'Connected'
+      : scale.status === 'connecting'
+        ? 'Connecting…'
+        : 'Not connected';
+
+  return (
+    <Disclosure
+      title="Food scale"
+      hint={hint}
+      description="Stream live grams from an Etekcity Nutrition Scale directly into the logging screen via Web Bluetooth."
+    >
+      {!scale.supported ? (
+        <p className="text-muted text-[13px]">
+          This browser doesn't support Web Bluetooth (iOS Safari and Edge don't). To weigh
+          food live on iPhone, open <span className="text-ink">body.nickweseman.com</span>{' '}
+          in <span className="text-ink font-medium">Bluefy</span>, turn on the scale, and
+          close VeSync. Manual gram entry works in every browser.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          {scale.status === 'connected' ? (
+            <div className="bg-surface flex items-center justify-between gap-3 rounded-xl px-3.5 py-3">
+              <div>
+                <p className="text-ink text-sm font-medium">
+                  {scale.deviceName ?? 'Etekcity Nutrition Scale'}
+                </p>
+                <p className="text-muted mt-0.5 text-[13px]">
+                  {scale.reading === null
+                    ? 'Waiting for a reading…'
+                    : scale.reading.grams !== null
+                      ? `${round(scale.reading.grams, 1)} g · ${scale.reading.settled ? 'Stable' : 'Settling'}`
+                      : `${round(scale.reading.value, 1)} ${scale.reading.unit} (switch scale to g)`}
+                </p>
+              </div>
+              <Button variant="ghost" onClick={() => scale.disconnect()}>
+                Disconnect
+              </Button>
+            </div>
+          ) : (
+            <Button
+              className="w-full"
+              disabled={scale.status === 'connecting'}
+              onClick={() => void scale.connect({ preferReconnect: scale.canReconnect })}
+            >
+              {scale.status === 'connecting'
+                ? 'Connecting…'
+                : scale.canReconnect
+                  ? 'Reconnect food scale'
+                  : 'Connect food scale'}
+            </Button>
+          )}
+          {scale.error && <ErrorNote>{scale.error}</ErrorNote>}
+          <p className="text-faint text-xs">
+            Turn the scale on first and close VeSync on your phone (the scale accepts one
+            Bluetooth connection at a time).
+          </p>
+        </div>
+      )}
     </Disclosure>
   );
 }

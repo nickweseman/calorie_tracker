@@ -9,4 +9,5 @@ export * from './sittings.ts';
 export * from './balance.ts';
 export * from './goals.ts';
 export * from './origin.ts';
+export * from './foodScale.ts';
 export { DAY_ZONE, dayOfWeek, weekStart, weekDates } from './days.ts';
