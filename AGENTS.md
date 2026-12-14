@@ -11,10 +11,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 ## Status (as of 2026-12-14)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
   home PC + Cloudflare Tunnel. Reasoning: `docs/phase-0-plan.md`. Label reading moved to Phase 3.
-- **Phase 1 (Bluetooth): body scale DONE; food scale ON HOLD (user's decision).** Details in
-  "Bluetooth findings" below. Only open item: confirm the PC reaches the body scale from its usual spot.
-  The food scale needs a Pi Zero 2 W or ESP32, which the user is NOT buying: don't propose it again or
-  build toward Phase 8 until they bring it up. Grams are typed in.
+- **Phase 1 (Bluetooth): body scale DONE (range confirmed 2026-12-14); food scale moved to Bluefy Web Bluetooth for Phase 8.**
+  Details in "Bluetooth findings" below. No Pi Zero 2 W or ESP32 is being purchased — do NOT propose buying
+  hardware. For Phase 8, use **Bluefy** (free iPhone browser with Web Bluetooth) directly from the web app,
+  falling back gracefully to typed grams in browsers without Web Bluetooth.
 - **Phase 2 (Core app): DONE, approved 2026-12-13.**
   - Completed and pushed:
     1. eats merged into `master` (`8b3b3c1`); two Windows fixes (`c5d5494`: `migrate.ts` never ran on
@@ -164,12 +164,24 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        `captures/pending-readings.jsonl` for automatic retry, periodically cycles the WinRT BLE scanner for
        sleep/wake resilience, and registers `BodyTracker-ScaleListener` (`Author: _Nick`, boot, S4U,
        `StopExisting` so clicking Run in Task Scheduler cleanly restarts it).
-  - **Live test verified (2026-12-14):** ESF-551 discovered from its usual spot in 1 s, reading posted to
-    `POST /v1/scale/reading` (`origin = 'scale'`, impedance stored), and `BodyTracker-ScaleListener` is
-    running.
-  - **Phase 8 (food scale):** still no Pi/ESP32 purchased; **note for Phase 8:** try **Bluefy** (free iPhone
-    browser with Web Bluetooth) since the phone is already in hand when logging food. Next phase after Phase 7
-    sign-off is **Phase 8 (Bluefy food scale test)** or **Phase 9 (Depth)**.
+  - **Live test verified (2026-12-14):** ESF-551 discovered from its usual spot in 1 s, live weigh-ins
+    (including consecutive weigh-ins) posted to `POST /v1/scale/reading` (`origin = 'scale'`, impedance
+    stored) and auto-updated on iPhone Trends within seconds. All 3 Windows Scheduled Tasks
+    (`BodyTracker-Server`, `BodyTracker-ScaleListener`, `BodyTracker-Backup`) use `Author: _Nick` and
+    `MultipleInstancesPolicy=StopExisting` so clicking **Run** in Task Scheduler cleanly restarts them.
+- **Next — Phase 8 (Live food scale via Bluefy Web Bluetooth): READY TO START.**
+  - **Approach (user's decision 2026-12-14):** no Raspberry Pi or ESP32 hardware is purchased. Instead,
+    implement **Web Bluetooth** directly in the web app (`apps/web/`) for Nick's **Etekcity Nutrition Scale
+    (ESN00)** so he can use **Bluefy** (the free iPhone browser that supports Web Bluetooth) when weighing
+    food.
+  - **Protocol already decoded in `listener/read_food.py`:** service `0x1910`, characteristics `0x2C10`
+    (read), `0x2C11` (write), `0x2C12` (notify) — port the frame decoder from `listener/read_food.py` to
+    TypeScript in `packages/shared/` or `apps/web/src/lib/` with unit tests!
+  - **Graceful fallback (critical):** Safari/Edge iOS PWA lacks `navigator.bluetooth`; the food scale UI
+    ("Connect scale" / live grams / "Use scale" button) MUST only activate when Web Bluetooth is available
+    (or show a non-intrusive hint) and never block or break normal manual gram entry in any browser.
+  - **Exit criteria:** In Bluefy on iPhone, connecting to the Etekcity Nutrition Scale streams live grams
+    onto the food logging screen and "Use scale" fills the gram field cleanly.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
@@ -189,7 +201,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     slot guessing), `days.ts` (America/Chicago date keys & Sun–Sat week helpers), `origin.ts`,
     `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`.
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0022_favorite_meals`),
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0023_scale_weights`),
     `lib/` (foods, log, meals, planning, weights, sources, usda, fatsecret, off, label, oauth, tokens,
     dedupe, client-ip),
     `routes/` (REST under `/api`, `planning.ts`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
@@ -200,10 +212,11 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
     against the local Postgres dev DB with throwaway users).
-- `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`, `backup-db.ps1`,
-  `install-tasks.ps1`). Logs go to git-ignored `logs/`; nightly dumps go to git-ignored `backups/`.
-- `listener/`: Python Bluetooth scripts (Phase 1; Phase 7 turns `read_body.py` into a persistent scale
-  service). Own `requirements.txt`.
+- `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`,
+  `start-scale-listener.ps1`, `backup-db.ps1`, `install-tasks.ps1`). Logs go to git-ignored `logs/`;
+  nightly dumps go to git-ignored `backups/`.
+- `listener/`: Python Bluetooth scripts (`scan.py`, `read_body.py`, `read_food.py` with decoded ESN00
+  protocol, and `body_scale_service.py` persistent ESF-551 service). Own `requirements.txt`.
 
 ## Rules from the spec (do not regress)
 - **Macro order is always calories, fat, carbs, protein** — UI, REST, MCP responses, export, everything.
