@@ -891,7 +891,6 @@ function QuantitySheet({
           dp={byServing ? 2 : 1}
           inputMode="decimal"
           suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
-          autoFocus
           invalid={grams !== '' && !valid}
         />
 

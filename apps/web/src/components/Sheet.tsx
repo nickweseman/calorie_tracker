@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 /** A bottom sheet: reachable with a thumb, and dismissable with Escape. */
@@ -20,6 +20,16 @@ export function Sheet({
   // once, which also feels right: you finished, it is gone.
   const [leaving, setLeaving] = useState(false);
   const dismiss = useCallback(() => setLeaving(true), []);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const resetScroll = () => {
+      if (dialogRef.current) dialogRef.current.scrollTop = 0;
+    };
+    resetScroll();
+    const raf = requestAnimationFrame(resetScroll);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -52,6 +62,7 @@ export function Sheet({
         }`}
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
