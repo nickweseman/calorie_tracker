@@ -141,10 +141,16 @@ Any nutrient, including `netCarbsG`, can have a goal. The UI leads with **Net Ca
 Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 g fat, 300 g carbs,
 180 g protein** (calories/fat/carbs as limits, protein a target).
 
-## Body weight & AI access (Phase 6)
+## Body weight & AI access (Phases 6–7)
 
 - `weights` stores one weigh-in per `(user_id, measured_on)` in `weight_kg` (displayed/entered in **lb** via
-  `kgToLb`/`lbToKg`), tagged with `origin` (`web`, `claude`, `gemini`, `muse`, `api`, `scale`).
+  `kgToLb`/`lbToKg`), tagged with `origin` (`web`, `claude`, `gemini`, `muse`, `api`, `scale`),
+  `measured_at` (exact timestamp), `stable` (boolean, default `true`), and optional body-composition
+  fields (`impedance_ohm`, `body_fat_pct`, `body_composition` jsonb; migration `0023_scale_weights`).
+- `POST /v1/scale/reading` (authenticated with `X-API-Key` / Bearer secret phrase) is the dedicated
+  scale-ingest endpoint used by `listener/body_scale_service.py`: it rejects `stable: false`, explicitly
+  records `origin = 'scale'`, derives `measured_on` in `America/Chicago` from `measured_at`, and
+  deduplicates repeat deliveries within 5 minutes (`±0.05 kg`, `±2 Ω`).
 - `apps/api/src/lib/weights.ts` computes 7/14/30-day averages, weekly rate (`projectWeight`), goal progress,
   and latest scale reading (`origin = 'scale'`), shared across `/api/weights`, MCP (`log_weight`,
   `get_weight_trend`, `get_latest_scale_reading`), and `/v1/tools/*`.

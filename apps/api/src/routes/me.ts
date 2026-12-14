@@ -16,6 +16,7 @@ import {
   tdee,
   toDateKey,
   WEIGHT_GOALS,
+  weightEntryResponse,
   withDefaultKinds,
 } from '@eats/shared';
 import { and, asc, between, desc, eq } from 'drizzle-orm';
@@ -26,7 +27,7 @@ import { type AppDeps, requireUser } from '../app.ts';
 import { goals, users, weights } from '../db/schema.ts';
 import { goalOf, goalOn } from '../lib/log.ts';
 import { freezePastAutoEatenDefaults } from '../lib/planning.ts';
-import { upsertWeight } from '../lib/weights.ts';
+import { toWeightEntry, upsertWeight } from '../lib/weights.ts';
 import { listGrants, revokeGrant } from '../lib/oauth.ts';
 import {
   createToken,
@@ -49,8 +50,6 @@ const profileShape = z.object({
   agentHistory: z.boolean(),
   defaultsAutoEaten: z.boolean(),
 });
-
-const weightShape = z.object({ measuredOn: dateKey, weightKg: z.number() });
 
 export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const { db } = deps;
@@ -388,13 +387,13 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     {
       schema: {
         querystring: rangeQuery,
-        response: { 200: z.array(weightShape) },
+        response: { 200: z.array(weightEntryResponse) },
       },
     },
     async (req) => {
       const user = await requireUser(req);
-      return db
-        .select({ measuredOn: weights.measuredOn, weightKg: weights.weightKg })
+      const rows = await db
+        .select()
         .from(weights)
         .where(
           and(
@@ -403,17 +402,17 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           ),
         )
         .orderBy(asc(weights.measuredOn));
+      return rows.map(toWeightEntry);
     },
   );
 
   r.post(
     '/weights',
-    { schema: { body: createWeightBody, response: { 200: weightShape } } },
+    { schema: { body: createWeightBody, response: { 200: weightEntryResponse } } },
     async (req) => {
       const user = await requireUser(req);
       // One weight per day: logging again replaces it rather than stacking up.
-      const saved = await upsertWeight(db, user.id, req.body, 'web');
-      return { measuredOn: saved.measuredOn, weightKg: saved.weightKg };
+      return upsertWeight(db, user.id, req.body, 'web');
     },
   );
 

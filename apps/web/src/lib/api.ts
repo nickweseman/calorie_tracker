@@ -35,6 +35,7 @@ import type {
   UpdateMealSlotBody,
   UpdateSavedMealBody,
   UserResponse,
+  WeightEntryResponse,
 } from '@eats/shared';
 
 /** An API error carrying the server's message, which is written for humans. */
@@ -281,8 +282,8 @@ export const api = {
   revokeToken: (id: string) => send<{ ok: boolean }>('DELETE', `/tokens/${id}`),
 
   weights: (from: string, to: string) =>
-    get<{ measuredOn: string; weightKg: number }[]>(`/weights?from=${from}&to=${to}`),
+    get<WeightEntryResponse[]>(`/weights?from=${from}&to=${to}`),
   addWeight: (body: { measuredOn: string; weightKg: number }) =>
-    send<{ measuredOn: string; weightKg: number }>('POST', '/weights', body),
+    send<WeightEntryResponse>('POST', '/weights', body),
   deleteWeight: (date: string) => send<{ ok: boolean }>('DELETE', `/weights/${date}`),
 };

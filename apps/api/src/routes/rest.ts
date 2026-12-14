@@ -1,10 +1,11 @@
-import { originFromClientName } from '@eats/shared';
+import { originFromClientName, scaleReadingBody } from '@eats/shared';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import type { AppDeps } from '../app.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
 import { clientIp } from '../lib/client-ip.ts';
 import { resolveAccessToken } from '../lib/oauth.ts';
 import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
+import { recordScaleReading } from '../lib/weights.ts';
 import { callTool, TOOLS } from './mcp.ts';
 
 /**
@@ -69,33 +70,76 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         },
       },
     },
-    paths: Object.fromEntries(
-      TOOLS.map((t) => [
-        `/v1/tools/${t.name}`,
-        {
-          post: {
-            operationId: t.name,
-            summary: t.title,
-            description: t.description,
-            requestBody: {
-              required: false,
-              content: { 'application/json': { schema: t.inputSchema } },
+    paths: {
+      ...Object.fromEntries(
+        TOOLS.map((t) => [
+          `/v1/tools/${t.name}`,
+          {
+            post: {
+              operationId: t.name,
+              summary: t.title,
+              description: t.description,
+              requestBody: {
+                required: false,
+                content: { 'application/json': { schema: t.inputSchema } },
+              },
+              responses: {
+                '200': {
+                  description: 'Tool result',
+                  content: {
+                    'application/json': {
+                      schema: { $ref: '#/components/schemas/ToolResult' },
+                    },
+                  },
+                },
+                '401': { description: 'Missing or invalid API key' },
+              },
             },
-            responses: {
-              '200': {
-                description: 'Tool result',
-                content: {
-                  'application/json': {
-                    schema: { $ref: '#/components/schemas/ToolResult' },
+          },
+        ]),
+      ),
+      '/v1/scale/reading': {
+        post: {
+          operationId: 'record_scale_reading',
+          summary: 'Record a final stable weigh-in from the Bluetooth body scale',
+          description:
+            'Ingest a settled reading from the Etekcity BLE scale listener. Always stores origin="scale", ' +
+            'accepts weightKg or weightLb plus optional impedanceOhm, bodyFatPct, and bodyComposition, ' +
+            'and deduplicates repeat deliveries within 5 minutes.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    weightKg: { type: 'number', minimum: 20, maximum: 400 },
+                    weightLb: { type: 'number', minimum: 44, maximum: 880 },
+                    measuredAt: { type: 'string', format: 'date-time' },
+                    measuredOn: { type: 'string', format: 'date' },
+                    stable: { type: 'boolean', default: true },
+                    impedanceOhm: { type: 'number', minimum: 50, maximum: 2500 },
+                    bodyFatPct: { type: 'number', minimum: 1, maximum: 80 },
+                    bodyComposition: {
+                      type: 'object',
+                      additionalProperties: { type: 'number' },
+                    },
+                    scaleModel: { type: 'string' },
+                    hwVersion: { type: 'string' },
+                    swVersion: { type: 'string' },
                   },
                 },
               },
-              '401': { description: 'Missing or invalid API key' },
             },
           },
+          responses: {
+            '200': { description: 'Scale reading stored or deduplicated' },
+            '400': { description: 'Invalid or unstable reading' },
+            '401': { description: 'Missing or invalid API key' },
+          },
         },
-      ]),
-    ),
+      },
+    },
   };
 
   app.get('/v1/openapi.json', async (_req, reply) =>
@@ -130,6 +174,52 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       });
       req.log.info({ tool, tokenId: owner.tokenId, isError: result.isError }, 'rest tool call');
       return { isError: result.isError, text: result.content.map((c) => c.text).join('\n') };
+    },
+  );
+
+  app.post(
+    '/v1/scale/reading',
+    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const ip = clientIp(req);
+      const owner = await authenticate(req);
+      if (!owner) {
+        if (attempts.blocked(ip)) {
+          return reply
+            .status(429)
+            .header('retry-after', String(attempts.retryAfter(ip)))
+            .send({ error: 'Too many failed attempts. Try again later.' });
+        }
+        attempts.fail(ip);
+        req.log.warn({ ip }, 'scale ingest auth failed');
+        return reply.status(401).send({ error: 'Missing or invalid API key.' });
+      }
+
+      const parsed = scaleReadingBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply
+          .status(400)
+          .send({ error: parsed.error.issues[0]?.message ?? 'Invalid scale reading.' });
+      }
+      if (parsed.data.stable === false) {
+        return reply
+          .status(400)
+          .send({ error: 'Only final, stable scale readings can be recorded.' });
+      }
+
+      const result = await recordScaleReading(db, owner.id, parsed.data);
+      req.log.info(
+        {
+          tokenId: owner.tokenId,
+          measuredOn: result.entry.measuredOn,
+          weightLb: result.entry.weightLb,
+          impedanceOhm: result.entry.impedanceOhm,
+          deduplicated: result.deduplicated,
+          scaleModel: parsed.data.scaleModel,
+        },
+        'scale reading ingested',
+      );
+      return { ok: true, deduplicated: result.deduplicated, entry: result.entry };
     },
   );
 };

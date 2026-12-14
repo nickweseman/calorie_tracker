@@ -7,6 +7,7 @@ import {
   toDateKey,
   type LatestScaleReadingResponse,
   type Origin,
+  type ScaleReadingBody,
   type WeightEntryResponse,
   type WeightTrendResponse,
 } from '@eats/shared';
@@ -16,12 +17,22 @@ import { users, weights } from '../db/schema.ts';
 
 type WeightRow = typeof weights.$inferSelect;
 
+/** Two scale readings within this window & tolerance are treated as duplicates. */
+const SCALE_DEDUPE_WINDOW_MS = 5 * 60 * 1000;
+const SCALE_DEDUPE_KG_TOLERANCE = 0.05;
+const SCALE_DEDUPE_IMPEDANCE_TOLERANCE = 2;
+
 export function toWeightEntry(row: WeightRow): WeightEntryResponse {
   return {
     measuredOn: row.measuredOn,
     weightKg: round(row.weightKg, 3),
     weightLb: round(kgToLb(row.weightKg), 1),
     origin: row.origin,
+    measuredAt: row.measuredAt.toISOString(),
+    stable: row.stable,
+    impedanceOhm: row.impedanceOhm !== null ? round(row.impedanceOhm, 1) : null,
+    bodyFatPct: row.bodyFatPct !== null ? round(row.bodyFatPct, 1) : null,
+    bodyComposition: row.bodyComposition ?? null,
   };
 }
 
@@ -34,27 +45,121 @@ export async function upsertWeight(
   userId: string,
   input: {
     measuredOn?: string | undefined;
+    measuredAt?: Date | undefined;
     weightKg?: number | undefined;
     weightLb?: number | undefined;
+    stable?: boolean | undefined;
+    impedanceOhm?: number | null | undefined;
+    bodyFatPct?: number | null | undefined;
+    bodyComposition?: Record<string, number> | null | undefined;
   },
   origin: Origin = 'web',
 ): Promise<WeightEntryResponse> {
-  const measuredOn = input.measuredOn ?? toDateKey();
+  const measuredAt = input.measuredAt ?? new Date();
+  const measuredOn = input.measuredOn ?? toDateKey(measuredAt);
   const weightKg =
     input.weightKg !== undefined
       ? round(input.weightKg, 3)
       : round(lbToKg(input.weightLb!), 3);
+  const stable = input.stable ?? true;
+  const impedanceOhm =
+    input.impedanceOhm !== undefined && input.impedanceOhm !== null
+      ? round(input.impedanceOhm, 1)
+      : null;
+  const bodyFatPct =
+    input.bodyFatPct !== undefined && input.bodyFatPct !== null
+      ? round(input.bodyFatPct, 1)
+      : null;
+  const bodyComposition = input.bodyComposition ?? null;
 
   const [row] = await db
     .insert(weights)
-    .values({ userId, measuredOn, weightKg, origin })
+    .values({
+      userId,
+      measuredOn,
+      weightKg,
+      origin,
+      measuredAt,
+      stable,
+      impedanceOhm,
+      bodyFatPct,
+      bodyComposition,
+    })
     .onConflictDoUpdate({
       target: [weights.userId, weights.measuredOn],
-      set: { weightKg, origin },
+      set: {
+        weightKg,
+        origin,
+        measuredAt,
+        stable,
+        impedanceOhm,
+        bodyFatPct,
+        bodyComposition,
+      },
     })
     .returning();
   if (!row) throw new Error('weight upsert returned no row');
   return toWeightEntry(row);
+}
+
+/**
+ * Ingest a final, stable reading from the Bluetooth body scale listener.
+ * Always writes `origin = 'scale'` and deduplicates rapid repeat deliveries.
+ */
+export async function recordScaleReading(
+  db: Database,
+  userId: string,
+  input: ScaleReadingBody,
+): Promise<{ deduplicated: boolean; entry: WeightEntryResponse }> {
+  if (input.stable === false) {
+    throw new Error('Only final, stable scale readings can be recorded.');
+  }
+  const measuredAt = input.measuredAt ? new Date(input.measuredAt) : new Date();
+  const measuredOn = input.measuredOn ?? toDateKey(measuredAt);
+  const weightKg =
+    input.weightKg !== undefined
+      ? round(input.weightKg, 3)
+      : round(lbToKg(input.weightLb!), 3);
+  const impedanceOhm =
+    input.impedanceOhm !== undefined && input.impedanceOhm !== null
+      ? round(input.impedanceOhm, 1)
+      : null;
+
+  const [existing] = await db
+    .select()
+    .from(weights)
+    .where(and(eq(weights.userId, userId), eq(weights.measuredOn, measuredOn)))
+    .limit(1);
+
+  if (existing && existing.origin === 'scale') {
+    const sameWeight = Math.abs(existing.weightKg - weightKg) <= SCALE_DEDUPE_KG_TOLERANCE;
+    const sameImpedance =
+      (existing.impedanceOhm === null && impedanceOhm === null) ||
+      (existing.impedanceOhm !== null &&
+        impedanceOhm !== null &&
+        Math.abs(existing.impedanceOhm - impedanceOhm) <= SCALE_DEDUPE_IMPEDANCE_TOLERANCE);
+    const withinWindow =
+      Math.abs(measuredAt.getTime() - existing.measuredAt.getTime()) <= SCALE_DEDUPE_WINDOW_MS;
+    if (sameWeight && sameImpedance && withinWindow) {
+      return { deduplicated: true, entry: toWeightEntry(existing) };
+    }
+  }
+
+  const entry = await upsertWeight(
+    db,
+    userId,
+    {
+      measuredOn,
+      measuredAt,
+      weightKg,
+      stable: true,
+      impedanceOhm,
+      bodyFatPct: input.bodyFatPct ?? null,
+      bodyComposition: input.bodyComposition ?? null,
+    },
+    'scale',
+  );
+  return { deduplicated: false, entry };
 }
 
 function windowAverage(
@@ -178,13 +283,13 @@ export async function getLatestScaleReading(
       .select()
       .from(weights)
       .where(and(eq(weights.userId, userId), eq(weights.origin, 'scale')))
-      .orderBy(desc(weights.measuredOn), desc(weights.createdAt))
+      .orderBy(desc(weights.measuredOn), desc(weights.measuredAt))
       .limit(1),
     db
       .select()
       .from(weights)
       .where(eq(weights.userId, userId))
-      .orderBy(desc(weights.measuredOn), desc(weights.createdAt))
+      .orderBy(desc(weights.measuredOn), desc(weights.measuredAt))
       .limit(1),
   ]);
 
@@ -193,10 +298,10 @@ export async function getLatestScaleReading(
 
   return {
     scaleReading: scale
-      ? { ...toWeightEntry(scale), recordedAt: scale.createdAt.toISOString() }
+      ? { ...toWeightEntry(scale), recordedAt: scale.measuredAt.toISOString() }
       : null,
     latestAny: any
-      ? { ...toWeightEntry(any), recordedAt: any.createdAt.toISOString() }
+      ? { ...toWeightEntry(any), recordedAt: any.measuredAt.toISOString() }
       : null,
   };
 }

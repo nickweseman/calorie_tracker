@@ -573,6 +573,16 @@ export const weights = pgTable(
     measuredOn: date('measured_on').notNull(),
     weightKg: real('weight_kg').notNull(),
     origin: originEnum('origin').notNull().default('web'),
+    /** Exact timestamp of the weigh-in (used for scale readings and deduplication). */
+    measuredAt: timestamp('measured_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Final settled reading (always true for manual entries and stored scale readings). */
+    stable: boolean('stable').notNull().default(true),
+    /** Bioelectrical impedance in ohms when reported by the scale (e.g. ESF-551). */
+    impedanceOhm: real('impedance_ohm'),
+    /** Body fat percentage when reported by the scale. */
+    bodyFatPct: real('body_fat_pct'),
+    /** Optional additional body-composition metrics reported by the scale. */
+    bodyComposition: jsonb('body_composition').$type<Record<string, number>>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique('weights_user_date_uq').on(t.userId, t.measuredOn)],

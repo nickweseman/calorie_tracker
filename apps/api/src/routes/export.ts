@@ -90,7 +90,16 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .orderBy(asc(goals.effectiveFrom)),
 
       db
-        .select({ measuredOn: weights.measuredOn, weightKg: weights.weightKg })
+        .select({
+          measuredOn: weights.measuredOn,
+          weightKg: weights.weightKg,
+          origin: weights.origin,
+          measuredAt: weights.measuredAt,
+          stable: weights.stable,
+          impedanceOhm: weights.impedanceOhm,
+          bodyFatPct: weights.bodyFatPct,
+          bodyComposition: weights.bodyComposition,
+        })
         .from(weights)
         .where(eq(weights.userId, user.id))
         .orderBy(asc(weights.measuredOn)),

@@ -883,6 +883,36 @@ export const weightEntryResponse = z.object({
   weightKg: z.number(),
   weightLb: z.number(),
   origin: originSchema,
+  measuredAt: z.string(),
+  stable: z.boolean(),
+  impedanceOhm: z.number().nullable(),
+  bodyFatPct: z.number().nullable(),
+  bodyComposition: z.record(z.string(), z.number()).nullable(),
+});
+
+export const scaleReadingBody = z
+  .object({
+    weightKg: z.number().min(20).max(400).optional(),
+    weightLb: z.number().min(44).max(880).optional(),
+    measuredOn: dateKey.optional(),
+    measuredAt: z.iso.datetime({ offset: true }).optional(),
+    stable: z.boolean().default(true),
+    impedanceOhm: z.number().min(50).max(2500).nullable().optional(),
+    bodyFatPct: z.number().min(1).max(80).nullable().optional(),
+    bodyComposition: z.record(z.string(), z.number()).nullable().optional(),
+    scaleModel: z.string().max(80).optional(),
+    hwVersion: z.string().max(60).optional(),
+    swVersion: z.string().max(60).optional(),
+  })
+  .refine(
+    (b) => b.weightKg !== undefined || b.weightLb !== undefined,
+    'provide weightKg or weightLb',
+  );
+
+export const scaleReadingResponse = z.object({
+  ok: z.boolean(),
+  deduplicated: z.boolean(),
+  entry: weightEntryResponse,
 });
 
 export const weightTrendResponse = z.object({
@@ -974,6 +1004,8 @@ export type DaySummaryResponse = z.infer<typeof daySummaryResponse>;
 export type DuplicateGroupResponse = z.infer<typeof duplicateGroupResponse>;
 export type CreateWeightBody = z.infer<typeof createWeightBody>;
 export type WeightEntryResponse = z.infer<typeof weightEntryResponse>;
+export type ScaleReadingBody = z.infer<typeof scaleReadingBody>;
+export type ScaleReadingResponse = z.infer<typeof scaleReadingResponse>;
 export type WeightTrendResponse = z.infer<typeof weightTrendResponse>;
 export type LatestScaleReadingResponse = z.infer<typeof latestScaleReadingResponse>;
 export type ErrorResponse = z.infer<typeof errorResponse>;

@@ -1924,8 +1924,13 @@ export async function callTool(
 
   if (name === 'get_latest_scale_reading') {
     const r = await getLatestScaleReading(db, owner.id);
-    const fmt = (w: NonNullable<typeof r.latestAny>) =>
-      `${w.weightLb} lb (${w.weightKg} kg) on ${w.measuredOn}, recorded ${w.recordedAt}, via ${w.origin}`;
+    const fmt = (w: NonNullable<typeof r.latestAny>) => {
+      const extras: string[] = [];
+      if (w.impedanceOhm !== null) extras.push(`impedance ${w.impedanceOhm} Ω`);
+      if (w.bodyFatPct !== null) extras.push(`body fat ${w.bodyFatPct}%`);
+      const extraStr = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+      return `${w.weightLb} lb (${w.weightKg} kg)${extraStr} on ${w.measuredOn}, recorded ${w.recordedAt}, via ${w.origin}`;
+    };
     if (r.scaleReading) return text(`Latest scale reading: ${fmt(r.scaleReading)}`);
     return text(
       'No reading from the Bluetooth scale yet.' +

@@ -142,20 +142,30 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     (`FoodPicker`, `EntrySheet`, `Defaults`, `Favorites`), daily goals & height/goal weight (`Settings`),
     and today's weight (`WeightCard`). Removed `autoFocus` on `QuantitySheet` and added scroll-to-top on
     mount in `Sheet.tsx` so opening a food on iPhone stays at the top of the sheet.
-- **Next — Phase 7 (Live body weight): READY TO START.**
-  - **Current baseline (2026-12-14):** latest migration is `0022_favorite_meals.sql` (next is `0023_...`),
-    **301 tests passing**, `npm run typecheck` and `npm run build` clean, live production server running
-    via `BodyTracker-Server` on port 3000 behind `https://body.nickweseman.com`.
-  - **Scope for Phase 7:**
-    1. Turn `listener/read_body.py` (Etekcity ESF-551 BLE, uses `.\.venv\Scripts\python.exe`) into a
-       persistent Windows background service / Scheduled Task (`Author: _Nick`, boot + S4U, auto-reconnect
-       after drops/reboots) that posts stable, deduplicated weigh-ins directly to `http://127.0.0.1:3000`.
-    2. **Scale ingest & `origin = 'scale'`:** note that `originFromClientName` intentionally never returns
-       `'scale'` (enforced by `apps/api/test/origin.test.ts`), so add a dedicated scale-ingest endpoint or
-       device-token path that explicitly records `origin = 'scale'` (plus impedance / body-composition
-       fields & `measured_at` / `stable` flag if extending `weights` with migration `0023_...`).
-    3. Weight trend UI/polish (7-day average, weekly rate, goal progress, body-comp display if present)
-       and confirm PC Bluetooth range from the body scale's usual spot.
+- **Phase 7 (Live body weight): IMPLEMENTED, awaiting Nick's live scale check (2026-12-14).**
+  - **Current baseline (2026-12-14):** latest migration is `0023_scale_weights.sql` (next is `0024_...`),
+    **303 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Implemented:**
+    1. **Schema (`0023_scale_weights.sql`):** added `measured_at`, `stable`, `impedance_ohm`,
+       `body_fat_pct`, and `body_composition` (jsonb) to `weights`, included in `/api/weights` and
+       `/api/export`.
+    2. **Scale ingest (`POST /v1/scale/reading` in `apps/api/src/routes/rest.ts`, `recordScaleReading` in
+       `apps/api/src/lib/weights.ts`):** authenticated with `X-API-Key` / Bearer secret phrase, rejects
+       `stable: false`, explicitly writes `origin = 'scale'`, derives `measured_on` in `America/Chicago`,
+       deduplicates repeats within 5 minutes (`±0.05 kg`, `±2 Ω`), and documented in `/v1/openapi.json`.
+    3. **Weight trend UI (`apps/web/src/components/WeightCard.tsx`):** `Scale` badge + 12-hour sync
+       timestamp, impedance / body-fat display when present, 3-column summary strip (**7-day avg**,
+       **per week**, **goal delta**), and 15 s visible-tab auto-refresh so weigh-ins appear live.
+    4. **Persistent BLE service (`listener/body_scale_service.py`, `scripts/start-scale-listener.ps1`,
+       `scripts/install-tasks.ps1`):** auto-discovers & caches ESF-551 locally (`captures/scale-device.json`),
+       deduplicates repeats, queues unsent readings in `captures/pending-readings.jsonl` for automatic
+       retry, periodically cycles the WinRT BLE scanner for sleep/wake resilience, and registers
+       `BodyTracker-ScaleListener` (`Author: _Nick`, boot + 5-min watchdog, S4U).
+  - **Remaining for Nick's check:** add `SCALE_API_KEY=<secret phrase>` to `.env`, run
+    `scripts/install-tasks.ps1` as Administrator (to register `BodyTracker-ScaleListener`), and step on
+    the body scale from its usual spot to confirm range + live arrival on the phone.
+  - **Phase 8 (food scale) remains ON HOLD** (no Pi/ESP32 purchased); next phase after Phase 7 sign-off
+    is **Phase 9 (Depth)**.
 - **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist

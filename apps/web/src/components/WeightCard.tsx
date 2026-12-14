@@ -1,4 +1,12 @@
-import { addDays, kgToLb, lbToKg, projectWeight, round } from '@eats/shared';
+import {
+  addDays,
+  kgToLb,
+  lbToKg,
+  originLabel,
+  projectWeight,
+  round,
+  type WeightEntryResponse,
+} from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import {
@@ -13,6 +21,7 @@ import {
 } from 'recharts';
 import { Button, Card, ErrorNote, StepperField } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
+import { humanDate } from '../lib/labels.ts';
 import { keys, useProfile, WEIGHT_WINDOW_DAYS } from '../lib/queries.ts';
 
 const AVERAGE_DAYS = 7;
@@ -43,6 +52,10 @@ export function WeightCard({
   const weights = useQuery({
     queryKey: keys.weights(fetchFrom, today),
     queryFn: () => api.weights(fetchFrom, today),
+    // Poll gently while visible so stepping on the Bluetooth scale shows up
+    // on the phone within seconds without manually refreshing.
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const profile = useProfile();
@@ -54,13 +67,32 @@ export function WeightCard({
 
   // Straight off the readings rather than the plan: what the scale is
   // actually doing is the only thing that can date a goal.
+  const recentRows = useMemo(
+    () =>
+      (weights.data ?? []).filter(
+        (r) => r.measuredOn >= addDays(today, -WEIGHT_WINDOW_DAYS),
+      ),
+    [weights.data, today],
+  );
+
   const projection = useMemo(() => {
     if (targetKg === null) return null;
-    const recent = (weights.data ?? []).filter(
-      (r) => r.measuredOn >= addDays(today, -WEIGHT_WINDOW_DAYS),
+    return projectWeight(recentRows, targetKg, today);
+  }, [recentRows, targetKg, today]);
+
+  const rateProbe = useMemo(() => {
+    const anchor = targetKg ?? all.at(-1)?.weightKg ?? 0;
+    return projectWeight(recentRows, anchor, today);
+  }, [recentRows, targetKg, all, today]);
+
+  const avg7dLb = useMemo(() => {
+    const cutoff = addDays(today, -6);
+    const slice = (weights.data ?? []).filter(
+      (r) => r.measuredOn >= cutoff && r.measuredOn <= today,
     );
-    return projectWeight(recent, targetKg, today);
-  }, [weights.data, targetKg, today]);
+    if (slice.length === 0) return null;
+    return kgToLb(slice.reduce((acc, r) => acc + r.weightKg, 0) / slice.length);
+  }, [weights.data, today]);
 
   const latest = all.at(-1);
   const first = shown[0];
@@ -68,18 +100,53 @@ export function WeightCard({
   const changeLb =
     first && last && shown.length > 1 ? last.weightLb - first.weightLb : null;
   const loggedTodayLb = latest?.measuredOn === today ? latest.weightLb : null;
+  const weeklyRateLb =
+    rateProbe.status !== 'insufficient' ? kgToLb(rateProbe.kgPerWeek) : null;
+  const toGoalLb =
+    latest && targetLb !== null ? round(latest.weightLb - targetLb, 1) : null;
 
   return (
     <Card>
       <div className="mb-3 flex items-baseline justify-between gap-3">
         <div>
-          <p className="figure text-ink text-2xl font-medium">
-            {latest ? round(latest.weightLb) : '–'}
-            <span className="text-muted ml-1 text-sm font-normal">lb</span>
-          </p>
+          <div className="flex items-baseline gap-2">
+            <p className="figure text-ink text-2xl font-medium">
+              {latest ? round(latest.weightLb) : '–'}
+              <span className="text-muted ml-1 text-sm font-normal">lb</span>
+            </p>
+            {latest?.origin === 'scale' && (
+              <span className="bg-accent-soft text-accent rounded-full px-2 py-0.5 text-[11px] font-medium">
+                Scale
+              </span>
+            )}
+          </div>
           <p className="text-faint text-xs">
-            {latest ? 'Latest weight' : 'No weight logged yet'}
+            {latest
+              ? `${
+                  latest.origin === 'scale'
+                    ? 'Synced'
+                    : latest.origin === 'web'
+                      ? 'Logged'
+                      : `Via ${originLabel(latest.origin)}`
+                } · ${humanDate(latest.measuredOn, today)}${
+                  latest.measuredAt ? ` ${formatClock12h(latest.measuredAt)}` : ''
+                }`
+              : 'No weight logged yet'}
           </p>
+          {latest && (latest.impedanceOhm !== null || latest.bodyFatPct !== null) && (
+            <p className="text-muted mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+              {latest.bodyFatPct !== null && (
+                <span>
+                  Body fat <span className="figure text-ink">{round(latest.bodyFatPct, 1)}%</span>
+                </span>
+              )}
+              {latest.impedanceOhm !== null && (
+                <span>
+                  Impedance <span className="figure text-ink">{Math.round(latest.impedanceOhm)} Ω</span>
+                </span>
+              )}
+            </p>
+          )}
         </div>
         {changeLb !== null && (
           <div className="text-right">
@@ -95,6 +162,43 @@ export function WeightCard({
           </div>
         )}
       </div>
+
+      {latest && (avg7dLb !== null || weeklyRateLb !== null || toGoalLb !== null) && (
+        <div className="border-line mb-3 grid grid-cols-3 gap-2 border-y py-2.5 text-center">
+          <div>
+            <p className="figure text-ink text-sm font-medium">
+              {avg7dLb !== null ? `${round(avg7dLb)} lb` : '–'}
+            </p>
+            <p className="text-faint text-[11px]">7-day avg</p>
+          </div>
+          <div>
+            <p className="figure text-ink text-sm font-medium">
+              {weeklyRateLb !== null
+                ? `${weeklyRateLb > 0 ? '+' : ''}${round(weeklyRateLb, 2)} lb`
+                : '–'}
+            </p>
+            <p className="text-faint text-[11px]">per week</p>
+          </div>
+          <div>
+            <p className="figure text-ink text-sm font-medium">
+              {toGoalLb === null
+                ? '–'
+                : Math.abs(toGoalLb) < 0.2
+                  ? 'Reached'
+                  : `${toGoalLb > 0 ? '' : '+'}${round(Math.abs(toGoalLb))} lb`}
+            </p>
+            <p className="text-faint text-[11px]">
+              {toGoalLb === null
+                ? 'goal'
+                : Math.abs(toGoalLb) < 0.2
+                  ? 'at goal'
+                  : toGoalLb > 0
+                    ? 'above goal'
+                    : 'below goal'}
+            </p>
+          </div>
+        </div>
+      )}
 
       {weights.isError && <ErrorNote>Couldn't load your weight history.</ErrorNote>}
 
@@ -329,7 +433,7 @@ function humanSpan(days: number): string {
 }
 
 /** Trailing mean over the last `AVERAGE_DAYS` entries, once enough exist. */
-function withTrend(rows: { measuredOn: string; weightKg: number }[]) {
+function withTrend(rows: WeightEntryResponse[]) {
   return rows.map((row, i) => {
     const window = rows.slice(Math.max(0, i - AVERAGE_DAYS + 1), i + 1);
     const trendKg =
@@ -341,6 +445,16 @@ function withTrend(rows: { measuredOn: string; weightKg: number }[]) {
       weightLb: kgToLb(row.weightKg),
       trendLb: trendKg === null ? null : kgToLb(trendKg),
     };
+  });
+}
+
+function formatClock12h(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
   });
 }
 

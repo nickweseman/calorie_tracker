@@ -1,6 +1,7 @@
 # Registers Windows Scheduled Tasks for Body Tracker with Author = _Nick:
-#   1. BodyTracker-Server  (runs at boot + 5-min watchdog trigger, S4U, IgnoreNew, no time limit)
-#   2. BodyTracker-Backup  (runs nightly at 3:15 AM, S4U, StartWhenAvailable)
+#   1. BodyTracker-Server         (runs at boot + 5-min watchdog trigger, S4U, IgnoreNew, no time limit)
+#   2. BodyTracker-Backup         (runs nightly at 3:15 AM, S4U, StartWhenAvailable)
+#   3. BodyTracker-ScaleListener  (runs at boot + 5-min watchdog trigger, S4U, IgnoreNew, no time limit)
 # Run in an Administrator PowerShell (required for AtStartup / S4U).
 
 $ErrorActionPreference = 'Stop'
@@ -8,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot     = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $startScript  = Join-Path $repoRoot 'scripts\start-server.ps1'
 $backupScript = Join-Path $repoRoot 'scripts\backup-db.ps1'
+$scaleScript  = Join-Path $repoRoot 'scripts\start-scale-listener.ps1'
 $psExe        = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $currentUser  = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 
@@ -121,6 +123,39 @@ Register-ScheduledTask `
     -Principal $backupPrincipal `
     -Force | Out-Null
 Set-TaskAuthorNick -TaskName 'BodyTracker-Backup'
+
+# 3. BodyTracker-ScaleListener
+$scaleAction = New-ScheduledTaskAction `
+    -Execute $psExe `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scaleScript`"" `
+    -WorkingDirectory $repoRoot
+
+$scaleBootTrigger = New-ScheduledTaskTrigger -AtStartup
+$scaleBootTrigger.Delay = 'PT45S'
+
+$scaleWatchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 5)
+
+$scaleSettings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
+    -MultipleInstances IgnoreNew `
+    -RestartCount 999 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -StartWhenAvailable
+
+$scalePrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited
+
+Register-ScheduledTask `
+    -TaskName 'BodyTracker-ScaleListener' `
+    -Description 'Persistent Bluetooth listener for the Etekcity ESF-551 body scale.' `
+    -Action $scaleAction `
+    -Trigger @($scaleBootTrigger, $scaleWatchdogTrigger) `
+    -Settings $scaleSettings `
+    -Principal $scalePrincipal `
+    -Force | Out-Null
+Set-TaskAuthorNick -TaskName 'BodyTracker-ScaleListener'
 
 Get-ScheduledTask -TaskName 'BodyTracker-*' |
     Select-Object TaskName, Author, State |
