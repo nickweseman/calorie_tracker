@@ -79,6 +79,7 @@ export default defineConfig({
         // it from cache with the app shell and the sign-in never completes.
         navigateFallbackDenylist: [
           /^\/api\//,
+          /^\/cdn-cgi\//,
           /^\/oauth\//,
           /^\/\.well-known\//,
           /^\/mcp/,

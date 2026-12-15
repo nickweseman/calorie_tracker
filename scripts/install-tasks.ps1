@@ -2,15 +2,17 @@
 #   1. BodyTracker-Server         (runs at boot, S4U, StopExisting, no time limit)
 #   2. BodyTracker-Backup         (runs nightly at 3:15 AM, S4U, StopExisting, StartWhenAvailable)
 #   3. BodyTracker-ScaleListener  (runs at boot, S4U, StopExisting, no time limit)
-# All 3 tasks are safely rerunnable from Task Scheduler (StopExisting + process cleanup in scripts).
+#   4. BodyTracker-Watchdog       (runs every 5 min, S4U, IgnoreNew, restarts Server/Scale if down)
+# Server/Backup/Scale tasks are safely rerunnable from Task Scheduler (StopExisting + process cleanup).
 # Run in an Administrator PowerShell (required for AtStartup / S4U).
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot     = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$startScript  = Join-Path $repoRoot 'scripts\start-server.ps1'
-$backupScript = Join-Path $repoRoot 'scripts\backup-db.ps1'
-$scaleScript  = Join-Path $repoRoot 'scripts\start-scale-listener.ps1'
+$repoRoot       = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$startScript    = Join-Path $repoRoot 'scripts\start-server.ps1'
+$backupScript   = Join-Path $repoRoot 'scripts\backup-db.ps1'
+$scaleScript    = Join-Path $repoRoot 'scripts\start-scale-listener.ps1'
+$watchdogScript = Join-Path $repoRoot 'scripts\watchdog.ps1'
 $psExe        = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $currentUser  = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 
@@ -145,6 +147,35 @@ Register-ScheduledTask `
     -Principal $scalePrincipal `
     -Force | Out-Null
 Set-TaskAuthorNick -TaskName 'BodyTracker-ScaleListener' -MultipleInstancesPolicy 'StopExisting'
+
+# 4. BodyTracker-Watchdog (every 5 minutes, independent safety net)
+$watchdogAction = New-ScheduledTaskAction `
+    -Execute $psExe `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`"" `
+    -WorkingDirectory $repoRoot
+
+$watchdogTrigger = New-ScheduledTaskTrigger `
+    -Once `
+    -At (Get-Date).AddMinutes(1) `
+    -RepetitionInterval (New-TimeSpan -Minutes 5)
+
+$watchdogSettings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 5) `
+    -StartWhenAvailable
+
+$watchdogPrincipal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Limited
+
+Register-ScheduledTask `
+    -TaskName 'BodyTracker-Watchdog' `
+    -Description 'Checks Body Tracker server health and scale listener every 5 minutes and restarts if down.' `
+    -Action $watchdogAction `
+    -Trigger $watchdogTrigger `
+    -Settings $watchdogSettings `
+    -Principal $watchdogPrincipal `
+    -Force | Out-Null
+Set-TaskAuthorNick -TaskName 'BodyTracker-Watchdog' -MultipleInstancesPolicy 'IgnoreNew'
 
 Get-ScheduledTask -TaskName 'BodyTracker-*' |
     Select-Object TaskName, Author, State |

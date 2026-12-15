@@ -44,11 +44,42 @@ export class ApiError extends Error {
   // erasableSyntaxOnly forbids those, and that flag is what lets Node run
   // this TypeScript without a build step.
   readonly status: number;
+  /** True when a reverse proxy (e.g. Cloudflare Access) intercepted the API call to sign in. */
+  readonly requiresAccessAuth: boolean;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, requiresAccessAuth = false) {
     super(message);
     this.status = status;
+    this.requiresAccessAuth = requiresAccessAuth;
   }
+}
+
+const ACCESS_REAUTH_GUARD = 'body-tracker:access-reauth';
+const ACCESS_REAUTH_COOLDOWN_MS = 30_000;
+
+export function accessReauthUrl(): string {
+  const next =
+    typeof window !== 'undefined'
+      ? `${window.location.pathname}${window.location.search}`
+      : '/';
+  return `/api/auth/reauth?next=${encodeURIComponent(next || '/')}`;
+}
+
+/**
+ * Triggers a top-level navigation to /api/auth/reauth (bypassing the PWA
+ * service worker) so Cloudflare Access can re-authenticate the browser and
+ * return to the current route. Throttled to avoid redirect loops.
+ */
+function triggerAccessReauth(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const last = Number(sessionStorage.getItem(ACCESS_REAUTH_GUARD) ?? '0');
+    if (Date.now() - last < ACCESS_REAUTH_COOLDOWN_MS) return;
+    sessionStorage.setItem(ACCESS_REAUTH_GUARD, String(Date.now()));
+  } catch {
+    // sessionStorage unavailable; still allow navigation.
+  }
+  window.location.assign(accessReauthUrl());
 }
 
 /**
@@ -73,6 +104,10 @@ async function request<T>(
       ...init,
       signal: AbortSignal.timeout(timeoutMs),
       credentials: 'same-origin',
+      // /api/* never legitimately returns a 3xx redirect. Using 'manual' lets us
+      // distinguish an expired Cloudflare Access session (opaqueredirect) from a
+      // real network failure instead of failing with a generic CORS TypeError.
+      redirect: 'manual',
       // Only declare a JSON body when there is one. Sending the header with an
       // empty body makes Fastify reject the request outright, which silently
       // broke every bodyless call -- deleting a log entry, and signing out.
@@ -91,6 +126,16 @@ async function request<T>(
         : "Can't reach the server. Check your connection.",
       0,
     );
+  }
+
+  if (
+    res.type === 'opaqueredirect' ||
+    (res.status >= 300 && res.status < 400) ||
+    (res.status !== 204 &&
+      (res.headers.get('content-type') ?? '').toLowerCase().includes('text/html'))
+  ) {
+    triggerAccessReauth();
+    throw new ApiError('Your access session expired. Sign in to continue.', 401, true);
   }
 
   if (res.status === 204) return undefined as T;
@@ -227,7 +272,14 @@ export const api = {
    * the UI instead of replacing the app with a JSON error page.
    */
   exportData: async (): Promise<{ blob: Blob; filename: string }> => {
-    const res = await fetch('/api/export', { credentials: 'same-origin' });
+    const res = await fetch('/api/export', {
+      credentials: 'same-origin',
+      redirect: 'manual',
+    });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      triggerAccessReauth();
+      throw new ApiError('Your access session expired. Sign in to continue.', 401, true);
+    }
     if (!res.ok) {
       throw new ApiError('Could not prepare your export.', res.status);
     }

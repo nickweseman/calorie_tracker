@@ -4,7 +4,7 @@ import { UndoToast } from './components/UndoToast.tsx';
 import { UpdatePrompt } from './components/UpdatePrompt.tsx';
 import { TabBar } from './components/TabBar.tsx';
 import { Button, Spinner } from './components/ui.tsx';
-import { ApiError } from './lib/api.ts';
+import { accessReauthUrl, ApiError } from './lib/api.ts';
 import { useBottomInsets } from './lib/useBottomInsets.ts';
 import { useMe, useWarmCache } from './lib/queries.ts';
 import { Login } from './routes/Login.tsx';
@@ -158,18 +158,27 @@ export function App() {
   // login form for the second would invite you to type a password at a
   // server that cannot answer, and blame you when it fails.
   if (me.isError) {
+    const needsAccessAuth = me.error instanceof ApiError && me.error.requiresAccessAuth;
     return (
       <div className="grid min-h-dvh place-items-center px-6">
         <div className="max-w-sm text-center">
-          <h1 className="text-ink text-lg font-semibold">Can't reach Body Tracker</h1>
+          <h1 className="text-ink text-lg font-semibold">
+            {needsAccessAuth ? 'Session expired' : "Can't reach Body Tracker"}
+          </h1>
           <p className="text-muted mt-1 mb-5 text-[13px]">
             {me.error instanceof ApiError
               ? me.error.message
               : 'Something went wrong reaching the server.'}
           </p>
-          <Button onClick={() => void me.refetch()} disabled={me.isFetching}>
-            {me.isFetching ? 'Trying…' : 'Try again'}
-          </Button>
+          {needsAccessAuth ? (
+            <Button onClick={() => window.location.assign(accessReauthUrl())}>
+              Sign in
+            </Button>
+          ) : (
+            <Button onClick={() => void me.refetch()} disabled={me.isFetching}>
+              {me.isFetching ? 'Trying…' : 'Try again'}
+            </Button>
+          )}
         </div>
       </div>
     );

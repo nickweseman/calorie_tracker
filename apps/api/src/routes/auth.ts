@@ -142,6 +142,26 @@ export const authRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
   );
 
+  /**
+   * Top-level bounce endpoint used by the PWA when a reverse proxy (e.g.
+   * Cloudflare Access) intercepts an API fetch with a 302 login redirect.
+   * Navigating here bypasses the service worker (since /api/* is excluded from
+   * navigateFallback), lets the proxy complete sign-in, and sends the user
+   * straight back to the page they were on.
+   */
+  r.get(
+    '/reauth',
+    { schema: { querystring: z.object({ next: z.string().optional() }) } },
+    async (req, reply) => {
+      const raw = req.query.next ?? '/';
+      const safeNext =
+        raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')
+          ? raw
+          : '/';
+      return reply.redirect(safeNext, 302);
+    },
+  );
+
   app.setErrorHandler((error: FastifyError, req, reply) => {
     if (error instanceof InviteError) {
       return reply.status(403).send({ error: error.message });

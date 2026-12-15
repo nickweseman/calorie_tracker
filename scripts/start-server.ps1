@@ -88,9 +88,38 @@ try {
             -RedirectStandardError $errLog `
             -PassThru
 
+        # Accessing .Handle in Windows PowerShell 5.1 ensures .ExitCode is populated after exit.
+        $null = $proc.Handle
         Write-SupervisorLog "Started node.exe (pid=$($proc.Id))"
-        $proc.WaitForExit()
-        $exitCode = $proc.ExitCode
+
+        $healthFailures = 0
+        $wedged = $false
+        while (-not $proc.WaitForExit(30000)) {
+            $uptimeNow = ((Get-Date) - $startedAt).TotalSeconds
+            if ($uptimeNow -lt 20) { continue }
+            $healthy = $false
+            try {
+                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:3000/api/health' -TimeoutSec 5
+                if ($resp.ok -eq $true) { $healthy = $true }
+            } catch {
+                $healthy = $false
+            }
+            if ($healthy) {
+                $healthFailures = 0
+            } else {
+                $healthFailures++
+                Write-SupervisorLog "Health check failed ($healthFailures/3) for node.exe (pid=$($proc.Id))"
+                if ($healthFailures -ge 3) {
+                    $wedged = $true
+                    Write-SupervisorLog "node.exe (pid=$($proc.Id)) unresponsive for 3 checks; terminating for restart"
+                    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                    $proc.WaitForExit(5000) | Out-Null
+                    break
+                }
+            }
+        }
+
+        $exitCode = if ($wedged) { 'wedged' } else { $proc.ExitCode }
         $uptimeSec = [int]((Get-Date) - $startedAt).TotalSeconds
         $proc = $null
 
