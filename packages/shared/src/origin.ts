@@ -3,7 +3,16 @@
  * Stored on log entries, foods, goals and weights.
  */
 
-export const ORIGINS = ['web', 'claude', 'gemini', 'muse', 'api', 'scale'] as const;
+export const ORIGINS = [
+  'web',
+  'claude',
+  'gemini',
+  'muse',
+  'api',
+  'scale',
+  'apple_health',
+  'vesync',
+] as const;
 export type Origin = (typeof ORIGINS)[number];
 
 /**
@@ -17,6 +26,7 @@ export function originFromClientName(name: string | null | undefined): Origin {
   if (n.includes('claude')) return 'claude';
   if (n.includes('gemini')) return 'gemini';
   if (n.includes('muse') || n.includes('meta')) return 'muse';
+  if (n.includes('health') || n.includes('shortcut')) return 'apple_health';
   return 'api';
 }
 
@@ -27,6 +37,8 @@ const LABELS: Record<Origin, string> = {
   muse: 'Meta Muse',
   api: 'the API',
   scale: 'the scale',
+  apple_health: 'Apple Health',
+  vesync: 'VeSync',
 };
 
 /** "Claude", "Meta Muse", "the API": for "Logged via ...". */

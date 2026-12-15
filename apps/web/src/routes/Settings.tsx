@@ -22,6 +22,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { AppleHealthCard } from '../components/AppleHealthCard.tsx';
 import {
   Button,
   Card,
@@ -60,6 +61,8 @@ export function Settings() {
         <AgentAccessCard />
 
         <FoodScaleCard />
+
+        <AppleHealthCard />
 
         <FoodSourcesCard />
 

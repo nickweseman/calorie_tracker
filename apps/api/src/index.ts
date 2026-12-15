@@ -12,6 +12,7 @@ import { runMigrations } from './db/migrate.ts';
 import { loadEnv } from './env.ts';
 import { createFatSecretClient } from './lib/fatsecret.ts';
 import { createLabelReader } from './lib/label.ts';
+import { createMealPhotoReader } from './lib/meal-photo.ts';
 import { createOffClient } from './lib/off.ts';
 import { createUsdaClient } from './lib/usda.ts';
 import { purgeExpiredSessions } from './lib/auth.ts';
@@ -76,6 +77,12 @@ const labelReader = createLabelReader({
   anthropicApiKey: env.ANTHROPIC_API_KEY,
   anthropicModel: env.ANTHROPIC_MODEL,
 });
+const mealPhotoReader = createMealPhotoReader({
+  geminiApiKey: env.GEMINI_API_KEY,
+  geminiModel: env.GEMINI_MODEL,
+  anthropicApiKey: env.ANTHROPIC_API_KEY,
+  anthropicModel: env.ANTHROPIC_MODEL,
+});
 
 const app = await buildApp({
   db,
@@ -83,6 +90,7 @@ const app = await buildApp({
   usda,
   fatsecret,
   labelReader,
+  mealPhotoReader,
   env: { ...env, WEB_DIST: webDist },
 });
 

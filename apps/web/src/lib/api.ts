@@ -23,9 +23,17 @@ import type {
   GoalBody,
   GoalsResponse,
   GoalTargets,
+  HealthExportResponse,
+  HealthMetricEntryResponse,
+  HistoryImportBody,
+  HistoryImportResponse,
   LabelScanResponse,
   LogEntryResponse,
+  LogMealBody,
+  LogMealResponse,
   MaterializeDefaultItemBody,
+  MealPhotoScanBody,
+  MealPhotoScanResponse,
   MealSlotResponse,
   MyFoodResponse,
   ProfileBody,
@@ -177,6 +185,7 @@ export const api = {
   addEntry: (body: CreateLogBody) => send<LogEntryResponse>('POST', '/log', body),
   addEntries: (body: CreateLogBatchBody) =>
     send<LogEntryResponse[]>('POST', '/log/batch', body),
+  logMeal: (body: LogMealBody) => send<LogMealResponse>('POST', '/log/meal', body),
   updateEntry: (
     id: string,
     body: {
@@ -254,6 +263,12 @@ export const api = {
       '/foods/label',
       { method: 'POST', body: JSON.stringify(body) },
       35_000,
+    ),
+  scanMealPhoto: (body: MealPhotoScanBody) =>
+    request<MealPhotoScanResponse>(
+      '/foods/meal-photo',
+      { method: 'POST', body: JSON.stringify(body) },
+      45_000,
     ),
   food: (id: string) => get<FoodResponse>(`/foods/${id}`),
   /** A USDA or FatSecret search hit, stored as a food and returned. */
@@ -368,4 +383,17 @@ export const api = {
   addWeight: (body: { measuredOn: string; weightKg: number }) =>
     send<WeightEntryResponse>('POST', '/weights', body),
   deleteWeight: (date: string) => send<{ ok: boolean }>('DELETE', `/weights/${date}`),
+
+  healthMetrics: (from: string, to: string) =>
+    get<HealthMetricEntryResponse[]>(`/health-sync/metrics?from=${from}&to=${to}`),
+  healthExport: (date?: string) =>
+    get<HealthExportResponse>(
+      `/health-sync/export${date ? `?date=${encodeURIComponent(date)}` : ''}`,
+    ),
+  importWeightHistory: (body: HistoryImportBody) =>
+    request<HistoryImportResponse>(
+      '/health-sync/import-history',
+      { method: 'POST', body: JSON.stringify(body) },
+      60_000,
+    ),
 };

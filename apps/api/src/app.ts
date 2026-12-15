@@ -18,11 +18,13 @@ import type { Env } from './env.ts';
 import { resolveSession, SESSION_COOKIE, type SessionUser } from './lib/auth.ts';
 import type { FatSecretClient } from './lib/fatsecret.ts';
 import type { LabelReader } from './lib/label.ts';
+import type { MealPhotoReader } from './lib/meal-photo.ts';
 import type { OffClient } from './lib/off.ts';
 import type { UsdaClient } from './lib/usda.ts';
 import { authRoutes } from './routes/auth.ts';
 import { exportRoutes } from './routes/export.ts';
 import { foodRoutes } from './routes/foods.ts';
+import { healthSyncRoutes } from './routes/health-sync.ts';
 import { logRoutes } from './routes/log.ts';
 import { mcpRoutes } from './routes/mcp.ts';
 import { oauthRoutes } from './routes/oauth.ts';
@@ -47,6 +49,8 @@ export interface AppDeps {
   fatsecret?: FatSecretClient | null;
   /** Vision API label reader; null or absent when neither Gemini nor Anthropic key is set. */
   labelReader?: LabelReader | null;
+  /** Vision API whole-meal photo scanner; null or absent when neither Gemini nor Anthropic key is set. */
+  mealPhotoReader?: MealPhotoReader | null;
 }
 
 /** 401 unless a valid session cookie resolved to a user. */
@@ -109,6 +113,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(planningRoutes, { prefix: '/api', ...deps });
   await app.register(meRoutes, { prefix: '/api', ...deps });
   await app.register(exportRoutes, { prefix: '/api', ...deps });
+  await app.register(healthSyncRoutes, { prefix: '/api/health-sync', ...deps });
   // Not under /api: an MCP endpoint is its own protocol surface, and the URL
   // is what gets pasted into a connector.
   await app.register(mcpRoutes, { ...deps });

@@ -226,13 +226,31 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     4. **Food input units (`packages/shared/src/units.ts`, `apps/web/src/components/AmountUnitInput.tsx`):**
        compact `g | oz | lb:oz | mL | mL milk` unit switcher on `QuantitySheet` and `EntrySheet`
        (defaults to `g`, converts live to grams).
-- **Next — Phase 10 (Extras): READY TO START.**
-  - **Scope:** Whole-meal photo scanning in the app (reusing `GEMINI_API_KEY` / `ANTHROPIC_API_KEY`
-    vision setup; identify foods & portions, match to database foods, editable review before saving,
-    anything unmatched saved as a labeled estimate — label reading was already done in Phase 3) and
-    Apple Health sync (see Phase 12 detail in `SPEC.md` for Nick's two-way sync + VeSync history-import
-    preferences). **Second profile dropped 2026-12-15 — single-user only, do not build multi-profile.**
-- **Phase 11 (FatSecret Premier Free + UI fixes): SPEC ONLY, added 2026-12-15, NOT implemented.**
+- **Phase 10 (Extras): DONE, ready for phone verification (2026-12-15).**
+  - **Current baseline (2026-12-15):** latest migration is `0025_apple_health.sql` (next is `0026_...`),
+    **331 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Implemented:**
+    1. **Whole-meal photo scanning in the app:** `apps/api/src/lib/meal-photo.ts` (reusing `GEMINI_API_KEY`
+       / `ANTHROPIC_API_KEY`), `POST /api/foods/meal-photo`, `POST /api/log/meal`, and
+       `apps/web/src/components/MealPhotoSheet.tsx` (camera button in `Add.tsx` header). Identifies foods
+       & portions with optional user hint, matches against the database in canonical order (own →
+       FatSecret → USDA → OFF, hydrating top external hit so exact DB macros show immediately), offers
+       an editable review sheet (grams, match switcher + manual search, AI-estimate macro editing,
+       eaten/planned toggle, live totals in canonical order), and saves unmatched items as labeled AI
+       estimates (`estimated: true`).
+    2. **Apple Health two-way sync + VeSync / Apple Health history import (`0025_apple_health.sql`):**
+       added `'apple_health'` & `'vesync'` to `origin` enum, `weights.external_id`, and `health_metrics`
+       table (`steps`, `active_kcal`, `sleep_min`, `resting_hr`, `workout`). Added REST Shortcuts
+       endpoints (`GET /v1/health/export`, `POST /v1/health/import`, documented in `/v1/openapi.json`)
+       with loop prevention (never echoes `apple_health` weights back; ignores `Body Tracker` inbound
+       sources) and conflict resolution (existing `scale`/`web` weigh-ins always win). Added web
+       endpoints (`/api/health-sync/metrics`, `/api/health-sync/export`,
+       `/api/health-sync/import-history`), `AppleHealthCard.tsx` in Settings (iOS Shortcuts URLs +
+       today's export preview + VeSync CSV / Apple Health XML history importer with client-side XML
+       pre-filtering and dry-run preview), `VeSync` / `Apple Health` badges in `WeightCard.tsx`, and
+       synced Apple Health activity summary on `Trends.tsx`.
+  - **Second profile dropped 2026-12-15 — single-user only.**
+- **Next — Phase 11 (FatSecret Premier Free + UI fixes): SPEC ONLY, added 2026-12-15, NOT implemented.**
   Full detail is SPEC.md → "Phase 11 detail" at the end of the spec; it starts only after Phases 9–10
   unless Nick reorders it, and nothing in earlier phases changes. Summary of what was recorded:
   - On 2026-12-14 FatSecret provisioned Nick's existing API key with free **Premier Free** access

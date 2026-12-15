@@ -1,12 +1,15 @@
 import { guessSlot } from '@eats/shared';
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { FoodPicker } from '../components/FoodPicker.tsx';
 import { FoodScaleHeaderButton } from '../components/FoodScale.tsx';
 import { MealSwitch } from '../components/MealMenu.tsx';
+import { MealPhotoSheet } from '../components/MealPhotoSheet.tsx';
 import { Spinner } from '../components/ui.tsx';
+import { api } from '../lib/api.ts';
 import { humanDate } from '../lib/labels.ts';
-import { useMealSlots } from '../lib/queries.ts';
+import { keys, useMealSlots } from '../lib/queries.ts';
 import { useToday } from '../lib/useToday.ts';
 
 /**
@@ -35,6 +38,12 @@ export function Add() {
     guessSlot(slots);
 
   const [scanning, setScanning] = useState(false);
+  const [photoScanning, setPhotoScanning] = useState(false);
+  const labelStatus = useQuery({
+    queryKey: keys.labelStatus,
+    queryFn: api.labelStatus,
+    staleTime: 5 * 60_000,
+  });
   const focusToken = params.get('focus');
   const initialFoodId = params.get('picked') ?? undefined;
   const at = params.get('at');
@@ -105,6 +114,32 @@ export function Add() {
           </div>
           <div className="-mr-3 flex shrink-0 items-center gap-0.5">
             <FoodScaleHeaderButton />
+            {labelStatus.data?.enabled && (
+              <button
+                type="button"
+                onClick={() => setPhotoScanning(true)}
+                aria-label="Scan a meal photo"
+                title="Scan a meal photo"
+                className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+              >
+                <span aria-hidden>&#8203;</span>
+                <svg
+                  viewBox="0 0 24 24"
+                  className="relative top-px size-5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  aria-hidden
+                >
+                  <path
+                    d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.2-2h6l1.2 2h1.3A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="12" cy="13" r="3.2" />
+                </svg>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setScanning(true)}
@@ -131,27 +166,40 @@ export function Add() {
       </header>
 
       {activeSlot && (
-        <FoodPicker
-          date={date}
-          slot={activeSlot}
-          slots={slots}
-          autoFocusToken={focusToken ?? undefined}
-          initialFoodId={initialFoodId}
-          onInitialFoodHandled={() =>
-            setParams(
-              (prev) => {
-                const p = new URLSearchParams(prev);
-                p.delete('picked');
-                return p;
-              },
-              { replace: true },
-            )
-          }
-          scanning={scanning}
-          onScanClose={() => setScanning(false)}
-          eatenAt={eatenAt}
-          onDone={() => navigate(date === today ? '/' : `/day/${date}`)}
-        />
+        <>
+          <FoodPicker
+            date={date}
+            slot={activeSlot}
+            slots={slots}
+            autoFocusToken={focusToken ?? undefined}
+            initialFoodId={initialFoodId}
+            onInitialFoodHandled={() =>
+              setParams(
+                (prev) => {
+                  const p = new URLSearchParams(prev);
+                  p.delete('picked');
+                  return p;
+                },
+                { replace: true },
+              )
+            }
+            scanning={scanning}
+            onScanClose={() => setScanning(false)}
+            eatenAt={eatenAt}
+            onDone={() => navigate(date === today ? '/' : `/day/${date}`)}
+          />
+          <MealPhotoSheet
+            open={photoScanning}
+            onClose={() => setPhotoScanning(false)}
+            date={date}
+            slot={activeSlot}
+            eatenAt={eatenAt}
+            onDone={() => {
+              setPhotoScanning(false);
+              navigate(date === today ? '/' : `/day/${date}`);
+            }}
+          />
+        </>
       )}
     </>
   );

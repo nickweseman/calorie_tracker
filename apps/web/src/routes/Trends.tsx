@@ -80,6 +80,30 @@ export function Trends() {
     enabled: valid,
   });
 
+  const healthMetrics = useQuery({
+    queryKey: ['health-metrics', from, to] as const,
+    queryFn: () => api.healthMetrics(from, to),
+    enabled: valid,
+  });
+
+  const healthSummary = useMemo(() => {
+    const list = healthMetrics.data ?? [];
+    if (list.length === 0) return null;
+    const avgOf = (type: string) => {
+      const slice = list.filter((m) => m.type === type);
+      if (slice.length === 0) return null;
+      return slice.reduce((a, b) => a + b.value, 0) / slice.length;
+    };
+    return {
+      count: list.length,
+      avgSteps: avgOf('steps'),
+      avgActiveKcal: avgOf('active_kcal'),
+      avgSleepMin: avgOf('sleep_min'),
+      avgRestingHr: avgOf('resting_hr'),
+      workouts: list.filter((m) => m.type === 'workout').length,
+    };
+  }, [healthMetrics.data]);
+
   const maintenance = useMaintenance();
   const rows = summary.data ?? [];
   const stats = useMemo(() => summarise(rows), [rows]);
@@ -197,6 +221,61 @@ export function Trends() {
       {valid && (
         <div className="mb-6">
           <WeightCard from={from} to={to} today={today} />
+        </div>
+      )}
+
+      {valid && healthSummary && (
+        <div className="mb-6">
+          <Card>
+            <div className="mb-2 flex items-baseline justify-between gap-2">
+              <h2 className="text-ink text-sm font-semibold">Apple Health activity</h2>
+              <span className="text-faint text-xs">daily avg in range</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {healthSummary.avgSteps !== null && (
+                <div>
+                  <p className="figure text-ink text-lg font-medium">
+                    {Math.round(healthSummary.avgSteps).toLocaleString('en-US')}
+                  </p>
+                  <p className="text-faint text-xs">steps / day</p>
+                </div>
+              )}
+              {healthSummary.avgActiveKcal !== null && (
+                <div>
+                  <p className="figure text-ink text-lg font-medium">
+                    {Math.round(healthSummary.avgActiveKcal).toLocaleString('en-US')}
+                  </p>
+                  <p className="text-faint text-xs">active kcal / day</p>
+                </div>
+              )}
+              {healthSummary.avgSleepMin !== null && (
+                <div>
+                  <p className="figure text-ink text-lg font-medium">
+                    {(healthSummary.avgSleepMin / 60).toFixed(1)}h
+                  </p>
+                  <p className="text-faint text-xs">sleep / night</p>
+                </div>
+              )}
+              {healthSummary.avgRestingHr !== null && (
+                <div>
+                  <p className="figure text-ink text-lg font-medium">
+                    {Math.round(healthSummary.avgRestingHr)} bpm
+                  </p>
+                  <p className="text-faint text-xs">resting HR</p>
+                </div>
+              )}
+              {healthSummary.workouts > 0 && (
+                <div>
+                  <p className="figure text-ink text-lg font-medium">
+                    {healthSummary.workouts}
+                  </p>
+                  <p className="text-faint text-xs">
+                    workout{healthSummary.workouts === 1 ? '' : 's'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </Card>
         </div>
       )}
 

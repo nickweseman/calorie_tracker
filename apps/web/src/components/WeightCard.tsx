@@ -114,9 +114,15 @@ export function WeightCard({
               {latest ? round(latest.weightLb) : '–'}
               <span className="text-muted ml-1 text-sm font-normal">lb</span>
             </p>
-            {latest?.origin === 'scale' && (
+            {(latest?.origin === 'scale' ||
+              latest?.origin === 'vesync' ||
+              latest?.origin === 'apple_health') && (
               <span className="bg-accent-soft text-accent rounded-full px-2 py-0.5 text-[11px] font-medium">
-                Scale
+                {latest.origin === 'scale'
+                  ? 'Scale'
+                  : latest.origin === 'vesync'
+                    ? 'VeSync'
+                    : 'Apple Health'}
               </span>
             )}
           </div>

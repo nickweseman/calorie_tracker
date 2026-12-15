@@ -1,4 +1,4 @@
-import { ORIGINS, type GoalTargets } from '@eats/shared';
+import { HEALTH_METRIC_TYPES, ORIGINS, type GoalTargets } from '@eats/shared';
 import {
   boolean,
   date,
@@ -22,8 +22,10 @@ export const defaultOverrideModeEnum = pgEnum('default_override_mode', ['skip', 
 /** Where a food's numbers came from (docs/data-model.md -> Food sources). */
 export const foodSourceEnum = pgEnum('food_source', ['off', 'custom', 'usda', 'fatsecret']);
 export const sexEnum = pgEnum('sex', ['male', 'female']);
-/** Who wrote a row: the app, an assistant, the API, the scale listener. */
+/** Who wrote a row: the app, an assistant, the API, the scale listener, Apple Health, VeSync. */
 export const originEnum = pgEnum('origin', ORIGINS);
+/** Inbound Apple Health activity/recovery metric types. */
+export const healthMetricTypeEnum = pgEnum('health_metric_type', HEALTH_METRIC_TYPES);
 export const activityLevelEnum = pgEnum('activity_level', [
   'sedentary',
   'light',
@@ -600,9 +602,45 @@ export const weights = pgTable(
     bodyFatPct: real('body_fat_pct'),
     /** Optional additional body-composition metrics reported by the scale. */
     bodyComposition: jsonb('body_composition').$type<Record<string, number>>(),
+    /** Optional external identifier (Apple Health UUID or VeSync timestamp key) for deduplication. */
+    externalId: text('external_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [unique('weights_user_date_uq').on(t.userId, t.measuredOn)],
+  (t) => [
+    unique('weights_user_date_uq').on(t.userId, t.measuredOn),
+    index('weights_user_external_idx').on(t.userId, t.externalId),
+  ],
+);
+
+/**
+ * Inbound Apple Health activity and recovery samples (steps, active calories,
+ * sleep, resting heart rate, workouts). Deduplicated per user + type + dedupeKey
+ * so re-running an iOS Shortcut never creates duplicates.
+ */
+export const healthMetrics = pgTable(
+  'health_metrics',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    metricType: healthMetricTypeEnum('metric_type').notNull(),
+    measuredOn: date('measured_on').notNull(),
+    measuredAt: timestamp('measured_at', { withTimezone: true }).notNull().defaultNow(),
+    value: real('value').notNull(),
+    unit: text('unit').notNull(),
+    /** External sample ID when provided, else `${metricType}:${measuredOn}` for daily rollups. */
+    dedupeKey: text('dedupe_key').notNull(),
+    externalId: text('external_id'),
+    sourceName: text('source_name'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>(),
+    origin: originEnum('origin').notNull().default('api'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('health_metrics_user_type_key_uq').on(t.userId, t.metricType, t.dedupeKey),
+    index('health_metrics_user_date_idx').on(t.userId, t.measuredOn),
+  ],
 );
 
 /*

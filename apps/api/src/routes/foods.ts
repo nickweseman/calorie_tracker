@@ -12,6 +12,8 @@ import {
   foodSearchResponse,
   labelScanBody,
   labelScanResponse,
+  mealPhotoScanBody,
+  mealPhotoScanResponse,
   mealSchema,
   mergeFoodsBody,
   openExternalBody,
@@ -69,13 +71,18 @@ import {
 } from '../lib/foods.ts';
 import { ExternalUnavailableError } from '../lib/external.ts';
 import { LabelReadError, LabelUnavailableError } from '../lib/label.ts';
+import {
+  matchMealPhotoItems,
+  MealPhotoReadError,
+  MealPhotoUnavailableError,
+} from '../lib/meal-photo.ts';
 import { lookupBarcode, openExternal, searchExternal } from '../lib/sources.ts';
 
 const barcodeParam = z.object({ code: z.string().regex(/^\d{6,14}$/) });
 const idParam = z.object({ id: z.uuid() });
 
 export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
-  const { db, off, usda, fatsecret, labelReader } = deps;
+  const { db, off, usda, fatsecret, labelReader, mealPhotoReader } = deps;
   const r = app.withTypeProvider<ZodTypeProvider>();
 
   r.get(
@@ -424,6 +431,55 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           return reply.status(422).send({ error: err.message });
         }
         if (err instanceof LabelUnavailableError) {
+          return reply.status(503).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  /** Analyze a whole-meal photo, match foods against the database, and return an editable review. */
+  r.post(
+    '/meal-photo',
+    {
+      bodyLimit: 6 * 1024 * 1024,
+      config: { rateLimit: { max: 20, timeWindow: '15 minutes' } },
+      schema: {
+        body: mealPhotoScanBody,
+        response: {
+          200: mealPhotoScanResponse,
+          422: errorResponse,
+          503: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      if (!mealPhotoReader) {
+        return reply.status(503).send({
+          error:
+            'Meal photo scanning is not configured on this server (add GEMINI_API_KEY or ANTHROPIC_API_KEY to .env).',
+        });
+      }
+      try {
+        const parsed = await mealPhotoReader.analyzeMeal(
+          req.body.imageBase64,
+          req.body.mimeType,
+          req.body.hint,
+        );
+        const matched = await matchMealPhotoItems(
+          db,
+          user.id,
+          parsed,
+          { off, usda, fatsecret },
+          req.log,
+        );
+        return { provider: mealPhotoReader.provider, ...matched };
+      } catch (err) {
+        if (err instanceof MealPhotoReadError) {
+          return reply.status(422).send({ error: err.message });
+        }
+        if (err instanceof MealPhotoUnavailableError) {
           return reply.status(503).send({ error: err.message });
         }
         throw err;

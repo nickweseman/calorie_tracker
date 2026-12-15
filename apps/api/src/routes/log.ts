@@ -11,6 +11,8 @@ import {
   defaultOverrideBody,
   errorResponse,
   logEntryResponse,
+  logMealBody,
+  logMealResponse,
   materializeDefaultItemBody,
   rangeQuery,
   setDayNoteBody,
@@ -31,6 +33,7 @@ import {
   snapshotFor,
   toEntryResponse,
 } from '../lib/log.ts';
+import { logMeal, MealLogError } from '../lib/meals.ts';
 import {
   confirmSlotEntries,
   copyLogEntries,
@@ -44,7 +47,7 @@ import {
 const idParam = z.object({ id: z.uuid() });
 
 export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
-  const { db } = deps;
+  const { db, off, usda, fatsecret } = deps;
   const r = app.withTypeProvider<ZodTypeProvider>();
 
   r.get(
@@ -207,6 +210,41 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return rows.map((row) =>
         toEntryResponse(row, byId.get(row.foodId)!, slotById.get(row.slotId)!),
       );
+    },
+  );
+
+  /**
+   * Log a multi-item meal atomically (mixing database foods and explicit
+   * labeled estimates), used by the whole-meal photo review screen.
+   */
+  r.post(
+    '/meal',
+    {
+      schema: {
+        body: logMealBody,
+        response: {
+          200: logMealResponse,
+          400: errorResponse,
+          404: errorResponse,
+          503: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      try {
+        return await logMeal(db, user.id, req.body, 'web', {
+          off,
+          usda,
+          fatsecret,
+        });
+      } catch (err) {
+        if (err instanceof MealLogError) {
+          const status = err.statusCode === 404 ? 404 : err.statusCode === 503 ? 503 : 400;
+          return reply.status(status).send({ error: err.message });
+        }
+        throw err;
+      }
     },
   );
 

@@ -983,6 +983,194 @@ export const logMealResponse = z.object({
   day: dayResponse,
 });
 
+/* ----------------------------------------------------- meal photo scan --- */
+
+export const mealPhotoScanBody = z.object({
+  imageBase64: z.string().min(64).max(7_000_000),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']),
+  /** Optional user hint ("2 tbsp olive oil, grilled chicken breast") to guide recognition. */
+  hint: z.string().trim().max(400).optional(),
+});
+
+export const mealPhotoCandidate = z.object({
+  /** UUID for a local food, or "source:sourceId" (e.g. "fatsecret:123") for an external hit. */
+  foodRef: z.string(),
+  name: z.string(),
+  brand: z.string().nullable(),
+  source: foodSource,
+  /** Per-100 g macros when known locally (null for external search hits not yet fetched). */
+  kcal100g: z.number().nullable(),
+  fat100g: z.number().nullable(),
+  carbs100g: z.number().nullable(),
+  protein100g: z.number().nullable(),
+  fiber100g: z.number().nullable(),
+  allulose100g: z.number().nullable(),
+  sugarAlcohols100g: z.number().nullable(),
+  sugarAlcoholFactor: z.number().optional(),
+  gramsUnknown: z.boolean().optional(),
+});
+
+export const mealPhotoEstimate = z.object({
+  kcal: z.number().min(0),
+  fatG: z.number().min(0),
+  carbsG: z.number().min(0),
+  proteinG: z.number().min(0),
+  fiberG: z.number().min(0).nullable(),
+  sugarsG: z.number().min(0).nullable(),
+  sodiumMg: z.number().min(0).nullable(),
+});
+
+export const mealPhotoDetectedItem = z.object({
+  name: z.string(),
+  searchQuery: z.string(),
+  grams: z.number().min(1).max(5000),
+  portionDescription: z.string().nullable(),
+  confidence: z.enum(['high', 'medium', 'low']),
+  estimated: mealPhotoEstimate,
+  candidates: z.array(mealPhotoCandidate),
+  /** Index into `candidates` when a strong local match was found, else null (defaults to AI estimate or user pick). */
+  recommendedIndex: z.number().int().min(0).nullable(),
+});
+
+export const mealPhotoScanResponse = z.object({
+  provider: z.enum(['gemini', 'anthropic']),
+  summary: z.string().nullable(),
+  items: z.array(mealPhotoDetectedItem),
+  warnings: z.array(z.string()),
+});
+
+/* -------------------------------------------------------- apple health --- */
+
+export const HEALTH_METRIC_TYPES = [
+  'steps',
+  'active_kcal',
+  'sleep_min',
+  'resting_hr',
+  'workout',
+] as const;
+export type HealthMetricType = (typeof HEALTH_METRIC_TYPES)[number];
+export const healthMetricTypeSchema = z.enum(HEALTH_METRIC_TYPES);
+
+export const healthExportDayResponse = z.object({
+  date: dateKey,
+  externalId: z.string(),
+  hasNutrition: z.boolean(),
+  nutrition: z
+    .object({
+      kcal: z.number(),
+      fatG: z.number(),
+      carbsG: z.number(),
+      netCarbsG: z.number(),
+      proteinG: z.number(),
+      fiberG: z.number().nullable(),
+      sugarsG: z.number().nullable(),
+      sodiumMg: z.number().nullable(),
+      cholesterolMg: z.number().nullable(),
+      potassiumMg: z.number().nullable(),
+      calciumMg: z.number().nullable(),
+      ironMg: z.number().nullable(),
+      vitaminDMcg: z.number().nullable(),
+    })
+    .nullable(),
+  weight: z
+    .object({
+      measuredOn: dateKey,
+      measuredAt: z.string(),
+      weightLb: z.number(),
+      weightKg: z.number(),
+      bodyFatPct: z.number().nullable(),
+      origin: originSchema,
+      externalId: z.string(),
+    })
+    .nullable(),
+});
+
+export const healthExportResponse = z.object({
+  from: dateKey,
+  to: dateKey,
+  sourceName: z.literal('Body Tracker'),
+  days: z.array(healthExportDayResponse),
+});
+
+export const healthImportWeightItem = z
+  .object({
+    weightKg: z.number().min(20).max(400).optional(),
+    weightLb: z.number().min(44).max(880).optional(),
+    measuredOn: dateKey.optional(),
+    measuredAt: z.string().min(4).max(64).optional(),
+    bodyFatPct: z.number().min(1).max(80).nullable().optional(),
+    bmi: z.number().min(5).max(100).nullable().optional(),
+    bodyComposition: z.record(z.string(), z.number()).nullable().optional(),
+    externalId: z.string().trim().max(200).optional(),
+    sourceName: z.string().trim().max(120).optional(),
+  })
+  .refine(
+    (b) => b.weightKg !== undefined || b.weightLb !== undefined,
+    'provide weightKg or weightLb',
+  );
+
+export const healthImportMetricItem = z.object({
+  type: healthMetricTypeSchema,
+  date: dateKey.optional(),
+  measuredAt: z.string().min(4).max(64).optional(),
+  value: z.number().min(0).max(500_000),
+  unit: z.string().trim().max(40).optional(),
+  externalId: z.string().trim().max(200).optional(),
+  sourceName: z.string().trim().max(120).optional(),
+  metadata: z.record(z.string(), z.unknown()).nullable().optional(),
+});
+
+export const healthImportBody = z.object({
+  weights: z.array(healthImportWeightItem).max(2000).optional(),
+  metrics: z.array(healthImportMetricItem).max(2000).optional(),
+});
+
+export const healthImportResponse = z.object({
+  ok: z.literal(true),
+  weights: z.object({
+    imported: z.number(),
+    skippedDuplicates: z.number(),
+    skippedConflicts: z.number(),
+    skippedOwnOrigin: z.number(),
+  }),
+  metrics: z.object({
+    imported: z.number(),
+    updated: z.number(),
+    skippedOwnOrigin: z.number(),
+  }),
+});
+
+export const healthMetricEntryResponse = z.object({
+  id: z.string(),
+  type: healthMetricTypeSchema,
+  measuredOn: dateKey,
+  measuredAt: z.string(),
+  value: z.number(),
+  unit: z.string(),
+  sourceName: z.string().nullable(),
+  origin: originSchema,
+  metadata: z.record(z.string(), z.unknown()).nullable(),
+});
+
+export const historyImportBody = z.object({
+  format: z.enum(['vesync_csv', 'apple_health_xml', 'auto']).default('auto'),
+  content: z.string().min(10).max(12_000_000),
+  dryRun: z.boolean().default(false),
+});
+
+export const historyImportResponse = z.object({
+  dryRun: z.boolean(),
+  format: z.enum(['vesync_csv', 'apple_health_xml']),
+  totalParsed: z.number(),
+  imported: z.number(),
+  skippedDuplicates: z.number(),
+  skippedConflicts: z.number(),
+  skippedOwnOrigin: z.number(),
+  earliestDate: dateKey.nullable(),
+  latestDate: dateKey.nullable(),
+  warnings: z.array(z.string()),
+});
+
 /* --------------------------------------------------------------- types --- */
 
 export type RegisterBody = z.infer<typeof registerBody>;
@@ -1041,3 +1229,17 @@ export type SuggestResponse = z.infer<typeof suggestResponse>;
 export type BulkFoodsBody = z.infer<typeof bulkFoodsBody>;
 export type BulkFoodsResponse = z.infer<typeof bulkFoodsResponse>;
 export type SuggestedFood = SuggestResponse['foods'][number];
+export type MealPhotoScanBody = z.infer<typeof mealPhotoScanBody>;
+export type MealPhotoCandidate = z.infer<typeof mealPhotoCandidate>;
+export type MealPhotoEstimate = z.infer<typeof mealPhotoEstimate>;
+export type MealPhotoDetectedItem = z.infer<typeof mealPhotoDetectedItem>;
+export type MealPhotoScanResponse = z.infer<typeof mealPhotoScanResponse>;
+export type HealthExportDayResponse = z.infer<typeof healthExportDayResponse>;
+export type HealthExportResponse = z.infer<typeof healthExportResponse>;
+export type HealthImportWeightItem = z.infer<typeof healthImportWeightItem>;
+export type HealthImportMetricItem = z.infer<typeof healthImportMetricItem>;
+export type HealthImportBody = z.infer<typeof healthImportBody>;
+export type HealthImportResponse = z.infer<typeof healthImportResponse>;
+export type HealthMetricEntryResponse = z.infer<typeof healthMetricEntryResponse>;
+export type HistoryImportBody = z.infer<typeof historyImportBody>;
+export type HistoryImportResponse = z.infer<typeof historyImportResponse>;
