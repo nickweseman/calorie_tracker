@@ -281,20 +281,26 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - Explicitly not adopting: FatSecret recipes, diary/weight/exercise sync, non-US datasets/languages,
     white labelling, SLA, database-edit requests, deprecated/OAuth1-only methods, data exports.
   - Spec additions are synced and pushed on `master`; no code has been written for Phase 11 yet.
-- **Phase 12 (Weekly budget, biometrics, Apple Health sync, logging polish): SPEC ONLY, added 2026-12-15.**
-  From Nick's best-in-class gap review picks; full detail SPEC.md → "Phase 12 detail". Weekly budget is
-  the headline (one blown day must show as make-up-able inside the Sun–Sat week, with per-remaining-day
-  pace — historically a blown day makes Nick give up). Also: quick-add not tied to a food, recents sorted
-  strictly by last logged (banana regression), undo toast, omega-3/magnesium/caffeine (FatSecret has NONE
-  of these — USDA/OFF/custom only, totals must show coverage; vitamin D already tracked), waist + caliper
-  (1-site suprailiac, Jackson-Pollock 3-site chest/abdomen/thigh; caliper BF% and scale BIA BF% stay
-  separate series), optional downscaled progress photos, two-way Apple Health sync (HealthKit is
-  on-device only — Shortcuts bridge spike first, native companion as fallback) plus one-time VeSync/
-  Apple Health history import (pre-2026-12-13 weigh-ins; VeSync History → Download Data, or Apple Health
-  weight/body-fat/BMI; dedupe + origin-marked). Adaptive expenditure is optional read-only estimate only
-  — Nick is not sold on auto-adjusting targets. Declined: fasting/eating-window help, grocery list,
-  recipe URL import, in-app voice (LLM session + MCP instead), second profile (removed from Phase 10
-  2026-12-15; single-user stays).
+- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): SPEC ONLY, finalized
+  2026-12-15. Do NOT implement until Nick gives the go-ahead** (spec writing was approved separately).
+  Full detail SPEC.md → "Phase 12 detail". In: weekly budget headline (one blown day must show as
+  make-up-able inside the Sun–Sat week with per-remaining-day pace — historically a blown day makes Nick
+  give up); quick-add not tied to a food; recents strictly last-logged-first (banana regression); waist +
+  caliper biometrics app-only (1-site suprailiac, Jackson-Pollock 3-site chest/abdomen/thigh, raw mm
+  stored; caliper BF% and scale BIA BF% separate series); adaptive expenditure as a read-only displayed
+  maintenance estimate with confidence window — never changes goals, and activity NEVER adjusts anything
+  (no eat-back calories; synced activity/sleep are chart context only); data-quality signals (source
+  markers, >15% cross-source conflict flag). Apple Health sync/import itself was built in Phase 10
+  (`0025_apple_health`, export/import endpoints, VeSync CSV + Apple Health XML importer); Phase 12 keeps
+  only the remainder: Shortcuts delivered as action-by-action build guide + in-app setup checklist
+  (signed .shortcut files can't be generated on the PC; pre-filled URL/key, test button, last-sync
+  status, 3-day overlap, write-each-day-once because Shortcuts can't edit/delete health samples,
+  stale-total-after-edit accepted and documented in the settings card, one-week unattended acceptance
+  test), plus the one-time ESF-551 scale-buffering experiment (stop listener, weigh twice, restart, see
+  if readings arrive with original timestamps; record answer here). Declined 2026-12-15: micronutrient
+  additions (omega-3/magnesium/caffeine/leucine — data too unreliable; FatSecret has none of them),
+  undo (Phase 11 delete confirm popup is enough), other biometrics, progress photos, fasting help,
+  grocery list, recipe URL import, in-app voice (LLM session + MCP instead), second profile.
 - **API keys:** USDA FDC, FatSecret (Premier Free grant provisioned 2026-12-14; code still uses Basic
   scope `basic` until Phase 11), and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
