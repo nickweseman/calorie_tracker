@@ -8,7 +8,7 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 (SPEC.md → "Approved decisions"). The work goes in phases (SPEC.md → Phases); do one phase at a time and
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
-## Status (as of 2026-12-14)
+## Status (as of 2026-12-15)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
   home PC + Cloudflare Tunnel. Reasoning: `docs/phase-0-plan.md`. Label reading moved to Phase 3.
 - **Phase 1 (Bluetooth): body scale DONE (range confirmed 2026-12-14); food scale moved to Bluefy Web Bluetooth for Phase 8.**
@@ -208,7 +208,42 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     notes on entries and days, CSV/JSON export polish, and checking off remaining VeSync parity items in
     `SPEC.md`. **Scope note (2026-12-14):** Recipes are dropped (never used), and Saved/Favorite meals
     stay as-is from Phase 4 (no extra screens needed).
-- **API keys:** USDA FDC, FatSecret Basic, and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
+- **Phase 11 (FatSecret Premier Free + UI fixes): SPEC ONLY, added 2026-12-15, NOT implemented.**
+  Full detail is SPEC.md → "Phase 11 detail" at the end of the spec; it starts only after Phases 9–10
+  unless Nick reorders it, and nothing in earlier phases changes. Summary of what was recorded:
+  - On 2026-12-14 FatSecret provisioned Nick's existing API key with free **Premier Free** access
+    (barcode scanning, auto-complete search, food categories, US dataset; attribution required once
+    live). Premier Free also includes unlimited API calls, allergens/dietary preferences, food images,
+    custom caching/storage permissions, and FatSecret MCP access. **Image recognition and NLP are paid
+    add-ons, NOT included** — gated behind scope confirmation, real pricing, Nick's explicit approval
+    for recurring cost, and a bake-off vs the existing Gemini vision path; never auto-log.
+  - Planned workstreams, in order: entitlement probe + client upgrade (scopes `basic premier barcode`
+    with fallback to `basic`, feature-flagged, Basic behavior preserved if the grant is revoked);
+    FatSecret barcode lookup; autocomplete + richer search rows; enriched food data (images, tri-state
+    allergens/preferences — unknown is never "safe" — classification, nutrient tags); caching revisit
+    only after written storage-permission confirmation from FatSecret; report-wrong-data feedback if
+    the scope is granted; optional read-only FatSecret MCP evaluation (logging stays in Body Tracker).
+  - **Barcode order is LOCKED by Nick (2026-12-15) for Phase 11:** own foods/assignments → **FatSecret**
+    → USDA Branded GTIN → Open Food Facts. Own assignments (including reassigned wrong matches) always
+    win. Until Phase 11 is implemented, the code still runs own → USDA Branded GTIN → OFF with FatSecret
+    absent from the barcode chain (Basic locked its barcode method). Scanner UX does not change.
+  - **Three UI fixes ride along in Phase 11 (requested 2026-12-15):** (1) barcode scanner must not stop
+    music/podcasts from another app (likely culprit: the beep's `AudioContext` claiming an exclusive
+    iOS audio session; declare ambient/mixable via `navigator.audioSession.type = 'ambient'` where
+    available, verify on Nick's iPhone in Bluefy + PWA); (2) satisfied goals turn **green** — all five
+    (calories, fat, net carbs, protein, fiber), number + meter + pill together; regression case:
+    2,416 kcal inside a 2,400–2,800 range must be green, not red, and over-maintenance must never
+    override goal status (`Macros.tsx` `alarmed` state is the likely cause); (3) long-press (~500 ms) a
+    Today entry tile → "Remove <food>?" confirm → delete + totals update, without fighting
+    drag-to-reorder; virtual default-meal items keep skip/override, and the entry-sheet delete stays.
+  - Explicitly not adopting: FatSecret recipes, diary/weight/exercise sync, non-US datasets/languages,
+    white labelling, SLA, database-edit requests, deprecated/OAuth1-only methods, data exports.
+  - The SPEC.md change was pushed to `master` on 2026-12-15 as commit `0eb9217` via Muse's GitHub
+    connector (the Muse Windows app has file/GUI access to this PC but no shell, so it cannot run
+    local git). Local checkout sync: `git checkout -- SPEC.md && git pull` (content identical, CRLF
+    vs LF only). No code was changed for Phase 11; no tests were run for it.
+- **API keys:** USDA FDC, FatSecret (Premier Free grant provisioned 2026-12-14; code still uses Basic
+  scope `basic` until Phase 11), and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
   and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
   has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
@@ -254,7 +289,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   "push it" flow logs exactly what was agreed in the chat, with no recalculation.
 - **Every write records its origin** (web, Claude, Gemini, Muse, API, scale listener).
 - **Days are local to America/Chicago.**
-- No paid nutrition APIs (Nutritionix, FatSecret Premier). FatSecret Basic requires attribution.
+- No paid nutrition APIs (Nutritionix, paid FatSecret tiers/add-ons) without Nick's explicit approval.
+  FatSecret **Premier Free** ($0 grant, 2026-12-14) is approved for Phase 11 only (see Status above);
+  attribution is required on every surface showing FatSecret content, and Premier behavior must degrade
+  cleanly to Basic if the grant is revoked.
 - iPhone Safari has no `BarcodeDetector`; eats uses the ZXing-WASM ponyfill (keep it).
 
 ## Working rules
