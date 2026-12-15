@@ -226,8 +226,12 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     4. **Food input units (`packages/shared/src/units.ts`, `apps/web/src/components/AmountUnitInput.tsx`):**
        compact `g | oz | lb:oz | mL | mL milk` unit switcher on `QuantitySheet` and `EntrySheet`
        (defaults to `g`, converts live to grams).
-  - **Next after Phase 9 sign-off:** Phase 10 (Extras) or Phase 11 (FatSecret Premier Free + UI fixes),
-    whichever Nick chooses.
+- **Next — Phase 10 (Extras): READY TO START.**
+  - **Scope:** Whole-meal photo scanning in the app (reusing `GEMINI_API_KEY` / `ANTHROPIC_API_KEY`
+    vision setup; identify foods & portions, match to database foods, editable review before saving,
+    anything unmatched saved as a labeled estimate — label reading was already done in Phase 3) and
+    Apple Health sync (see Phase 12 detail in `SPEC.md` for Nick's two-way sync + VeSync history-import
+    preferences). **Second profile dropped 2026-12-15 — single-user only, do not build multi-profile.**
 - **Phase 11 (FatSecret Premier Free + UI fixes): SPEC ONLY, added 2026-12-15, NOT implemented.**
   Full detail is SPEC.md → "Phase 11 detail" at the end of the spec; it starts only after Phases 9–10
   unless Nick reorders it, and nothing in earlier phases changes. Summary of what was recorded:
@@ -258,10 +262,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     drag-to-reorder; virtual default-meal items keep skip/override, and the entry-sheet delete stays.
   - Explicitly not adopting: FatSecret recipes, diary/weight/exercise sync, non-US datasets/languages,
     white labelling, SLA, database-edit requests, deprecated/OAuth1-only methods, data exports.
-  - The SPEC.md change was pushed to `master` on 2026-12-15 as commit `0eb9217` via Muse's GitHub
-    connector (the Muse Windows app has file/GUI access to this PC but no shell, so it cannot run
-    local git). Local checkout sync: `git checkout -- SPEC.md && git pull` (content identical, CRLF
-    vs LF only). No code was changed for Phase 11; no tests were run for it.
+  - Spec additions are synced and pushed on `master`; no code has been written for Phase 11 yet.
 - **Phase 12 (Weekly budget, biometrics, Apple Health sync, logging polish): SPEC ONLY, added 2026-12-15.**
   From Nick's best-in-class gap review picks; full detail SPEC.md → "Phase 12 detail". Weekly budget is
   the headline (one blown day must show as make-up-able inside the Sun–Sat week, with per-remaining-day
@@ -294,17 +295,21 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - `packages/shared/src/`: `nutrients.ts` (THE nutrient list + math; order is the macro order),
     `goals.ts` (target/limit/range goal math & canonical ordering), `nutrition.ts` (TDEE, lb/kg, ft+in/cm,
     slot guessing), `days.ts` (America/Chicago date keys & Sun–Sat week helpers), `origin.ts`,
-    `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`.
+    `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`, `foodScale.ts` (ESN00 BLE
+    decoder), `units.ts` (`g | oz | lb:oz | mL | mL milk` conversion), `reports.ts` (streaks, best/worst
+    days, Sun–Sat weekly & monthly rollups, RFC 4180 CSV, shareable summary).
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0023_scale_weights`),
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0024_notes`),
     `lib/` (foods, log, meals, planning, weights, sources, usda, fatsecret, off, label, oauth, tokens,
     dedupe, client-ip),
-    `routes/` (REST under `/api`, `planning.ts`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
+    `routes/` (REST under `/api`, `planning.ts`, `export.ts` JSON v5 + `/api/export/csv`, `mcp.ts` at
+    `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
   - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Week, Defaults, Favorites, Add,
     NewFood, Foods, Trends, Settings, Login; `components/` including `BarcodeScanner.tsx`,
-    `FoodPicker.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
-    `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill, `lib/labels.ts` 12-hour AM/PM
-    formatters).
+    `FoodPicker.tsx`, `AmountUnitInput.tsx`, `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`,
+    `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
+    `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill, `lib/foodScale.ts` Web Bluetooth
+    singleton, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
     against the local Postgres dev DB with throwaway users).
 - `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`,

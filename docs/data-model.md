@@ -168,5 +168,6 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
 - Days are America/Chicago: the API forces `process.env.TZ = 'America/Chicago'` at startup (before any
   date work), so `toDateKey()` and Postgres `current_date` comparisons agree. Week view is Sunday–Saturday.
 - Times are displayed in 12-hour AM/PM format app-wide (stored internally as `HH:MM` or timestamps).
-- Food in grams; body weight stored in kg (what the scale reports), shown in lb; height stored in cm
-  (for Mifflin-St Jeor), shown in feet & inches.
+- Food stored in grams (input unit switcher supports `g`, `oz`, `lb:oz`, `mL` water, and `mL milk` via
+  `packages/shared/src/units.ts`, converting live to grams); body weight stored in kg (what the scale
+  reports), shown in lb; height stored in cm (for Mifflin-St Jeor), shown in feet & inches.

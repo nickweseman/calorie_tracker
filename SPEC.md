@@ -6,7 +6,7 @@ Dec 13, 2026 · @Nick Weseman
 
 Build a self-hosted calorie and macro tracker that replaces the VeSync app for food logging. It must match every VeSync nutrition feature except sending nutrition to the food scale's screen (the phone shows it instead), then add three things VeSync can't do: logging by talking to an AI assistant (Claude, Gemini, Meta Muse), live body weight from a Bluetooth bathroom scale with no phone involved, and real fast-food coverage.
 
-**User:** Nick, one primary user, on an iPhone 16 Plus. A second household profile is a possible later addition (see Open questions). Timezone America/Chicago.
+**User:** Nick, single user, on an iPhone 16 Plus. Timezone America/Chicago.
 
 **Non-negotiables**
 
@@ -248,7 +248,7 @@ Run it for $0 if possible, on a public HTTPS address: the AI clients need it, an
 
 **Security**
 
-- Single owner account; a second profile only if added later.
+- Single owner account (single-user only; second profile dropped 2026-12-15).
 - OAuth tokens and API keys stored hashed; rate-limit failed auth attempts.
 - Secrets in environment variables, never in the repo.
 - Automated daily database backup with at least 14 days kept.
@@ -277,7 +277,7 @@ The app is done when every item is ticked.
 - [ ] 19 nutrients with a goal on any of them
 - [x] Daily, weekly and monthly reports
 - [x] Body weight tracking with goals
-- [ ] Multiple user profiles
+- ~~Multiple user profiles~~ *(dropped 2026-12-15 — single-user only)*
 - [x] Share progress (export or a read-only link)
 - [ ] Apple Health sync (via Shortcut or native app)
 
