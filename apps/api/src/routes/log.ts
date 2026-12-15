@@ -4,6 +4,7 @@ import {
   createLogBatchBody,
   createLogBody,
   dateKey,
+  dayNoteResponse,
   daysBetween,
   dayResponse,
   daySummaryResponse,
@@ -12,6 +13,7 @@ import {
   logEntryResponse,
   materializeDefaultItemBody,
   rangeQuery,
+  setDayNoteBody,
   toDateKey,
   updateLogBody,
 } from '@eats/shared';
@@ -24,6 +26,8 @@ import { foods, logEntries, mealSlots } from '../db/schema.ts';
 import {
   deleteEntry,
   MAX_SUMMARY_DAYS,
+  normalizeNote,
+  setDayNote,
   snapshotFor,
   toEntryResponse,
 } from '../lib/log.ts';
@@ -102,6 +106,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         status,
         gramsEstimated = false,
         eatenAt,
+        note,
       } = req.body;
 
       const [food, slot] = await Promise.all([
@@ -131,6 +136,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           gramsEstimated,
           ...(eatenAt ? { eatenAt: new Date(eatenAt) } : {}),
           ...snapshotFor(food, grams),
+          note: normalizeNote(note),
           origin: 'web',
         })
         .returning();
@@ -191,6 +197,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               gramsEstimated: e.gramsEstimated ?? false,
               ...(e.eatenAt ? { eatenAt: new Date(e.eatenAt) } : {}),
               ...snapshotFor(food, e.grams),
+              note: normalizeNote(e.note),
               origin: 'web' as const,
             };
           }),
@@ -283,6 +290,21 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
   );
 
+  /** Save or clear a free-text note attached to a calendar day. */
+  r.put(
+    '/day-note',
+    {
+      schema: {
+        body: setDayNoteBody,
+        response: { 200: dayNoteResponse },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      return setDayNote(db, user.id, req.body.date, req.body.note, 'web');
+    },
+  );
+
   r.patch(
     '/:id',
     {
@@ -332,6 +354,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           status,
           loggedOn,
           ...(req.body.eatenAt ? { eatenAt: new Date(req.body.eatenAt) } : {}),
+          ...(req.body.note !== undefined ? { note: normalizeNote(req.body.note) } : {}),
           ...(grams !== existing.entry.grams ? snapshotFor(existing.food, grams) : {}),
         })
         .where(

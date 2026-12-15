@@ -1,15 +1,22 @@
 import {
+  dateKey,
+  daysBetween,
+  kgToLb,
   NUTRIENTS,
   orderTargets,
+  round,
   STORED_NUTRIENTS,
+  toCsv,
   type NutrientKey,
   type StoredKey,
 } from '@eats/shared';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, gte, lte } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import {
+  dayNotes,
   defaultMealItems,
   defaultMealOverrides,
   defaultMeals,
@@ -23,6 +30,7 @@ import {
   users,
   weights,
 } from '../db/schema.ts';
+import { daySummariesWithDefaults } from '../lib/planning.ts';
 
 /** Every nutrient column of an entry, in canonical order (net carbs last). */
 const entryNutrients = Object.fromEntries(
@@ -39,8 +47,15 @@ const foodPer100g = Object.fromEntries(
   STORED_NUTRIENTS.map((n) => [n.per100g, foods[n.per100g]]),
 ) as { [K in StoredKey as Per100gKeyOf<K>]: (typeof foods)[Per100gKeyOf<K>] };
 
+const csvQuery = z.object({
+  dataset: z.enum(['entries', 'daily', 'weights', 'foods']).default('entries'),
+  from: dateKey.optional(),
+  to: dateKey.optional(),
+});
+
 /**
- * Everything this user has put into the app, as one JSON document.
+ * Everything this user has put into the app, as JSON (full backup) or CSV
+ * (spreadsheet-ready datasets: entries, daily summaries, weights, custom foods).
  *
  * Log entries carry the food's name and brand alongside the id: an export you
  * cannot read without re-importing it into this exact schema is not much of an
@@ -73,6 +88,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       goalRows,
       weightRows,
       entryRows,
+      dayNoteRows,
       customFoods,
       slotRows,
       defaultMealRows,
@@ -113,6 +129,8 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           grams: logEntries.grams,
           gramsEstimated: logEntries.gramsEstimated,
           ...entryNutrients,
+          note: logEntries.note,
+          origin: logEntries.origin,
           loggedAt: logEntries.createdAt,
           eatenAt: logEntries.eatenAt,
           foodId: logEntries.foodId,
@@ -124,6 +142,17 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .innerJoin(mealSlots, eq(mealSlots.id, logEntries.slotId))
         .where(eq(logEntries.userId, user.id))
         .orderBy(asc(logEntries.loggedOn), asc(logEntries.createdAt)),
+
+      db
+        .select({
+          date: dayNotes.date,
+          note: dayNotes.note,
+          origin: dayNotes.origin,
+          updatedAt: dayNotes.updatedAt,
+        })
+        .from(dayNotes)
+        .where(eq(dayNotes.userId, user.id))
+        .orderBy(asc(dayNotes.date)),
 
       db
         .select({
@@ -256,7 +285,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
     return {
       // Bumped if the shape ever changes, so an old file stays readable.
-      formatVersion: 4,
+      formatVersion: 5,
       exportedAt: new Date().toISOString(),
       profile,
       goals: goalRows.map((g) => ({ ...g, targets: orderTargets(g.targets) })),
@@ -275,7 +304,235 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         ...f,
         servings: servingsByFood.get(f.id) ?? [],
       })),
+      dayNotes: dayNoteRows,
       logEntries: entryRows,
     };
   });
+
+  /** Spreadsheet-friendly CSV export for entries, daily summaries, weights, or custom foods. */
+  r.get(
+    '/export/csv',
+    { schema: { querystring: csvQuery } },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const { dataset, from, to } = req.query;
+      if (from && to && from > to) {
+        return reply.status(400).send({ error: '`from` must not be after `to`.' });
+      }
+
+      const stamp = new Date().toISOString().slice(0, 10);
+      let csv = '';
+
+      if (dataset === 'entries') {
+        const filters = [eq(logEntries.userId, user.id)];
+        if (from) filters.push(gte(logEntries.loggedOn, from));
+        if (to) filters.push(lte(logEntries.loggedOn, to));
+
+        const rows = await db
+          .select({
+            loggedOn: logEntries.loggedOn,
+            slotName: mealSlots.name,
+            status: logEntries.status,
+            foodName: foods.name,
+            foodBrand: foods.brand,
+            grams: logEntries.grams,
+            gramsEstimated: logEntries.gramsEstimated,
+            ...entryNutrients,
+            note: logEntries.note,
+            origin: logEntries.origin,
+            eatenAt: logEntries.eatenAt,
+          })
+          .from(logEntries)
+          .innerJoin(foods, eq(foods.id, logEntries.foodId))
+          .innerJoin(mealSlots, eq(mealSlots.id, logEntries.slotId))
+          .where(and(...filters))
+          .orderBy(asc(logEntries.loggedOn), asc(logEntries.eatenAt));
+
+        const headers = [
+          'date',
+          'meal_slot',
+          'status',
+          'food_name',
+          'brand',
+          'grams',
+          'grams_estimated',
+          ...NUTRIENTS.map((n) => n.key),
+          'note',
+          'origin',
+          'eaten_at',
+        ];
+        csv = toCsv(
+          headers,
+          rows.map((row) => [
+            row.loggedOn,
+            row.slotName,
+            row.status,
+            row.foodName,
+            row.foodBrand,
+            row.grams,
+            row.gramsEstimated,
+            ...NUTRIENTS.map((n) => row[n.key]),
+            row.note,
+            row.origin,
+            row.eatenAt.toISOString(),
+          ]),
+        );
+      } else if (dataset === 'daily') {
+        // Resolve date bounds: explicit from/to, or span of logged entries (capped at 366 days).
+        let rangeFrom = from;
+        let rangeTo = to;
+        if (!rangeFrom || !rangeTo) {
+          const bounds = await db
+            .select({ loggedOn: logEntries.loggedOn })
+            .from(logEntries)
+            .where(eq(logEntries.userId, user.id))
+            .orderBy(asc(logEntries.loggedOn));
+          if (bounds.length > 0) {
+            rangeFrom = rangeFrom ?? bounds[0]!.loggedOn;
+            rangeTo = rangeTo ?? bounds[bounds.length - 1]!.loggedOn;
+          } else {
+            rangeFrom = rangeFrom ?? stamp;
+            rangeTo = rangeTo ?? stamp;
+          }
+        }
+        if (rangeFrom > rangeTo) rangeFrom = rangeTo;
+        if (daysBetween(rangeFrom, rangeTo) > 366) {
+          return reply
+            .status(400)
+            .send({ error: 'Daily CSV export is limited to 366 days at a time.' });
+        }
+
+        const [summaries, weightRows, noteRows] = await Promise.all([
+          daySummariesWithDefaults(db, user.id, rangeFrom, rangeTo),
+          db
+            .select({ measuredOn: weights.measuredOn, weightKg: weights.weightKg })
+            .from(weights)
+            .where(
+              and(
+                eq(weights.userId, user.id),
+                gte(weights.measuredOn, rangeFrom),
+                lte(weights.measuredOn, rangeTo),
+              ),
+            ),
+          db
+            .select({ date: dayNotes.date, note: dayNotes.note })
+            .from(dayNotes)
+            .where(
+              and(
+                eq(dayNotes.userId, user.id),
+                gte(dayNotes.date, rangeFrom),
+                lte(dayNotes.date, rangeTo),
+              ),
+            ),
+        ]);
+
+        const weightByDate = new Map(weightRows.map((w) => [w.measuredOn, w.weightKg]));
+        const noteByDate = new Map(noteRows.map((n) => [n.date, n.note]));
+
+        const headers = [
+          'date',
+          ...NUTRIENTS.map((n) => n.key),
+          'weight_lb',
+          'day_note',
+        ];
+        csv = toCsv(
+          headers,
+          summaries
+            .filter(
+              (s) =>
+                s.kcal !== null ||
+                weightByDate.has(s.date) ||
+                noteByDate.has(s.date),
+            )
+            .map((s) => {
+              const kg = weightByDate.get(s.date);
+              return [
+                s.date,
+                ...NUTRIENTS.map((n) => s[n.key]),
+                kg !== undefined ? round(kgToLb(kg), 1) : null,
+                noteByDate.get(s.date) ?? null,
+              ];
+            }),
+        );
+      } else if (dataset === 'weights') {
+        const filters = [eq(weights.userId, user.id)];
+        if (from) filters.push(gte(weights.measuredOn, from));
+        if (to) filters.push(lte(weights.measuredOn, to));
+
+        const rows = await db
+          .select({
+            measuredOn: weights.measuredOn,
+            weightKg: weights.weightKg,
+            impedanceOhm: weights.impedanceOhm,
+            bodyFatPct: weights.bodyFatPct,
+            origin: weights.origin,
+            measuredAt: weights.measuredAt,
+          })
+          .from(weights)
+          .where(and(...filters))
+          .orderBy(asc(weights.measuredOn));
+
+        csv = toCsv(
+          [
+            'date',
+            'weight_lb',
+            'weight_kg',
+            'impedance_ohm',
+            'body_fat_pct',
+            'origin',
+            'measured_at',
+          ],
+          rows.map((w) => [
+            w.measuredOn,
+            round(kgToLb(w.weightKg), 1),
+            round(w.weightKg, 2),
+            w.impedanceOhm,
+            w.bodyFatPct,
+            w.origin,
+            w.measuredAt.toISOString(),
+          ]),
+        );
+      } else {
+        const rows = await db
+          .select({
+            name: foods.name,
+            brand: foods.brand,
+            barcode: foods.barcode,
+            ...foodPer100g,
+            sugarAlcoholFactor: foods.sugarAlcoholFactor,
+            estimated: foods.estimated,
+          })
+          .from(foods)
+          .where(and(eq(foods.createdBy, user.id), eq(foods.oneOff, false)))
+          .orderBy(asc(foods.name));
+
+        csv = toCsv(
+          [
+            'name',
+            'brand',
+            'barcode',
+            ...STORED_NUTRIENTS.map((n) => n.per100g),
+            'sugar_alcohol_factor',
+            'estimated',
+          ],
+          rows.map((f) => [
+            f.name,
+            f.brand,
+            f.barcode,
+            ...STORED_NUTRIENTS.map((n) => f[n.per100g]),
+            f.sugarAlcoholFactor,
+            f.estimated,
+          ]),
+        );
+      }
+
+      reply
+        .header('content-type', 'text/csv; charset=utf-8')
+        .header(
+          'content-disposition',
+          `attachment; filename="body-tracker-${dataset}-${stamp}.csv"`,
+        );
+      return csv;
+    },
+  );
 };

@@ -10,4 +10,6 @@ export * from './balance.ts';
 export * from './goals.ts';
 export * from './origin.ts';
 export * from './foodScale.ts';
+export * from './units.ts';
+export * from './reports.ts';
 export { DAY_ZONE, dayOfWeek, weekStart, weekDates } from './days.ts';

@@ -203,11 +203,31 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `BodyTracker-Watchdog` task (`Author: _Nick`, `S4U`, `IgnoreNew`) in `scripts/install-tasks.ps1` to
     auto-restart `BodyTracker-Server` or `BodyTracker-ScaleListener` if either stops (run
     `scripts/install-tasks.ps1` once in an Administrator PowerShell to register `BodyTracker-Watchdog`).
-- **Next — Phase 9 (Depth): READY TO START.**
-  - Reports (daily/weekly/monthly totals & averages vs goals, streaks, charts over 7/14/30/90 days),
-    notes on entries and days, CSV/JSON export polish, and checking off remaining VeSync parity items in
-    `SPEC.md`. **Scope note (2026-12-14):** Recipes are dropped (never used), and Saved/Favorite meals
-    stay as-is from Phase 4 (no extra screens needed).
+- **Phase 9 (Depth): DONE, approved 2026-12-15.**
+  - **Current baseline (2026-12-15):** latest migration is `0024_notes.sql` (next is `0025_...`),
+    **319 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Implemented:**
+    1. **Notes on entries & days (`0024_notes.sql`):** added nullable `log_entries.note` and `day_notes`
+       table (`(user_id, date)` PK, `note`, `origin`, `updated_at`), wired through `POST /api/log`,
+       `POST /api/log/batch`, `PATCH /api/log/:id`, `PUT /api/log/day-note`, `materializeDefaultItem`,
+       `copyLogEntries`, `log_meal`, MCP (`log_food`, `log_dish`, `log_meal`, `move_entry`, `get_day`,
+       and new `set_day_note` tool + REST `/v1/tools/set_day_note`), and web UI (`DayNoteCard` + entry
+       note indicator on `Today.tsx`, optional note fields in `EntrySheet.tsx` and `FoodPicker.tsx`).
+    2. **Reports & analytics (`packages/shared/src/reports.ts`, `apps/web/src/routes/Trends.tsx`):**
+       added **14 days** preset (7 / 14 / 30 / 90 days + Custom), per-macro/fiber chart switcher
+       (`All | Fat | Net c. | Pro | Fiber`), **Streaks & highlights** card (current streak with today
+       grace period, best streak, logged days, clickable Best & Toughest days), **Daily | Weekly |
+       Monthly** reports (Sun–Sat weeks & calendar months with averages/totals vs goals), and
+       **Share summary** (native `navigator.share` with clipboard fallback).
+    3. **Export polish (`apps/api/src/routes/export.ts`, `Settings.tsx`):** bumped JSON backup to
+       `formatVersion: 5` (adds entry `note` and `dayNotes`), added `GET /api/export/csv`
+       (`dataset=entries|daily|weights|foods`, optional `from`/`to`, RFC 4180 escaping, canonical macro
+       order), and upgraded Settings → Your data with JSON + CSV download controls and range presets.
+    4. **Food input units (`packages/shared/src/units.ts`, `apps/web/src/components/AmountUnitInput.tsx`):**
+       compact `g | oz | lb:oz | mL | mL milk` unit switcher on `QuantitySheet` and `EntrySheet`
+       (defaults to `g`, converts live to grams).
+  - **Next after Phase 9 sign-off:** Phase 10 (Extras) or Phase 11 (FatSecret Premier Free + UI fixes),
+    whichever Nick chooses.
 - **Phase 11 (FatSecret Premier Free + UI fixes): SPEC ONLY, added 2026-12-15, NOT implemented.**
   Full detail is SPEC.md → "Phase 11 detail" at the end of the spec; it starts only after Phases 9–10
   unless Nick reorders it, and nothing in earlier phases changes. Summary of what was recorded:
@@ -242,6 +262,20 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     connector (the Muse Windows app has file/GUI access to this PC but no shell, so it cannot run
     local git). Local checkout sync: `git checkout -- SPEC.md && git pull` (content identical, CRLF
     vs LF only). No code was changed for Phase 11; no tests were run for it.
+- **Phase 12 (Weekly budget, biometrics, Apple Health sync, logging polish): SPEC ONLY, added 2026-12-15.**
+  From Nick's best-in-class gap review picks; full detail SPEC.md → "Phase 12 detail". Weekly budget is
+  the headline (one blown day must show as make-up-able inside the Sun–Sat week, with per-remaining-day
+  pace — historically a blown day makes Nick give up). Also: quick-add not tied to a food, recents sorted
+  strictly by last logged (banana regression), undo toast, omega-3/magnesium/caffeine (FatSecret has NONE
+  of these — USDA/OFF/custom only, totals must show coverage; vitamin D already tracked), waist + caliper
+  (1-site suprailiac, Jackson-Pollock 3-site chest/abdomen/thigh; caliper BF% and scale BIA BF% stay
+  separate series), optional downscaled progress photos, two-way Apple Health sync (HealthKit is
+  on-device only — Shortcuts bridge spike first, native companion as fallback) plus one-time VeSync/
+  Apple Health history import (pre-2026-12-13 weigh-ins; VeSync History → Download Data, or Apple Health
+  weight/body-fat/BMI; dedupe + origin-marked). Adaptive expenditure is optional read-only estimate only
+  — Nick is not sold on auto-adjusting targets. Declined: fasting/eating-window help, grocery list,
+  recipe URL import, in-app voice (LLM session + MCP instead), second profile (removed from Phase 10
+  2026-12-15; single-user stays).
 - **API keys:** USDA FDC, FatSecret (Premier Free grant provisioned 2026-12-14; code still uses Basic
   scope `basic` until Phase 11), and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`

@@ -82,7 +82,7 @@ export function Today() {
   const date = params.date ?? today;
   const day = useDay(date);
   const maintenance = useMaintenance();
-  const { update, confirmSlot, overrideDefault, materializeDefault } =
+  const { update, confirmSlot, overrideDefault, materializeDefault, setDayNote } =
     useLogMutations(date);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -481,6 +481,13 @@ export function Today() {
               })}
             </div>
 
+            <DayNoteCard
+              key={date}
+              note={day.data.note}
+              pending={setDayNote.isPending}
+              onSave={(next) => setDayNote.mutate(next)}
+            />
+
             {allEntries.length > 0 && (
               <div className="flex justify-center pt-1">
                 <button
@@ -696,6 +703,12 @@ function EntryTile({
             <span className="text-ink truncate text-[13px] leading-snug">
               {entry.food.name}
             </span>
+            {entry.note && (
+              <NoteIcon
+                title={entry.note}
+                className="text-faint size-3 shrink-0"
+              />
+            )}
           </span>
           <span className="flex items-center gap-1.5 text-[11px]">
             <span className="text-faint nums mr-auto flex min-w-0 items-center truncate">
@@ -790,6 +803,136 @@ function CheckIcon({ className }: { className: string }) {
     >
       <path d="M5 13l4 4L19 7" />
     </svg>
+  );
+}
+
+function NoteIcon({ className, title }: { className: string; title: string }) {
+  return (
+    <span role="img" aria-label={`Note: ${title}`} title={title} className="inline-flex">
+      <svg
+        viewBox="0 0 24 24"
+        className={className}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="M4 6h16M4 12h16M4 18h10" />
+      </svg>
+    </span>
+  );
+}
+
+function DayNoteCard({
+  note,
+  pending,
+  onSave,
+}: {
+  note: string | null;
+  pending: boolean;
+  onSave: (next: string | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(note ?? '');
+
+  useEffect(() => {
+    if (!editing) setDraft(note ?? '');
+  }, [note, editing]);
+
+  const commit = () => {
+    const clean = draft.trim();
+    const next = clean.length > 0 ? clean : null;
+    setEditing(false);
+    if (next !== (note ?? null)) onSave(next);
+  };
+
+  if (!editing && !note) {
+    return (
+      <div className="flex justify-center">
+        <button
+          type="button"
+          onClick={() => {
+            setDraft('');
+            setEditing(true);
+          }}
+          className="text-faint active:text-ink text-[12px] underline underline-offset-4"
+        >
+          + Add day note
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <Card>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-muted text-[12px] font-medium">Day note</span>
+        {!editing ? (
+          <button
+            type="button"
+            onClick={() => {
+              setDraft(note ?? '');
+              setEditing(true);
+            }}
+            className="text-accent text-[12px] font-medium"
+          >
+            Edit
+          </button>
+        ) : (
+          <div className="flex items-center gap-3">
+            {note && (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setEditing(false);
+                  onSave(null);
+                }}
+                className="text-danger text-[12px]"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                setDraft(note ?? '');
+                setEditing(false);
+              }}
+              className="text-muted text-[12px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={commit}
+              className="text-accent text-[12px] font-medium"
+            >
+              {pending ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {editing ? (
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          rows={3}
+          maxLength={2000}
+          placeholder="Travel, workout, dining out, how you felt…"
+          className="bg-surface border-line text-ink focus:border-accent mt-2 w-full rounded-xl border px-3 py-2 text-[13px] focus:outline-none"
+        />
+      ) : (
+        <p className="text-ink mt-1.5 whitespace-pre-wrap text-[13px] leading-relaxed">
+          {note}
+        </p>
+      )}
+    </Card>
   );
 }
 

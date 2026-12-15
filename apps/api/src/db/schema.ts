@@ -500,6 +500,8 @@ export const logEntries = pgTable(
     potassiumMg: real('potassium_mg'),
     /** Computed at log time with the food's sugar-alcohol factor, then frozen. */
     netCarbsG: real('net_carbs_g').notNull().default(0),
+    /** Optional user note on this entry (e.g. restaurant, preparation, extra sauce). */
+    note: text('note'),
     origin: originEnum('origin').notNull().default('web'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -507,6 +509,21 @@ export const logEntries = pgTable(
     index('log_entries_user_date_idx').on(t.userId, t.loggedOn),
     index('log_entries_user_food_idx').on(t.userId, t.foodId),
   ],
+);
+
+/** Optional free-text note attached to a calendar day (one per user per date). */
+export const dayNotes = pgTable(
+  'day_notes',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    date: date('date').notNull(),
+    note: text('note').notNull(),
+    origin: originEnum('origin').notNull().default('web'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.date] })],
 );
 
 /**

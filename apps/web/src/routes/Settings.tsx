@@ -1,5 +1,6 @@
 import {
   ACTIVITY_LEVEL_KEYS,
+  addDays,
   cmToFtIn,
   defaultGoalKind,
   ftInToCm,
@@ -9,6 +10,7 @@ import {
   NUTRIENTS,
   round,
   SEXES,
+  toDateKey,
   WEIGHT_GOALS,
   type WeightGoal,
   type ActivityLevel,
@@ -466,37 +468,118 @@ function FoodSourcesCard() {
 
 /** Your log is the whole point of the app; you should be able to take it away. */
 function ExportCard() {
-  const download = useMutation({
-    mutationFn: api.exportData,
-    onSuccess: ({ blob, filename }) => {
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      link.click();
-      // Revoking immediately can cancel the download on some browsers.
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  const [csvRange, setCsvRange] = useState<'all' | '30' | '90'>('all');
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+
+  const triggerDownload = ({ blob, filename }: { blob: Blob; filename: string }) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    // Revoking immediately can cancel the download on some browsers.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+
+  const downloadJson = useMutation({
+    mutationFn: () => {
+      setActiveKey('json');
+      return api.exportData();
     },
+    onSuccess: triggerDownload,
+    onSettled: () => setActiveKey(null),
   });
+
+  const downloadCsv = useMutation({
+    mutationFn: (dataset: 'entries' | 'daily' | 'weights' | 'foods') => {
+      setActiveKey(dataset);
+      const today = toDateKey();
+      const opts =
+        csvRange === 'all'
+          ? undefined
+          : { from: addDays(today, -(Number(csvRange) - 1)), to: today };
+      return api.exportCsv(dataset, opts);
+    },
+    onSuccess: triggerDownload,
+    onSettled: () => setActiveKey(null),
+  });
+
+  const busy = downloadJson.isPending || downloadCsv.isPending;
+  const err = downloadJson.error ?? downloadCsv.error;
 
   return (
     <Disclosure
       title="Your data"
-      description="Everything you have logged, as a JSON file: your foods, entries, weights, goals and profile."
+      hint="JSON & CSV"
+      description="Download a full JSON backup or spreadsheet-ready CSV files of your food log, daily summaries, weights, and custom foods."
     >
-      {download.error instanceof ApiError && (
-        <p className="mb-3">
-          <ErrorNote>{download.error.message}</ErrorNote>
-        </p>
-      )}
-      <Button
-        variant="ghost"
-        className="w-full"
-        disabled={download.isPending}
-        onClick={() => download.mutate()}
-      >
-        {download.isPending ? 'Preparing…' : 'Download my data'}
-      </Button>
+      <div className="space-y-4">
+        {err instanceof ApiError && <ErrorNote>{err.message}</ErrorNote>}
+
+        <div>
+          <p className="text-muted mb-2 text-[12px] font-medium">Full backup (JSON)</p>
+          <Button
+            variant="ghost"
+            className="w-full"
+            disabled={busy}
+            onClick={() => downloadJson.mutate()}
+          >
+            {activeKey === 'json' ? 'Preparing…' : 'Download full backup (JSON)'}
+          </Button>
+        </div>
+
+        <div className="border-line border-t pt-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-muted text-[12px] font-medium">Spreadsheets (CSV)</p>
+            <div
+              role="group"
+              aria-label="CSV date range"
+              className="bg-surface inline-flex rounded-full p-0.5 text-[11px]"
+            >
+              {(
+                [
+                  ['all', 'All time'],
+                  ['30', '30d'],
+                  ['90', '90d'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={csvRange === k}
+                  onClick={() => setCsvRange(k)}
+                  className={`min-h-7 rounded-full px-2.5 font-medium ${
+                    csvRange === k ? 'bg-raised text-ink shadow-sm' : 'text-muted'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ['entries', 'Food log'],
+                ['daily', 'Daily summary'],
+                ['weights', 'Body weights'],
+                ['foods', 'Custom foods'],
+              ] as const
+            ).map(([dataset, label]) => (
+              <Button
+                key={dataset}
+                variant="ghost"
+                className="w-full"
+                disabled={busy}
+                onClick={() => downloadCsv.mutate(dataset)}
+              >
+                {activeKey === dataset ? 'Preparing…' : `${label} (.csv)`}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </div>
     </Disclosure>
   );
 }

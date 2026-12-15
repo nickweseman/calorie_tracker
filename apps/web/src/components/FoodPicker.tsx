@@ -29,9 +29,10 @@ import { BottomBar, BottomBarSpacer } from './BottomBar.tsx';
 import { ApplyFavoriteSheet } from './FavoriteMealSheets.tsx';
 import { Sheet } from './Sheet.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
+import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
-import { Button, Empty, ErrorNote, EstimatedMark, Spinner, StepperField, selectInputContents } from './ui.tsx';
+import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner, StepperField, selectInputContents } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
 import { AddPlate, SEGMENT, WeighList } from './WeighIn.tsx';
 import { api, ApiError } from '../lib/api.ts';
@@ -819,6 +820,8 @@ function QuantitySheet({
   // When a Bluetooth food scale is connected, track its live positive grams
   // automatically until the user manually types an amount or picks a serving.
   const [scaleSynced, setScaleSynced] = useState(true);
+  const [showNote, setShowNote] = useState(false);
+  const [note, setNote] = useState('');
   const serving = food.servings.find((s) => s.id === portion?.id);
   const { add } = useLogMutations(date);
 
@@ -884,21 +887,33 @@ function QuantitySheet({
             </button>
           </div>
         )}
-        <StepperField
-          label={byServing ? 'Servings' : 'Amount'}
-          value={grams}
-          onChange={(next) => {
-            setScaleSynced(false);
-            setGrams(next);
-            setPortion(null);
-          }}
-          step={byServing ? 0.5 : 10}
-          min={byServing ? 0.5 : 1}
-          dp={byServing ? 2 : 1}
-          inputMode="decimal"
-          suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
-          invalid={grams !== '' && !valid}
-        />
+        {byServing ? (
+          <StepperField
+            label="Servings"
+            value={grams}
+            onChange={(next) => {
+              setScaleSynced(false);
+              setGrams(next);
+              setPortion(null);
+            }}
+            step={0.5}
+            min={0.5}
+            dp={2}
+            inputMode="decimal"
+            suffix={typedValue === 1 ? 'srv' : 'srvs'}
+            invalid={grams !== '' && !valid}
+          />
+        ) : (
+          <AmountUnitInput
+            grams={grams}
+            onChangeGrams={(next) => {
+              setScaleSynced(false);
+              setGrams(next);
+              setPortion(null);
+            }}
+            invalid={grams !== '' && !valid}
+          />
+        )}
 
         {!byServing && (
           <FoodScalePanel
@@ -1077,6 +1092,25 @@ function QuantitySheet({
           ))}
         </div>
 
+        {showNote ? (
+          <Field
+            label="Note"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional (e.g. restaurant, extra sauce)"
+            maxLength={1000}
+            autoSelect={false}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowNote(true)}
+            className="text-muted text-[12px] underline underline-offset-4"
+          >
+            + Add note
+          </button>
+        )}
+
         <AddSplitButton
           slot={initialSlot}
           slots={slots}
@@ -1092,6 +1126,7 @@ function QuantitySheet({
                 status,
                 loggedOn: date,
                 ...(toSlotId === initialSlot.id ? { eatenAt } : {}),
+                ...(note.trim() ? { note: note.trim() } : {}),
               },
               { onSuccess: onDone },
             )

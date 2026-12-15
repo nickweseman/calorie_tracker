@@ -29,6 +29,7 @@ import {
 import { and, asc, between, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import type { Database, Executor } from '../db/client.ts';
 import {
+  dayNotes,
   defaultMealItems,
   defaultMealOverrides,
   defaultMeals,
@@ -43,6 +44,7 @@ import {
 import {
   goalOf,
   goalOn,
+  normalizeNote,
   snapshotFor,
   summaryGoalOf,
   toEntryResponse,
@@ -167,6 +169,7 @@ function defaultItemToEntry(
     gramsEstimated: item.gramsEstimated,
     loggedOn: date,
     eatenAt: defaultTimeOnDate(date, slot.defaultTime).toISOString(),
+    note: null,
     origin,
     food: {
       id: food.id,
@@ -370,7 +373,7 @@ export async function resolveDay(
   date: string,
   today = toDateKey(),
 ): Promise<DayResponse> {
-  const [userRow, allSlots, realRows, defaultsBySlot, overrides, goalRow] =
+  const [userRow, allSlots, realRows, defaultsBySlot, overrides, goalRow, dayNoteRow] =
     await Promise.all([
       db
         .select({ defaultsAutoEaten: users.defaultsAutoEaten })
@@ -396,6 +399,12 @@ export async function resolveDay(
           ),
         ),
       goalOn(db, userId, date),
+      db
+        .select({ note: dayNotes.note })
+        .from(dayNotes)
+        .where(and(eq(dayNotes.userId, userId), eq(dayNotes.date, date)))
+        .limit(1)
+        .then((r) => r[0]),
     ]);
 
   const defaultsAutoEaten = userRow?.defaultsAutoEaten ?? true;
@@ -492,6 +501,7 @@ export async function resolveDay(
     missing,
     goal,
     slots,
+    note: dayNoteRow?.note ?? null,
   };
 }
 
@@ -644,6 +654,7 @@ export async function materializeDefaultItem(
           gramsEstimated,
           eatenAt,
           ...nutrients,
+          note: isTarget ? normalizeNote(body.note) : null,
           origin: 'web',
         })
         .returning({ id: logEntries.id });
@@ -918,6 +929,7 @@ export async function copyLogEntries(
         gramsEstimated: src.gramsEstimated,
         eatenAt: defaultTimeOnDate(targetDate, destSlot?.defaultTime ?? null),
         ...pickNutrients(src),
+        note: src.note ?? null,
         origin: 'web',
       });
     }

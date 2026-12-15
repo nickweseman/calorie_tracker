@@ -530,6 +530,7 @@ export const materializeDefaultItemBody = z.object({
   targetSlotId: z.uuid().optional(),
   loggedOn: dateKey.optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
 });
 
 /* ----------------------------------------------------------------- log --- */
@@ -549,6 +550,8 @@ export const createLogBody = z
     gramsEstimated: z.boolean().optional(),
     /** When it was eaten; now if left out. */
     eatenAt: z.iso.datetime({ offset: true }).optional(),
+    /** Optional note on this entry. */
+    note: z.string().trim().max(1000).nullable().optional(),
   })
   .refine((b) => Boolean(b.slotId || b.meal), 'provide slotId or meal');
 
@@ -566,6 +569,7 @@ export const logMealDbItem = z.object({
   foodId: z.string().min(1),
   grams: z.number().positive().max(5000),
   gramsEstimated: z.boolean().optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
 });
 
 export const logMealExplicitItem = z.object({
@@ -583,6 +587,7 @@ export const logMealExplicitItem = z.object({
   sugarAlcoholFactor: z.number().min(0).max(1).optional(),
   estimated: z.boolean().optional(),
   gramsEstimated: z.boolean().optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
 });
 
 export const logMealItem = z.union([logMealDbItem, logMealExplicitItem]);
@@ -608,6 +613,18 @@ export const updateLogBody = z.object({
   /** Left out, a changed amount counts as weighed. */
   gramsEstimated: z.boolean().optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
+});
+
+export const setDayNoteBody = z.object({
+  date: dateKey,
+  note: z.string().max(2000).nullable(),
+});
+
+export const dayNoteResponse = z.object({
+  date: dateKey,
+  note: z.string().nullable(),
+  updatedAt: z.string().nullable(),
 });
 
 export const confirmSlotBody = z.object({
@@ -739,6 +756,8 @@ export const logEntryResponse = nutrientsResponse.extend({
   loggedOn: dateKey,
   /** When it was eaten, near enough: when it was logged, unless corrected. */
   eatenAt: z.iso.datetime(),
+  /** Optional user note on this entry. */
+  note: z.string().nullable().default(null),
   /** Who wrote it: the app, Claude, Gemini, Muse, the API, the scale. */
   origin: originSchema,
   food: z.object({
@@ -784,6 +803,8 @@ export const dayResponse = z.object({
   goal: goalResponse.nullable(),
   /** Ordered customizable meal slots for this day, with resolved entries. */
   slots: z.array(daySlotResponse),
+  /** Optional free-text note attached to this day. */
+  note: z.string().nullable().default(null),
 });
 
 export const duplicateGroupResponse = z.object({
@@ -999,6 +1020,8 @@ export type LogMealItem = z.infer<typeof logMealItem>;
 export type LogMealBody = z.infer<typeof logMealBody>;
 export type LogMealResponse = z.infer<typeof logMealResponse>;
 export type UpdateLogBody = z.infer<typeof updateLogBody>;
+export type SetDayNoteBody = z.infer<typeof setDayNoteBody>;
+export type DayNoteResponse = z.infer<typeof dayNoteResponse>;
 export type LogEntryResponse = z.infer<typeof logEntryResponse>;
 export type DaySlotResponse = z.infer<typeof daySlotResponse>;
 export type DayResponse = z.infer<typeof dayResponse>;

@@ -11,6 +11,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Sheet } from './Sheet.tsx';
+import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
 import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Toggle } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
@@ -54,6 +55,7 @@ export function EntrySheet({
   const [status, setStatus] = useState<EntryStatus>(entry.status);
   const [loggedOn, setLoggedOn] = useState(entry.loggedOn);
   const [time, setTime] = useState(() => clockOf(entry.eatenAt));
+  const [note, setNote] = useState(entry.note ?? '');
   const retimed = time !== clockOf(entry.eatenAt) || loggedOn !== entry.loggedOn;
   const eatenAt =
     retimed && time ? new Date(`${loggedOn}T${time}`).toISOString() : undefined;
@@ -93,6 +95,7 @@ export function EntrySheet({
           targetSlotId: slotId,
           loggedOn,
           eatenAt,
+          note: note.trim() || null,
         },
         { onSuccess: onClose },
       );
@@ -107,6 +110,7 @@ export function EntrySheet({
         status: nextStatus,
         loggedOn,
         eatenAt,
+        note: note.trim() || null,
       },
       { onSuccess: onClose },
     );
@@ -165,17 +169,25 @@ export function EntrySheet({
           </div>
         </fieldset>
 
-        <StepperField
-          label={byServing ? 'Servings' : 'Amount'}
-          value={grams}
-          onChange={changeGrams}
-          step={byServing ? 0.5 : 10}
-          min={byServing ? 0.5 : 1}
-          dp={byServing ? 2 : 1}
-          inputMode="decimal"
-          suffix={byServing ? (typedValue === 1 ? 'srv' : 'srvs') : 'g'}
-          invalid={grams !== '' && !valid}
-        />
+        {byServing ? (
+          <StepperField
+            label="Servings"
+            value={grams}
+            onChange={changeGrams}
+            step={0.5}
+            min={0.5}
+            dp={2}
+            inputMode="decimal"
+            suffix={typedValue === 1 ? 'srv' : 'srvs'}
+            invalid={grams !== '' && !valid}
+          />
+        ) : (
+          <AmountUnitInput
+            grams={grams}
+            onChangeGrams={(next) => changeGrams(next)}
+            invalid={grams !== '' && !valid}
+          />
+        )}
 
         {!byServing && (
           <FoodScalePanel
@@ -260,6 +272,15 @@ export function EntrySheet({
           </div>
         </div>
 
+          <Field
+            label="Note"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional (e.g. restaurant, extra sauce)"
+            maxLength={1000}
+            autoSelect={false}
+          />
+
         {food.data && (
           <dl className="bg-surface figure grid grid-cols-5 gap-1 rounded-xl p-3 text-center">
             {(
@@ -333,6 +354,7 @@ export function EntrySheet({
                   status,
                   loggedOn,
                   ...(retimed && eatenAt ? { eatenAt } : {}),
+                  ...(note.trim() ? { note: note.trim() } : {}),
                 },
                 { onSuccess: onClose },
               )

@@ -206,6 +206,7 @@ describe('mcp tool declarations', () => {
         'get_goals',
         'set_goals',
         'move_entry',
+        'set_day_note',
         'set_portions',
         'find_duplicates',
         'merge_foods',

@@ -16,7 +16,45 @@ import {
 } from '@eats/shared';
 import { and, asc, between, desc, eq, lte, sql } from 'drizzle-orm';
 import type { Database, Executor } from '../db/client.ts';
-import { foods, goals, logEntries, mealSlots } from '../db/schema.ts';
+import { dayNotes, foods, goals, logEntries, mealSlots } from '../db/schema.ts';
+
+/** Normalize an optional note: trim whitespace, turning blank strings into null. */
+export function normalizeNote(note: string | null | undefined): string | null {
+  if (note === null || note === undefined) return null;
+  const trimmed = note.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Save or clear (when blank/null) a user's free-text note for a calendar date. */
+export async function setDayNote(
+  db: Database,
+  userId: string,
+  date: string,
+  note: string | null,
+  origin: Origin = 'web',
+): Promise<{ date: string; note: string | null; updatedAt: string | null }> {
+  const clean = normalizeNote(note);
+  if (clean === null) {
+    await db
+      .delete(dayNotes)
+      .where(and(eq(dayNotes.userId, userId), eq(dayNotes.date, date)));
+    return { date, note: null, updatedAt: null };
+  }
+  const now = new Date();
+  const [row] = await db
+    .insert(dayNotes)
+    .values({ userId, date, note: clean, origin, updatedAt: now })
+    .onConflictDoUpdate({
+      target: [dayNotes.userId, dayNotes.date],
+      set: { note: clean, origin, updatedAt: now },
+    })
+    .returning();
+  return {
+    date,
+    note: row?.note ?? clean,
+    updatedAt: (row?.updatedAt ?? now).toISOString(),
+  };
+}
 
 /**
  * Take an entry off the log, and with it a one-off dish that nothing else
@@ -80,6 +118,7 @@ export function toEntryResponse(
     gramsEstimated: entry.gramsEstimated,
     loggedOn: entry.loggedOn,
     eatenAt: entry.eatenAt.toISOString(),
+    note: entry.note ?? null,
     origin: entry.origin,
     food: {
       id: food.id,

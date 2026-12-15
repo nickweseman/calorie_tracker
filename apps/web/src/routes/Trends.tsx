@@ -1,12 +1,20 @@
 import {
   addDays,
+  aggregateReportPeriods,
+  computeLoggingStreaks,
   daysBetween,
+  formatProgressSummary,
+  kgToLb,
   NUTRIENTS,
+  rankBestWorstDays,
   round,
   type DaySummaryResponse,
+  type PeriodReport,
+  type RankedDay,
 } from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
 import {
   Area,
   Bar,
@@ -31,27 +39,30 @@ import { useToday } from '../lib/useToday.ts';
 const BARS_UPTO = 45;
 
 /**
- * The macro chart runs out of room three times sooner, because it draws three
- * bars per day rather than one.
- *
- * On a phone the plot is about 270px. Allowing for the gap between days that
- * leaves roughly 215px of bar: at twelve days that is 6px each, and at thirty
- * it is under 3px -- narrower than the gaps around it, which reads as noise
- * rather than as three series. Beyond this it becomes lines.
+ * The combined macro chart runs out of room three times sooner, because it
+ * draws three bars per day rather than one. Single-macro charts use BARS_UPTO.
  */
 const MACRO_BARS_UPTO = 12;
 
 const PRESETS = [
   { label: '7 days', days: 7 },
+  { label: '14 days', days: 14 },
   { label: '30 days', days: 30 },
   { label: '90 days', days: 90 },
 ] as const;
 
+type MacroView = 'all' | 'fatG' | 'netCarbsG' | 'proteinG' | 'fiberG';
+type ReportPeriod = 'daily' | 'weekly' | 'monthly';
+
 export function Trends() {
+  const navigate = useNavigate();
   const today = useToday();
   const [days, setDays] = useState<number | 'custom'>(30);
   const [customFrom, setCustomFrom] = useState(addDays(today, -30));
   const [customTo, setCustomTo] = useState(today);
+  const [macroView, setMacroView] = useState<MacroView>('all');
+  const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('weekly');
+  const [shareNote, setShareNote] = useState<string | null>(null);
 
   const from = days === 'custom' ? customFrom : addDays(today, -(days - 1));
   const to = days === 'custom' ? customTo : today;
@@ -63,16 +74,77 @@ export function Trends() {
     enabled: valid,
   });
 
+  const weights = useQuery({
+    queryKey: keys.weights(from, to),
+    queryFn: () => api.weights(from, to),
+    enabled: valid,
+  });
+
   const maintenance = useMaintenance();
   const rows = summary.data ?? [];
   const stats = useMemo(() => summarise(rows), [rows]);
+  const streaks = useMemo(() => computeLoggingStreaks(rows, today), [rows, today]);
+  const { best, worst } = useMemo(() => rankBestWorstDays(rows), [rows]);
+  const weeklyReports = useMemo(() => aggregateReportPeriods(rows, 'week'), [rows]);
+  const monthlyReports = useMemo(() => aggregateReportPeriods(rows, 'month'), [rows]);
+  const loggedDaysNewest = useMemo(
+    () => [...rows].filter((r) => r.kcal !== null).reverse(),
+    [rows],
+  );
+
   const span = daysBetween(from, to);
   const asBars = span <= BARS_UPTO;
-  const macrosAsBars = span <= MACRO_BARS_UPTO;
+  const macrosAsBars = macroView === 'all' ? span <= MACRO_BARS_UPTO : span <= BARS_UPTO;
+
+  const handleShare = async () => {
+    const latestW = weights.data?.at(-1);
+    const text = formatProgressSummary({
+      from,
+      to,
+      loggedDays: stats.logged,
+      totalDays: rows.length,
+      avgKcal: stats.avgKcal,
+      avgFat: stats.avgFat,
+      avgNetCarbs: stats.avgNetCarbs,
+      avgCarbs: stats.avgCarbs,
+      avgProtein: stats.avgProtein,
+      avgFiber: stats.avgFiber,
+      streaks,
+      hits: stats.hits,
+      latestWeightLb: latestW ? kgToLb(latestW.weightKg) : null,
+    });
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Body Tracker Progress', text });
+        return;
+      }
+    } catch {
+      // Fall back to clipboard if user cancels or share fails.
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setShareNote('Copied progress summary');
+      window.setTimeout(() => setShareNote(null), 2500);
+    } catch {
+      setShareNote('Could not copy summary');
+      window.setTimeout(() => setShareNote(null), 2500);
+    }
+  };
 
   return (
     <>
-      <h1 className="text-ink mb-4 text-lg font-medium">Trends</h1>
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <h1 className="text-ink text-lg font-medium">Trends</h1>
+        {summary.data && stats.logged > 0 && (
+          <button
+            type="button"
+            onClick={() => void handleShare()}
+            className="border-line text-muted active:text-ink min-h-9 rounded-full border px-3.5 text-[12px] font-medium"
+          >
+            {shareNote ?? 'Share summary'}
+          </button>
+        )}
+      </div>
 
       <div className="mb-4 flex flex-wrap gap-1.5">
         {PRESETS.map((p) => (
@@ -138,116 +210,400 @@ export function Trends() {
       )}
 
       {summary.data && stats.logged > 0 && (
-        // Side by side on a large screen, under the full-width weight chart.
-        <div className="space-y-6 lg:grid lg:grid-cols-2 lg:gap-10 lg:space-y-0">
+        <div className="space-y-6">
+          {/* Side by side on a large screen, under the full-width weight chart. */}
+          <div className="space-y-6 lg:grid lg:grid-cols-2 lg:gap-10 lg:space-y-0">
+            <Card>
+              {/* Averaged over days that were actually logged. Counting a blank
+                  day as zero would quietly drag every number down. */}
+              <div className="mb-4 flex items-baseline justify-between gap-3">
+                <div>
+                  <p className="figure text-ink text-2xl font-medium">
+                    {stats.avgKcal.toLocaleString('en-US')}
+                    <span className="text-muted ml-1 text-sm font-normal">kcal/day</span>
+                  </p>
+                  <p className="text-faint text-xs">
+                    average over {stats.logged} logged{' '}
+                    {stats.logged === 1 ? 'day' : 'days'}
+                    {stats.missing > 0 && ` · ${stats.missing} not logged`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="-ml-2 h-52 lg:h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <IntakeChart rows={rows} asBars={asBars} />
+                </ResponsiveContainer>
+              </div>
+
+              <Legend
+                items={[
+                  ...(stats.goalKcal
+                    ? [{ label: 'Goal', color: 'var(--color-accent)', dashed: true }]
+                    : []),
+                  ...(maintenance
+                    ? [
+                        {
+                          label: 'Maintenance',
+                          color: 'var(--color-faint)',
+                          dashed: true,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </Card>
+
+            <Card>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-ink text-[15px] font-medium">Macros</h2>
+                <div
+                  role="tablist"
+                  aria-label="Macro chart metric"
+                  className="bg-surface inline-flex rounded-full p-0.5 text-[11px]"
+                >
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['fatG', 'Fat'],
+                      ['netCarbsG', 'Net c.'],
+                      ['proteinG', 'Pro'],
+                      ['fiberG', 'Fiber'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      role="tab"
+                      aria-selected={macroView === k}
+                      onClick={() => setMacroView(k)}
+                      className={`min-h-7 rounded-full px-2.5 font-medium ${
+                        macroView === k ? 'bg-raised text-ink shadow-sm' : 'text-muted'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <p className="text-muted mb-3 text-[13px]">
+                Grams a day. Averages: {stats.avgFat} fat, {stats.avgNetCarbs} net carbs
+                (tot {stats.avgCarbs}), {stats.avgProtein} protein
+                {stats.avgFiber !== null ? `, ${stats.avgFiber} fiber` : ''}.
+              </p>
+
+              <div className="-ml-2 h-52 lg:h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <MacroChart
+                    rows={rows}
+                    asBars={macrosAsBars}
+                    view={macroView}
+                  />
+                </ResponsiveContainer>
+              </div>
+
+              <Legend
+                items={[
+                  ...(macroView === 'all'
+                    ? MACRO_KEYS.map((k) => ({
+                        label: MACRO_META[k].label,
+                        color: MACRO_META[k].color,
+                      }))
+                    : [
+                        {
+                          label: MACRO_META[macroView].label,
+                          color: MACRO_META[macroView].color,
+                        },
+                      ]),
+                  ...(stats.goal
+                    ? [{ label: 'Goal', color: 'var(--color-faint)', dashed: true }]
+                    : []),
+                ]}
+              />
+            </Card>
+          </div>
+
+          <div className="space-y-6 lg:grid lg:grid-cols-2 lg:gap-10 lg:space-y-0">
+            <Card>
+              <h2 className="text-ink mb-3 text-[15px] font-medium">
+                Streaks & highlights
+              </h2>
+              <dl className="bg-surface mb-4 grid grid-cols-3 gap-2 rounded-xl p-3 text-center">
+                <div>
+                  <dt className="text-faint text-[11px]">Current streak</dt>
+                  <dd className="figure text-ink text-lg font-medium">
+                    {streaks.current}
+                    <span className="text-muted ml-0.5 text-xs font-normal">d</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-faint text-[11px]">Best streak</dt>
+                  <dd className="figure text-ink text-lg font-medium">
+                    {streaks.longest}
+                    <span className="text-muted ml-0.5 text-xs font-normal">d</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-faint text-[11px]">Days logged</dt>
+                  <dd className="figure text-ink text-lg font-medium">
+                    {streaks.loggedDays}
+                    <span className="text-faint text-xs font-normal">
+                      /{streaks.totalDays}
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="space-y-2">
+                {best && (
+                  <HighlightDayRow
+                    badge="Best day"
+                    tone="good"
+                    day={best}
+                    onOpen={() => navigate(best.date === today ? '/' : `/day/${best.date}`)}
+                  />
+                )}
+                {worst && (
+                  <HighlightDayRow
+                    badge="Toughest day"
+                    tone="muted"
+                    day={worst}
+                    onOpen={() =>
+                      navigate(worst.date === today ? '/' : `/day/${worst.date}`)
+                    }
+                  />
+                )}
+              </div>
+            </Card>
+
+            {stats.hits.length > 0 && (
+              <Card>
+                <h2 className="text-ink mb-1 text-[15px] font-medium">Goals met</h2>
+                <p className="text-muted mb-3 text-[13px]">
+                  Days a limit was kept, a range hit, or a target reached, out of days
+                  logged.
+                </p>
+                <dl className="nums space-y-1.5 text-[13px]">
+                  {stats.hits.map((h) => {
+                    const pct = Math.round((h.met / h.judged) * 100);
+                    return (
+                      <div key={h.key} className="flex items-center justify-between gap-2">
+                        <dt className="text-muted">
+                          {h.label}{' '}
+                          <span className="text-faint">
+                            {h.kind === 'range'
+                              ? 'range'
+                              : h.kind === 'limit'
+                                ? 'limit'
+                                : 'target'}
+                          </span>
+                        </dt>
+                        <dd className="text-ink">
+                          {h.met} of {h.judged}{' '}
+                          <span className="text-faint text-xs">({pct}%)</span>
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </Card>
+            )}
+          </div>
+
           <Card>
-            {/* Averaged over days that were actually logged. Counting a blank
-                day as zero would quietly drag every number down. */}
-            <div className="mb-4 flex items-baseline justify-between gap-3">
-              <div>
-                <p className="figure text-ink text-2xl font-medium">
-                  {stats.avgKcal}
-                  <span className="text-muted ml-1 text-sm font-normal">kcal/day</span>
-                </p>
-                <p className="text-faint text-xs">
-                  average over {stats.logged} logged{' '}
-                  {stats.logged === 1 ? 'day' : 'days'}
-                  {stats.missing > 0 && ` · ${stats.missing} not logged`}
-                </p>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-ink text-[15px] font-medium">Reports</h2>
+              <div
+                role="tablist"
+                aria-label="Report period"
+                className="bg-surface inline-flex rounded-full p-0.5 text-[12px]"
+              >
+                {(
+                  [
+                    ['daily', 'Daily'],
+                    ['weekly', 'Weekly'],
+                    ['monthly', 'Monthly'],
+                  ] as const
+                ).map(([p, label]) => (
+                  <button
+                    key={p}
+                    type="button"
+                    role="tab"
+                    aria-selected={reportPeriod === p}
+                    onClick={() => setReportPeriod(p)}
+                    className={`min-h-8 rounded-full px-3 font-medium ${
+                      reportPeriod === p ? 'bg-raised text-ink shadow-sm' : 'text-muted'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="-ml-2 h-52 lg:h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <IntakeChart rows={rows} asBars={asBars} />
-              </ResponsiveContainer>
-            </div>
+            {reportPeriod === 'daily' && (
+              <ul className="divide-line divide-y">
+                {loggedDaysNewest.map((r) => {
+                  let met = 0;
+                  let judged = 0;
+                  if (r.goal) {
+                    for (const h of Object.values(r.goal.hit)) {
+                      if (h === null || h === undefined) continue;
+                      judged++;
+                      if (h) met++;
+                    }
+                  }
+                  return (
+                    <li key={r.date}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(r.date === today ? '/' : `/day/${r.date}`)
+                        }
+                        className="active:bg-surface flex w-full items-center justify-between gap-3 py-2.5 text-left"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-ink text-[13px] font-medium">
+                            {longDate(r.date)}
+                          </p>
+                          <p className="text-muted nums truncate text-[12px]">
+                            {round(r.fatG ?? 0)}g fat · {round(r.netCarbsG ?? 0)}g net c. ·{' '}
+                            {round(r.proteinG ?? 0)}g pro
+                            {r.fiberG !== null ? ` · ${round(r.fiberG)}g fib` : ''}
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="figure text-ink text-[13px] font-medium">
+                            {Math.round(r.kcal ?? 0).toLocaleString('en-US')}{' '}
+                            <span className="text-faint text-[11px] font-normal">kcal</span>
+                          </p>
+                          {judged > 0 && (
+                            <p
+                              className={`text-[11px] ${
+                                met === judged ? 'text-lean' : 'text-faint'
+                              }`}
+                            >
+                              {met}/{judged} goals
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-            <Legend
-              items={[
-                ...(stats.goalKcal
-                  ? [{ label: 'Goal', color: 'var(--color-accent)', dashed: true }]
-                  : []),
-                ...(maintenance
-                  ? [
-                      {
-                        label: 'Maintenance',
-                        color: 'var(--color-faint)',
-                        dashed: true,
-                      },
-                    ]
-                  : []),
-              ]}
-            />
+            {reportPeriod === 'weekly' && (
+              <PeriodReportList
+                reports={weeklyReports}
+                formatLabel={(p) =>
+                  `${shortDate(p.from)} – ${shortDate(p.to)}`
+                }
+              />
+            )}
+
+            {reportPeriod === 'monthly' && (
+              <PeriodReportList
+                reports={monthlyReports}
+                formatLabel={(p) => monthLabel(p.key)}
+              />
+            )}
           </Card>
-
-          <Card>
-            <h2 className="text-ink mb-1 text-[15px]">Macros</h2>
-            <p className="text-muted mb-3 text-[13px]">
-              Grams a day. Averages: {stats.avgFat} fat, {stats.avgNetCarbs} net carbs (tot{' '}
-              {stats.avgCarbs}), {stats.avgProtein} protein
-              {stats.goal &&
-                ` — goals ${MACRO_KEYS.map((k) => {
-                  const t =
-                    k === 'netCarbsG'
-                      ? (stats.goal?.targets.netCarbsG ?? stats.goal?.targets.carbsG)
-                      : stats.goal?.targets[k];
-                  return t
-                    ? t.kind === 'range' && t.min !== undefined
-                      ? `${round(t.min)}–${round(t.amount)}`
-                      : `${t.kind === 'limit' ? '≤' : '≥'} ${round(t.amount)}`
-                    : '–';
-                }).join(', ')}`}
-              .
-            </p>
-            <div className="-ml-2 h-52 lg:h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <MacroChart rows={rows} asBars={macrosAsBars} />
-              </ResponsiveContainer>
-            </div>
-            <Legend
-              items={[
-                ...MACRO_KEYS.map((k) => ({
-                  label: MACRO_META[k].label,
-                  color: MACRO_META[k].color,
-                })),
-                ...(stats.goal
-                  ? [{ label: 'Target', color: 'var(--color-faint)', dashed: true }]
-                  : []),
-              ]}
-            />
-          </Card>
-
-          {stats.hits.length > 0 && (
-            <Card>
-              <h2 className="text-ink mb-1 text-[15px]">Goals met</h2>
-              <p className="text-muted mb-3 text-[13px]">
-                Days a limit was kept or a target reached, out of the days logged.
-              </p>
-              <dl className="nums space-y-1 text-[13px]">
-                {stats.hits.map((h) => (
-                  <div key={h.key} className="flex justify-between">
-                    <dt className="text-muted">
-                      {h.label}{' '}
-                      <span className="text-faint">
-                        {h.kind === 'range'
-                          ? 'range'
-                          : h.kind === 'limit'
-                            ? 'limit'
-                            : 'target'}
-                      </span>
-                    </dt>
-                    <dd className="text-ink">
-                      {h.met} of {h.judged} {h.judged === 1 ? 'day' : 'days'}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </Card>
-          )}
         </div>
       )}
     </>
+  );
+}
+
+function HighlightDayRow({
+  badge,
+  tone,
+  day,
+  onOpen,
+}: {
+  badge: string;
+  tone: 'good' | 'muted';
+  day: RankedDay;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="bg-surface active:bg-raised flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left"
+    >
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+              tone === 'good'
+                ? 'bg-lean/15 text-lean'
+                : 'bg-raised text-muted'
+            }`}
+          >
+            {badge}
+          </span>
+          <span className="text-ink text-[13px] font-medium">
+            {longDate(day.date)}
+          </span>
+        </div>
+        <p className="text-muted nums mt-1 truncate text-[12px]">
+          {day.kcal.toLocaleString('en-US')} kcal · {day.fatG}g fat · {day.netCarbsG}g
+          net c. · {day.proteinG}g pro
+          {day.fiberG !== null ? ` · ${day.fiberG}g fib` : ''}
+        </p>
+      </div>
+      {day.goalsJudged > 0 && (
+        <span className="text-faint nums shrink-0 text-[12px]">
+          {day.goalsMet}/{day.goalsJudged}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function PeriodReportList({
+  reports,
+  formatLabel,
+}: {
+  reports: PeriodReport[];
+  formatLabel: (p: PeriodReport) => string;
+}) {
+  const nonEmpty = reports.filter((p) => p.loggedDays > 0);
+  if (nonEmpty.length === 0) {
+    return <p className="text-faint text-[13px]">No logged days in this range.</p>;
+  }
+  return (
+    <ul className="divide-line divide-y">
+      {nonEmpty.map((p) => {
+        const pct =
+          p.goalsJudged > 0 ? Math.round((p.goalsMet / p.goalsJudged) * 100) : null;
+        return (
+          <li key={p.key} className="py-3 first:pt-1 last:pb-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-ink text-[13px] font-medium">{formatLabel(p)}</p>
+              <p className="text-faint nums text-[11px]">
+                {p.loggedDays}/{p.daysInRange} logged
+                {pct !== null ? ` · ${pct}% goals` : ''}
+              </p>
+            </div>
+            <p className="text-ink nums mt-1 text-[13px]">
+              <span className="text-faint text-[11px]">Avg/day </span>
+              {p.averages.kcal.toLocaleString('en-US')} kcal · {p.averages.fatG}g fat ·{' '}
+              {p.averages.netCarbsG}g net c. · {p.averages.proteinG}g pro
+              {p.averages.fiberG !== null ? ` · ${p.averages.fiberG}g fib` : ''}
+            </p>
+            <p className="text-faint nums mt-0.5 text-[11px]">
+              Total {p.totals.kcal.toLocaleString('en-US')} kcal · {p.totals.fatG}g fat ·{' '}
+              {p.totals.netCarbsG}g net c. · {p.totals.proteinG}g pro
+              {p.totals.fiberG !== null ? ` · ${p.totals.fiberG}g fib` : ''}
+            </p>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -282,7 +638,7 @@ function IntakeChart({
   asBars: boolean;
 }) {
   const goal =
-    rows.find((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null;
+    rows.findLast((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null;
   const maintenance = useMaintenance();
 
   const marks = (
@@ -348,57 +704,59 @@ function IntakeChart({
 }
 
 const MACRO_KEYS = ['fatG', 'netCarbsG', 'proteinG'] as const;
-type MacroKey = (typeof MACRO_KEYS)[number];
+const ALL_CHART_MACRO_KEYS = ['fatG', 'netCarbsG', 'proteinG', 'fiberG'] as const;
+type ChartMacroKey = (typeof ALL_CHART_MACRO_KEYS)[number];
 
-/** "fatG" -> "fatTarget": the day's target for that macro. */
-const targetKey = (k: MacroKey) =>
-  k === 'netCarbsG' ? ('netCarbsTarget' as const) : (`${k.slice(0, -1)}Target` as const);
+const targetKey = (k: ChartMacroKey) =>
+  k === 'netCarbsG'
+    ? ('netCarbsTarget' as const)
+    : k === 'fiberG'
+      ? ('fiberTarget' as const)
+      : (`${k.slice(0, -1)}Target` as const);
 
-/**
- * Grams of each macro a day, with each one's target as a dashed line in the
- * same colour.
- *
- * The target is drawn per day rather than as one flat line, because goals
- * change on a date: a range that spans a change shows the step where it
- * happened, and a day before any goal was set shows none.
- */
-function MacroChart({ rows, asBars }: { rows: DaySummaryResponse[]; asBars: boolean }) {
+function MacroChart({
+  rows,
+  asBars,
+  view,
+}: {
+  rows: DaySummaryResponse[];
+  asBars: boolean;
+  view: MacroView;
+}) {
+  const keysToShow: readonly ChartMacroKey[] = view === 'all' ? MACRO_KEYS : [view];
   const data = rows.map((r) => ({
     ...r,
     fatTarget: r.goal?.targets.fatG?.amount ?? null,
     netCarbsTarget:
       r.goal?.targets.netCarbsG?.amount ?? r.goal?.targets.carbsG?.amount ?? null,
     proteinTarget: r.goal?.targets.proteinG?.amount ?? null,
+    fiberTarget: r.goal?.targets.fiberG?.amount ?? null,
   }));
 
   const nameOf = (key: string) => {
-    const eaten = MACRO_KEYS.find((k) => k === key);
+    const eaten = ALL_CHART_MACRO_KEYS.find((k) => k === key);
     if (eaten) return MACRO_META[eaten].label;
-    const target = MACRO_KEYS.find((k) => targetKey(k) === key);
-    return target ? `${MACRO_META[target].label} target` : key;
+    const target = ALL_CHART_MACRO_KEYS.find((k) => targetKey(k) === key);
+    return target ? `${MACRO_META[target].label} goal` : key;
   };
 
   return (
-    // Composed rather than a plain bar chart, because the targets are lines
-    // drawn over the bars.
     <ComposedChart data={data} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
       {grid}
       <XAxis dataKey="date" tickFormatter={shortDate} minTickGap={24} {...axis} />
-      {/* The targets are series on this chart, so the scale already
-          reaches them and none is clipped off the top. */}
       <YAxis width={40} {...axis} />
       <Tooltip
         {...tooltip}
         labelFormatter={(d) => longDate(String(d))}
         formatter={(v, name) => [`${round(Number(v))} g`, nameOf(String(name))]}
       />
-      {MACRO_KEYS.map((k) =>
+      {keysToShow.map((k) =>
         asBars ? (
           <Bar
             key={k}
             dataKey={k}
             fill={MACRO_META[k].color}
-            radius={[2, 2, 0, 0]}
+            radius={[3, 3, 0, 0]}
             {...still}
           />
         ) : (
@@ -413,10 +771,9 @@ function MacroChart({ rows, asBars }: { rows: DaySummaryResponse[]; asBars: bool
           />
         ),
       )}
-      {MACRO_KEYS.map((k) => (
+      {keysToShow.map((k) => (
         <Line
           key={targetKey(k)}
-          // A step, not a slope: a target holds until the day it changes.
           type="stepAfter"
           dataKey={targetKey(k)}
           stroke={MACRO_META[k].color}
@@ -490,6 +847,13 @@ function summarise(rows: DaySummaryResponse[]) {
     logged.length === 0
       ? 0
       : logged.reduce((a, r) => a + (pick(r) ?? 0), 0) / logged.length;
+  const fiberDays = logged.filter((r) => r.fiberG !== null);
+  const avgFiber =
+    fiberDays.length === 0
+      ? null
+      : round(
+          fiberDays.reduce((a, r) => a + (r.fiberG ?? 0), 0) / fiberDays.length,
+        );
 
   return {
     logged: logged.length,
@@ -499,8 +863,9 @@ function summarise(rows: DaySummaryResponse[]) {
     avgCarbs: round(mean((r) => r.carbsG)),
     avgNetCarbs: round(mean((r) => r.netCarbsG)),
     avgProtein: round(mean((r) => r.proteinG)),
+    avgFiber,
     goalKcal:
-      rows.find((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null,
+      rows.findLast((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null,
     /** The most recent goal in the range: the one the averages answer to. */
     goal: rows.findLast((r) => r.goal)?.goal ?? null,
     hits: goalHitCounts(rows),
@@ -544,5 +909,13 @@ function longDate(date: string): string {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
+  });
+}
+
+function monthLabel(ym: string): string {
+  const [y, m] = ym.split('-').map(Number) as [number, number];
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, {
+    month: 'long',
+    year: 'numeric',
   });
 }

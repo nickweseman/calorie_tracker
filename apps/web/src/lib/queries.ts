@@ -220,6 +220,7 @@ export function useLogMutations(date: string) {
       loggedOn?: string;
       gramsEstimated?: boolean;
       eatenAt?: string;
+      note?: string | null;
     }) => api.updateEntry(vars.id, vars),
     onSuccess: (_entry, vars) => {
       settle();
@@ -310,6 +311,17 @@ export function useLogMutations(date: string) {
     onSettled: settle,
   });
 
+  const setDayNote = useMutation({
+    mutationFn: (note: string | null) => api.setDayNote(date, note),
+    onSuccess: (res) => {
+      qc.setQueryData(keys.day(date), (old: unknown) => {
+        if (!old || typeof old !== 'object') return old;
+        return { ...(old as DayResponse), note: res.note };
+      });
+      void qc.invalidateQueries({ queryKey: keys.day(date) });
+    },
+  });
+
   return {
     add,
     addMany,
@@ -319,6 +331,7 @@ export function useLogMutations(date: string) {
     overrideDefault,
     materializeDefault,
     copyRange,
+    setDayNote,
     remove,
   };
 }

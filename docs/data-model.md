@@ -104,7 +104,10 @@ is stored normally (per-serving values scaled to per 100 g) with that serving ad
 - `status`: `planned` or `eaten` (`entry_status` enum, default `eaten`; future-date logs default to
   `planned`). Planned entries count toward the day's planned totals immediately on any date.
 - `origin`: `web`, `claude`, `gemini`, `muse`, `api`, `scale` (enum `origin`). Also on `foods`,
-  `goals`, `default_meals` and `weights`. MCP writes take it from the OAuth client name or API token name.
+  `goals`, `default_meals`, `day_notes` and `weights`. MCP writes take it from the OAuth client name or API token name.
+- `note`: optional nullable free-text note on `log_entries` (trimmed, blank normalized to null).
+- `day_notes`: optional free-text note per `(user_id, date)` (one per user per calendar day, with `origin`
+  and `updated_at`; saving blank/null removes the row; migration `0024_notes`).
 
 ## Default meals (Phase 4)
 

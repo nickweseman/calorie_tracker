@@ -11,6 +11,7 @@ import type {
   CreateLogBody,
   CreateMealSlotBody,
   CreateSavedMealBody,
+  DayNoteResponse,
   DayResponse,
   DaySummaryResponse,
   DefaultMealResponse,
@@ -186,9 +187,12 @@ export const api = {
       loggedOn?: string;
       gramsEstimated?: boolean;
       eatenAt?: string;
+      note?: string | null;
     },
   ) => send<LogEntryResponse>('PATCH', `/log/${id}`, body),
   deleteEntry: (id: string) => send<{ ok: boolean }>('DELETE', `/log/${id}`),
+  setDayNote: (date: string, note: string | null) =>
+    send<DayNoteResponse>('PUT', '/log/day-note', { date, note }),
   confirmSlot: (body: ConfirmSlotBody) =>
     send<{ ok: boolean }>('POST', '/log/confirm-slot', body),
   copyLog: (body: CopyLogBody) =>
@@ -288,6 +292,32 @@ export const api = {
     return {
       blob: await res.blob(),
       filename: match?.[1] ?? 'body-tracker-export.json',
+    };
+  },
+
+  exportCsv: async (
+    dataset: 'entries' | 'daily' | 'weights' | 'foods',
+    opts?: { from?: string; to?: string },
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const params = new URLSearchParams({ dataset });
+    if (opts?.from) params.set('from', opts.from);
+    if (opts?.to) params.set('to', opts.to);
+    const res = await fetch(`/api/export/csv?${params.toString()}`, {
+      credentials: 'same-origin',
+      redirect: 'manual',
+    });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      triggerAccessReauth();
+      throw new ApiError('Your access session expired. Sign in to continue.', 401, true);
+    }
+    if (!res.ok) {
+      throw new ApiError('Could not prepare your CSV export.', res.status);
+    }
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    return {
+      blob: await res.blob(),
+      filename: match?.[1] ?? `body-tracker-${dataset}.csv`,
     };
   },
 

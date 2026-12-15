@@ -17,7 +17,7 @@ import { eq, inArray } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { foods, logEntries } from '../db/schema.ts';
 import { insertCustomFood } from './foods.ts';
-import { snapshotFor, toEntryResponse } from './log.ts';
+import { normalizeNote, snapshotFor, toEntryResponse } from './log.ts';
 import { listMealSlots, resolveDay, resolveSlot } from './planning.ts';
 import { ExternalUnavailableError } from './external.ts';
 import { resolveRef, SOURCE_REF, type SourceClients } from './sources.ts';
@@ -192,6 +192,7 @@ export async function logMeal(
             gramsEstimated: item.gramsEstimated ?? false,
             ...(eatenAt ? { eatenAt } : {}),
             ...snapshot,
+            note: normalizeNote(item.note),
             origin,
           })
           .returning();
@@ -234,6 +235,7 @@ export async function logMeal(
             gramsEstimated: item.gramsEstimated ?? false,
             ...(eatenAt ? { eatenAt } : {}),
             ...snapshot,
+            note: normalizeNote(item.note),
             origin,
           })
           .returning();

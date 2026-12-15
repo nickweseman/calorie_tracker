@@ -47,6 +47,8 @@ import {
   goalOf,
   goalOn,
   deleteEntry,
+  normalizeNote,
+  setDayNote,
   snapshotFor,
 } from '../lib/log.ts';
 import {
@@ -193,6 +195,7 @@ const mealItemDbArg = z.object({
   foodId: foodIdArg,
   grams: z.number().positive().max(5000),
   gramsEstimated: z.boolean().optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
 });
 
 const mealItemExplicitArg = z.object({
@@ -210,6 +213,7 @@ const mealItemExplicitArg = z.object({
   sugarAlcoholFactor: z.number().min(0).max(1).optional(),
   estimated: z.boolean().optional(),
   gramsEstimated: z.boolean().optional(),
+  note: z.string().trim().max(1000).nullable().optional(),
 });
 
 export const logMealArgs = z.object({
@@ -265,6 +269,8 @@ export const logArgs = z.object({
   gramsEstimated: z.boolean().optional(),
   /** When it was eaten, ISO 8601 with offset; now if left out. */
   eatenAt: z.iso.datetime({ offset: true }).optional(),
+  /** Optional note on this entry. */
+  note: z.string().trim().max(1000).nullable().optional(),
   /**
    * Per-100g values for a new food: kcal100g, fat100g, carbs100g and
    * protein100g needed, the other nutrients and sugarAlcoholFactor optional.
@@ -298,6 +304,8 @@ export const dishArgs = z.object({
   gramsEstimated: z.boolean().default(true),
   /** When it was eaten, ISO 8601 with offset; now if left out. */
   eatenAt: z.iso.datetime({ offset: true }).optional(),
+  /** Optional note on this dish entry. */
+  note: z.string().trim().max(1000).nullable().optional(),
 });
 
 /** Why a dish can't be what was described, or null. */
@@ -332,6 +340,13 @@ export const moveArgs = z.object({
   gramsEstimated: z.boolean().optional(),
   /** When it was eaten, ISO 8601 with offset; now if left out. */
   eatenAt: z.iso.datetime({ offset: true }).optional(),
+  /** Optional note on this entry; pass empty string or null to clear. */
+  note: z.string().trim().max(1000).nullable().optional(),
+});
+
+export const setDayNoteArgs = z.object({
+  date: dayArg,
+  note: z.string().max(2000).nullable(),
 });
 
 export const deleteArgs = z.object({ entryId: z.uuid() });
@@ -1058,8 +1073,30 @@ export const TOOLS = [
             'Whether the weight is a guess. A corrected amount counts as ' +
             'weighed unless this is true.',
         },
+        note: {
+          type: 'string',
+          description: 'Optional note on this entry; pass empty string to clear.',
+        },
       },
       required: ['entryId'],
+    },
+  },
+  {
+    name: 'set_day_note',
+    title: 'Set or clear a day note',
+    description:
+      'Attach a short free-text note to a calendar day (e.g. travel, workout, illness, ' +
+      'social event), or clear it by passing an empty string or null. Defaults to today.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'YYYY-MM-DD. Today if omitted.' },
+        note: {
+          type: ['string', 'null'],
+          description: 'The note text, or null / empty string to clear.',
+        },
+      },
+      required: ['note'],
     },
   },
   {
@@ -1539,6 +1576,7 @@ export async function callTool(
         gramsEstimated: a.gramsEstimated,
         ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
         ...snapshot,
+        note: normalizeNote(a.note),
         origin: owner.origin,
       });
       return snapshot;
@@ -1696,6 +1734,7 @@ export async function callTool(
       gramsEstimated: a.gramsEstimated ?? false,
       ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
       ...macros,
+      note: normalizeNote(a.note),
       origin: owner.origin,
     });
 
@@ -1950,7 +1989,9 @@ export async function callTool(
     const allEntries = day.slots.flatMap((s) => s.entries);
 
     if (allEntries.length === 0) {
-      return text(`Nothing logged yet on ${date}.`);
+      return text(
+        `Nothing logged yet on ${date}.` + (day.note ? `\nDay note: ${day.note}` : ''),
+      );
     }
 
     const byMeal = day.slots
@@ -1963,6 +2004,7 @@ export async function callTool(
                 `  ${e.food.name}${e.food.oneOff ? ' (one-off)' : ''}${e.food.estimated ? ' (values estimated)' : ''}` +
                 `${e.status === 'planned' ? ' [planned]' : ''}${e.fromDefault ? ' [default]' : ''} — ` +
                 `${describeGrams(e.grams, e.gramsEstimated, e.food.gramsUnknown)}, ${describeMacros(e)}, eaten ${e.eatenAt}` +
+                (e.note ? ` — note: ${e.note}` : '') +
                 (editable && !e.fromDefault ? ` [id ${e.id}]` : ''),
             )
             .join('\n')}`,
@@ -1976,7 +2018,8 @@ export async function callTool(
       (day.goal
         ? `\nGoals: ${describeGoals(orderTargets(day.goal.targets), day.totals)}`
         : ' (no goal set)') +
-      (details ? `\nAlso: ${details}` : '');
+      (details ? `\nAlso: ${details}` : '') +
+      (day.note ? `\nDay note: ${day.note}` : '');
 
     return text(`${summary}\n\n${byMeal.join('\n')}`);
   }
@@ -2128,6 +2171,19 @@ export async function callTool(
     );
   }
 
+  if (name === 'set_day_note') {
+    const parsed = setDayNoteArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const date = parsed.data.date ?? toDateKey();
+    const history = await readsHistory(db, owner.id);
+    if (!isEditableDay(date, history)) return text(refuseDay(date, history), true);
+    const res = await setDayNote(db, owner.id, date, parsed.data.note, owner.origin);
+    return text(
+      res.note ? `Saved note for ${date}: ${res.note}` : `Cleared note for ${date}.`,
+    );
+  }
+
   if (name === 'move_entry' || name === 'delete_entry') {
     const parsed =
       name === 'move_entry'
@@ -2197,6 +2253,7 @@ export async function callTool(
         grams,
         gramsEstimated,
         ...(move.eatenAt ? { eatenAt: new Date(move.eatenAt) } : {}),
+        ...(move.note !== undefined ? { note: normalizeNote(move.note) } : {}),
         ...snapshot,
       })
       .where(eq(logEntries.id, a.entryId));
