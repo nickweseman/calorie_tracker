@@ -226,7 +226,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     4. **Food input units (`packages/shared/src/units.ts`, `apps/web/src/components/AmountUnitInput.tsx`):**
        compact `g | oz | lb:oz | mL | mL milk` unit switcher on `QuantitySheet` and `EntrySheet`
        (defaults to `g`, converts live to grams).
-- **Phase 10 (Extras): DONE, ready for phone verification (2026-12-15).**
+- **Phase 10 (Extras): DONE, approved 2026-12-15 (`05de320`).**
   - **Current baseline (2026-12-15):** latest migration is `0025_apple_health.sql` (next is `0026_...`),
     **331 tests passing**, `npm run typecheck` and `npm run build` clean.
   - **Implemented:**
@@ -250,7 +250,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        pre-filtering and dry-run preview), `VeSync` / `Apple Health` badges in `WeightCard.tsx`, and
        synced Apple Health activity summary on `Trends.tsx`.
   - **Second profile dropped 2026-12-15 — single-user only.**
-- **Next — Phase 11 (FatSecret Premier Free + UI fixes): SPEC ONLY, added 2026-12-15, NOT implemented.**
+- **Next — Phase 11 (FatSecret Premier Free + UI fixes): READY TO START.**
   Full detail is SPEC.md → "Phase 11 detail" at the end of the spec; it starts only after Phases 9–10
   unless Nick reorders it, and nothing in earlier phases changes. Summary of what was recorded:
   - On 2026-12-14 FatSecret provisioned Nick's existing API key with free **Premier Free** access
@@ -317,15 +317,15 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     decoder), `units.ts` (`g | oz | lb:oz | mL | mL milk` conversion), `reports.ts` (streaks, best/worst
     days, Sun–Sat weekly & monthly rollups, RFC 4180 CSV, shareable summary).
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0024_notes`),
-    `lib/` (foods, log, meals, planning, weights, sources, usda, fatsecret, off, label, oauth, tokens,
-    dedupe, client-ip),
-    `routes/` (REST under `/api`, `planning.ts`, `export.ts` JSON v5 + `/api/export/csv`, `mcp.ts` at
-    `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0025_apple_health`),
+    `lib/` (foods, log, meals, meal-photo, apple-health, planning, weights, sources, usda, fatsecret,
+    off, label, oauth, tokens, dedupe, client-ip),
+    `routes/` (REST under `/api`, `planning.ts`, `health-sync.ts`, `export.ts` JSON v5 +
+    `/api/export/csv`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
   - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Week, Defaults, Favorites, Add,
     NewFood, Foods, Trends, Settings, Login; `components/` including `BarcodeScanner.tsx`,
-    `FoodPicker.tsx`, `AmountUnitInput.tsx`, `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`,
-    `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
+    `MealPhotoSheet.tsx`, `AppleHealthCard.tsx`, `FoodPicker.tsx`, `AmountUnitInput.tsx`,
+    `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
     `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill, `lib/foodScale.ts` Web Bluetooth
     singleton, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test

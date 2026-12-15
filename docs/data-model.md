@@ -144,12 +144,26 @@ Any nutrient, including `netCarbsG`, can have a goal. The UI leads with **Net Ca
 Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 g fat, 300 g carbs,
 180 g protein** (calories/fat/carbs as limits, protein a target).
 
-## Body weight & AI access (Phases 6–7)
+## Body weight, AI access & Apple Health sync (Phases 6–7, 10)
 
 - `weights` stores one weigh-in per `(user_id, measured_on)` in `weight_kg` (displayed/entered in **lb** via
-  `kgToLb`/`lbToKg`), tagged with `origin` (`web`, `claude`, `gemini`, `muse`, `api`, `scale`),
-  `measured_at` (exact timestamp), `stable` (boolean, default `true`), and optional body-composition
-  fields (`impedance_ohm`, `body_fat_pct`, `body_composition` jsonb; migration `0023_scale_weights`).
+  `kgToLb`/`lbToKg`), tagged with `origin` (`web`, `claude`, `gemini`, `muse`, `api`, `scale`,
+  `apple_health`, `vesync`), `measured_at` (exact timestamp), `stable` (boolean, default `true`),
+  optional body-composition fields (`impedance_ohm`, `body_fat_pct`, `body_composition` jsonb; migration
+  `0023_scale_weights`), and optional `external_id` (migration `0025_apple_health`) for import deduplication.
+- `health_metrics` (migration `0025_apple_health`) stores inbound Apple Health activity/recovery samples
+  (`steps`, `active_kcal`, `sleep_min`, `resting_hr`, `workout`), deduplicated on `(user_id, metric_type,
+  dedupe_key)` where `dedupe_key` is `external_id` when supplied or `${metric_type}:${measured_on}` for
+  daily rollups.
+- Two-way Apple Health Shortcuts sync (`GET /v1/health/export`, `POST /v1/health/import`) enforces loop
+  prevention (`origin = 'apple_health'` weights are never echoed back out; inbound samples with source
+  `Body Tracker` are skipped) and conflict resolution (existing `scale`/`web` weigh-ins always win over
+  imported `apple_health`/`vesync` entries). One-time history import (`POST /api/health-sync/import-history`)
+  supports VeSync CSV and Apple Health XML with `dryRun` preview.
+- Whole-meal photo scanning (`POST /api/foods/meal-photo` → `POST /api/log/meal`) matches detected items
+  against local and external food databases in canonical order (own → FatSecret → USDA → OFF) and hydrates
+  the top external match so database macros are used whenever available; unmatched items are saved via
+  `log_meal` explicit macros with `estimated = true`.
 - `POST /v1/scale/reading` (authenticated with `X-API-Key` / Bearer secret phrase) is the dedicated
   scale-ingest endpoint used by `listener/body_scale_service.py`: it rejects `stable: false`, ignores
   readings outside **140–210 lb** (other household members), explicitly records `origin = 'scale'`,
