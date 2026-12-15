@@ -187,6 +187,22 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        **Food scale** disclosure in Settings. Completely hidden on logging screens in Safari/Edge iOS PWA.
   - **Live test verified (2026-12-14):** connected to Etekcity Nutrition Scale in Bluefy on iPhone via
     1-tap Apple Shortcut (`bluefy://open?url=https://body.nickweseman.com/add`) and streamed live grams.
+- **Post-Phase 8 Resilience & Cloudflare Access PWA Fix (2026-12-14): DONE (`3b4b57f`).**
+  - **Current baseline (2026-12-14):** latest migration is `0023_scale_weights.sql` (next is `0024_...`),
+    **312 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **PWA Cloudflare Access re-auth:** added `GET /api/auth/reauth` (`apps/api/src/routes/auth.ts`,
+    safe relative `?next=` redirect + 3 tests in `apps/api/test/reauth.test.ts`), `redirect: 'manual'`
+    detection (`opaqueredirect` / HTML interstitial) with throttled top-level redirect in
+    `apps/web/src/lib/api.ts`, a **"Session expired / Sign in"** fallback in `apps/web/src/App.tsx`, and
+    `/^\/cdn-cgi\//` in `navigateFallbackDenylist` (`apps/web/vite.config.ts`). Prevents an expired
+    Cloudflare Access cookie from trapping the iOS Home Screen PWA in a false "Can't reach Body Tracker"
+    error.
+  - **Server resilience:** `scripts/start-server.ps1` now caches `$proc.Handle` (fixing PS 5.1 exit code
+    logging) and probes `http://127.0.0.1:3000/api/health` every 30 s, killing and restarting wedged
+    `node.exe` processes after 3 consecutive failures. Added `scripts/watchdog.ps1` and the 5-minute
+    `BodyTracker-Watchdog` task (`Author: _Nick`, `S4U`, `IgnoreNew`) in `scripts/install-tasks.ps1` to
+    auto-restart `BodyTracker-Server` or `BodyTracker-ScaleListener` if either stops (run
+    `scripts/install-tasks.ps1` once in an Administrator PowerShell to register `BodyTracker-Watchdog`).
 - **Next — Phase 9 (Depth): READY TO START.**
   - Reports (daily/weekly/monthly totals & averages vs goals, streaks, charts over 7/14/30/90 days),
     notes on entries and days, CSV/JSON export polish, and checking off remaining VeSync parity items in
@@ -223,8 +239,8 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
     against the local Postgres dev DB with throwaway users).
 - `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`,
-  `start-scale-listener.ps1`, `backup-db.ps1`, `install-tasks.ps1`). Logs go to git-ignored `logs/`;
-  nightly dumps go to git-ignored `backups/`.
+  `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, `install-tasks.ps1`). Logs go to git-ignored
+  `logs/`; nightly dumps go to git-ignored `backups/`.
 - `listener/`: Python Bluetooth scripts (`scan.py`, `read_body.py`, `read_food.py` with decoded ESN00
   protocol, and `body_scale_service.py` persistent ESF-551 service). Own `requirements.txt`.
 
