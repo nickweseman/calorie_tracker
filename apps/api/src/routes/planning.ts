@@ -18,6 +18,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
+import { withIdempotency } from '../lib/idempotency.ts';
 import { defaultMeals, logEntries, mealSlots } from '../db/schema.ts';
 import {
   applySavedMeal,
@@ -27,6 +28,7 @@ import {
   getDefaultMealsForUser,
   listMealSlots,
   listSavedMeals,
+  previewFreezePastDefaults,
   saveDefaultMeal,
   toSlotResponse,
   updateSavedMeal,
@@ -67,12 +69,22 @@ export const planningRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => 
     {
       schema: {
         body: createMealSlotBody,
-        response: { 200: mealSlotResponse, 400: errorResponse },
+        response: { 200: mealSlotResponse, 400: errorResponse, 409: errorResponse },
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const user = await requireUser(req);
       const existing = await ensureDefaultMealSlots(db, user.id);
+      const cleanName = req.body.name.trim();
+      if (
+        existing.some(
+          (s) => s.archivedAt === null && s.name.trim().toLowerCase() === cleanName.toLowerCase(),
+        )
+      ) {
+        return reply
+          .status(409)
+          .send({ error: `You already have a meal slot named "${cleanName}".` });
+      }
       const nextOrder =
         req.body.sortOrder ??
         existing.reduce((max, s) => Math.max(max, s.sortOrder), -1) + 1;
@@ -81,7 +93,7 @@ export const planningRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => 
         .insert(mealSlots)
         .values({
           userId: user.id,
-          name: req.body.name.trim(),
+          name: cleanName,
           defaultTime: req.body.defaultTime ?? null,
           sortOrder: nextOrder,
         })
@@ -230,6 +242,19 @@ export const planningRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => 
     },
   );
 
+  r.get(
+    '/default-meals/freeze-preview',
+    {
+      schema: {
+        response: { 200: z.object({ days: z.number(), entries: z.number() }) },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      return previewFreezePastDefaults(db, user.id);
+    },
+  );
+
   r.put(
     '/default-meals/:slotId',
     {
@@ -328,9 +353,11 @@ export const planningRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => 
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const res = await applySavedMeal(db, user.id, req.params.id, req.body);
-      if (!res) return reply.status(404).send({ error: 'No such favorite meal.' });
-      return res;
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const res = await applySavedMeal(db, user.id, req.params.id, req.body);
+        if (!res) return { status: 404, body: { error: 'No such favorite meal.' } as never };
+        return { body: res };
+      });
     },
   );
 };

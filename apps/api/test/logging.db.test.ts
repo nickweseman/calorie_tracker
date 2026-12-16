@@ -18,9 +18,9 @@ import { ensureStartingGoal } from '../src/lib/log.ts';
 import { createOffClient } from '../src/lib/off.ts';
 import { callTool } from '../src/routes/mcp.ts';
 
-const ENV_FILE = new URL('../../../.env', import.meta.url);
-if (!process.env.DATABASE_URL && existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
-const skip = process.env.DATABASE_URL ? false : 'no DATABASE_URL';
+import { getTestDatabaseUrl } from './test-db.ts';
+const TEST_DATABASE_URL = getTestDatabaseUrl();
+const skip = TEST_DATABASE_URL ? false : 'no TEST_DATABASE_URL';
 
 describe('logging against the database', { skip }, () => {
   let conn: ReturnType<typeof createDb>;
@@ -30,7 +30,7 @@ describe('logging against the database', { skip }, () => {
   const today = toDateKey();
 
   before(async () => {
-    const env = loadEnv({ ...process.env, NODE_ENV: 'test' });
+    const env = loadEnv({ ...process.env, DATABASE_URL: TEST_DATABASE_URL!, NODE_ENV: 'test' });
     conn = createDb(env.DATABASE_URL, { max: 2 });
     app = await buildApp({
       db: conn.db,

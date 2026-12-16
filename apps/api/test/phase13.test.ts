@@ -9,6 +9,20 @@ import {
 } from '@eats/shared';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { assertTestDatabaseUrl } from './test-db.ts';
+
+describe('Phase 13 — separate _test database guard (WS9)', () => {
+  it('accepts database names ending in _test and refuses production DB names', () => {
+    assert.equal(
+      assertTestDatabaseUrl('postgres://user:pass@localhost:5432/calories_test'),
+      'postgres://user:pass@localhost:5432/calories_test',
+    );
+    assert.throws(
+      () => assertTestDatabaseUrl('postgres://user:pass@localhost:5432/calories'),
+      /must end in "_test"/i,
+    );
+  });
+});
 
 describe('Phase 13 — strict numeric parsing (WS8)', () => {
   it('parses integers, decimals, thousands separators, fractions, and mixed numbers', () => {

@@ -15,9 +15,8 @@ import {
 } from '../src/lib/foods.ts';
 import { lookupBarcode, type SourceClients } from '../src/lib/sources.ts';
 
-const ENV_FILE = new URL('../../../.env', import.meta.url);
-if (!process.env.DATABASE_URL && existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
-const DATABASE_URL = process.env.DATABASE_URL;
+import { getTestDatabaseUrl } from './test-db.ts';
+const DATABASE_URL = getTestDatabaseUrl();
 
 describe('multi-barcode, reassignment and scan history', { skip: !DATABASE_URL }, () => {
   let db: Database;

@@ -24,9 +24,9 @@ import type { UsdaClient } from '../src/lib/usda.ts';
 import { toCandidate } from '../src/lib/usda.ts';
 import { callTool } from '../src/routes/mcp.ts';
 
-const ENV_FILE = new URL('../../../.env', import.meta.url);
-if (!process.env.DATABASE_URL && existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
-const skip = process.env.DATABASE_URL ? false : 'no DATABASE_URL';
+import { getTestDatabaseUrl } from './test-db.ts';
+const TEST_DATABASE_URL = getTestDatabaseUrl();
+const skip = TEST_DATABASE_URL ? false : 'no TEST_DATABASE_URL';
 
 /** A word no real food has, so searches see only this test's foods. */
 const TAG = `zqx${Date.now().toString(36)}`;
@@ -141,7 +141,7 @@ describe('US food sources against the database', { skip }, () => {
   });
 
   before(async () => {
-    const env = loadEnv({ ...process.env, NODE_ENV: 'test' });
+    const env = loadEnv({ ...process.env, DATABASE_URL: TEST_DATABASE_URL!, NODE_ENV: 'test' });
     conn = createDb(env.DATABASE_URL, { max: 2 });
     app = await buildApp({ db: conn.db, env, off, usda, fatsecret });
     const [user] = await conn.db

@@ -233,17 +233,25 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return forPicking(
         db,
         user.id,
-        await recentFoods(db, user.id, 30, slot?.id),
+        await recentFoods(db, user.id, 50, slot?.id),
       );
     },
   );
 
   r.get(
     '/mine',
-    { schema: { response: { 200: z.array(myFoodResponse) } } },
-    async (req) => {
+    { schema: { response: { 200: z.array(myFoodResponse), 304: z.null() } } },
+    async (req, reply) => {
       const user = await requireUser(req);
-      return myFoods(db, user.id);
+      const list = await myFoods(db, user.id);
+      // Lightweight ETag revalidation (Phase 13 WS10) so warm polls return 304.
+      const sig = `${list.length}:${list.reduce((a, f) => a + f.entries, 0)}:${list.filter((f) => f.hasPhoto).length}`;
+      const etag = `W/"mine-${sig}"`;
+      if (req.headers['if-none-match'] === etag) {
+        return reply.status(304).send(null);
+      }
+      reply.header('ETag', etag);
+      return list;
     },
   );
 

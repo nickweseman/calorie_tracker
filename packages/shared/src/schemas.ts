@@ -314,6 +314,7 @@ export const offCandidate = z.object({
   barcode: z.string(),
   name: z.string(),
   brand: z.string().nullable(),
+  thumb: z.string().nullable().optional(),
 });
 
 /**

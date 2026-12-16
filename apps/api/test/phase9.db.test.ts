@@ -11,9 +11,8 @@ import { createToken } from '../src/lib/tokens.ts';
 import { callTool } from '../src/routes/mcp.ts';
 import { toDateKey } from '@eats/shared';
 
-const ENV_FILE = new URL('../../../.env', import.meta.url);
-if (!process.env.DATABASE_URL && existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
-const DATABASE_URL = process.env.DATABASE_URL;
+import { getTestDatabaseUrl } from './test-db.ts';
+const DATABASE_URL = getTestDatabaseUrl();
 
 describe('Phase 9 notes and CSV/JSON export', { skip: !DATABASE_URL }, () => {
   let db: Database;

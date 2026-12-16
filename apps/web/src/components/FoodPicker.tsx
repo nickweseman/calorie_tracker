@@ -377,6 +377,33 @@ export function FoodPicker({
     onSuccess: (food) => choose(food),
   });
 
+  /** One-tap + on a FatSecret/USDA search hit: opens/caches it and logs its default serving immediately. */
+  const quickLogExternal = useMutation({
+    mutationFn: (c: ExternalCandidate) => api.openExternal(c.source, c.sourceId),
+    onSuccess: (food) => quickLog(food),
+  });
+
+  /** One-tap + on an OFF search hit: resolves barcode and logs its default serving immediately. */
+  const quickLogOff = useMutation({
+    mutationFn: async (barcode: string) => {
+      const res = await api.barcode(barcode);
+      void qc.invalidateQueries({ queryKey: keys.barcodeScans });
+      if (res.status === 'ok') return res.food;
+      navigate(
+        `/foods/new?barcode=${res.prefill.barcode}` +
+          `&name=${encodeURIComponent(res.prefill.name)}` +
+          `&brand=${encodeURIComponent(res.prefill.brand ?? '')}` +
+          `&missing=${encodeURIComponent(res.prefill.missing.join(','))}` +
+          (res.prefill.servingG ? `&serving=${res.prefill.servingG}` : '') +
+          `&slot=${slot.id}&date=${date}`,
+      );
+      return null;
+    },
+    onSuccess: (food) => {
+      if (food) quickLog(food);
+    },
+  });
+
   const manual = () => navigate(`/foods/new?slot=${slot.id}&date=${date}`);
 
   const searchBar = (
@@ -472,9 +499,11 @@ export function FoodPicker({
       }}
       onPickLocal={choose}
       onQuickLog={quickLog}
-      quickLogging={add.isPending}
+      quickLogging={add.isPending || quickLogExternal.isPending || quickLogOff.isPending}
       onPickOff={(barcode) => resolve.mutate(barcode)}
+      onQuickLogOff={(barcode) => quickLogOff.mutate(barcode)}
       onPickExternal={(c) => openExternal.mutate(c)}
+      onQuickLogExternal={(c) => quickLogExternal.mutate(c)}
       onAddManually={manual}
     />
   ) : (
@@ -648,7 +677,9 @@ function SearchResults({
   onQuickLog,
   quickLogging,
   onPickOff,
+  onQuickLogOff,
   onPickExternal,
+  onQuickLogExternal,
   onAddManually,
 }: {
   query: string;
@@ -670,7 +701,9 @@ function SearchResults({
   onQuickLog: (f: FoodResponse) => void;
   quickLogging: boolean;
   onPickOff: (barcode: string) => void;
+  onQuickLogOff: (barcode: string) => void;
   onPickExternal: (c: ExternalCandidate) => void;
+  onQuickLogExternal: (c: ExternalCandidate) => void;
   onAddManually: () => void;
 }) {
   // Only consulted when nothing was found: a search that worked does not
@@ -812,6 +845,8 @@ function SearchResults({
           <CandidateList
             candidates={fatsecret}
             onPick={onPickExternal}
+            onQuickLog={onQuickLogExternal}
+            quickLogging={quickLogging}
             avoidAllergens={avoidAllergens}
           />
         </section>
@@ -822,6 +857,8 @@ function SearchResults({
           <CandidateList
             candidates={usda}
             onPick={onPickExternal}
+            onQuickLog={onQuickLogExternal}
+            quickLogging={quickLogging}
             avoidAllergens={avoidAllergens}
           />
         </section>
@@ -831,14 +868,33 @@ function SearchResults({
           <h2 className="text-muted mb-2 text-[13px] font-medium">Open Food Facts</h2>
           <ul className="divide-line divide-y">
             {candidates.map((c) => (
-              <li key={c.barcode}>
+              <li key={c.barcode} className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => onPickOff(c.barcode)}
-                  className={`${ROW} gap-3`}
+                  className={`${ROW} min-w-0 flex-1 gap-3`}
                 >
-                  <FoodIcon name={c.name} brand={c.brand} />
-                  <FoodName name={c.name} brand={c.brand} />
+                  <FoodIcon
+                    attributes={c.thumb ? { images: { thumb: c.thumb } } : null}
+                    name={c.name}
+                    brand={c.brand}
+                  />
+                  <span className="min-w-0 flex-1 space-y-1 text-left">
+                    <FoodName name={c.name} brand={c.brand} />
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted text-[12px]">Default serving</span>
+                      <SourceBadge source="off" />
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={quickLogging}
+                  onClick={() => onQuickLogOff(c.barcode)}
+                  aria-label={`Log default serving of ${c.name}`}
+                  className="bg-accent-soft text-accent active:bg-accent active:text-surface grid size-11 shrink-0 place-items-center rounded-full text-xl font-medium transition-colors disabled:opacity-40"
+                >
+                  +
                 </button>
               </li>
             ))}
@@ -872,10 +928,14 @@ function SearchResults({
 function CandidateList({
   candidates,
   onPick,
+  onQuickLog,
+  quickLogging,
   avoidAllergens,
 }: {
   candidates: ExternalCandidate[];
   onPick: (c: ExternalCandidate) => void;
+  onQuickLog: (c: ExternalCandidate) => void;
+  quickLogging: boolean;
   avoidAllergens?: readonly AllergenKey[] | undefined;
 }) {
   return (
@@ -883,27 +943,26 @@ function CandidateList({
       {candidates.map((c) => {
         const state = inferFoodState(c.name, c.attributes);
         return (
-          <li key={`${c.source}:${c.sourceId}`}>
+          <li key={`${c.source}:${c.sourceId}`} className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => onPick(c)}
-              className={`${ROW} gap-3`}
+              className={`${ROW} min-w-0 flex-1 gap-3`}
             >
               <FoodIcon attributes={c.attributes} name={c.name} brand={c.brand} />
-              <span className="min-w-0 flex-1 space-y-0.5 text-left">
+              <span className="min-w-0 flex-1 space-y-1 text-left">
+                <FoodName name={c.name} brand={c.brand} />
                 <span className="flex flex-wrap items-center gap-1.5">
-                  <FoodName name={c.name} brand={c.brand} />
+                  <span className="text-muted nums text-[12px]">
+                    {c.summary ?? '100 g'}
+                  </span>
+                  <SourceBadge source={c.source} />
                   {state && (
                     <span className="bg-raised border-line text-faint rounded-full border px-1.5 py-0.5 text-[10px] leading-none">
                       {FOOD_STATE_LABELS[state]}
                     </span>
                   )}
                 </span>
-                {c.summary && (
-                  <span className="text-faint nums block truncate text-[12px]">
-                    {c.summary}
-                  </span>
-                )}
                 {avoidAllergens && avoidAllergens.length > 0 && (
                   <span className="block pt-0.5">
                     <AvoidAllergenBadge
@@ -913,6 +972,15 @@ function CandidateList({
                   </span>
                 )}
               </span>
+            </button>
+            <button
+              type="button"
+              disabled={quickLogging}
+              onClick={() => onQuickLog(c)}
+              aria-label={`Log default serving of ${c.name}`}
+              className="bg-accent-soft text-accent active:bg-accent active:text-surface grid size-11 shrink-0 place-items-center rounded-full text-xl font-medium transition-colors disabled:opacity-40"
+            >
+              +
             </button>
           </li>
         );

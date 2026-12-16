@@ -762,6 +762,29 @@ export function NewFood() {
               onChange={(e) => setFactor(e.target.value)}
               hint="0 to 1: 0 subtracts none of the sugar alcohols, 1 all of them (erythritol), 0.5 half (maltitol)."
             />
+            {(parsedDetails.sugarAlcohols100g ?? 0) > 2 && parsedFactor === 0 && (
+              <div className="bg-warn/10 border-warn/30 mt-2 space-y-1.5 rounded-xl border p-2.5 text-[12px]">
+                <p className="text-ink font-medium">
+                  This food has {round(parsedDetails.sugarAlcohols100g ?? 0, 1)} g sugar alcohols per 100 g — set subtraction factor?
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFactor('1')}
+                    className="bg-raised border-line text-ink rounded-full border px-2.5 py-1 text-[11px] font-medium"
+                  >
+                    Erythritol / Monk fruit (1.0)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFactor('0.5')}
+                    className="bg-raised border-line text-ink rounded-full border px-2.5 py-1 text-[11px] font-medium"
+                  >
+                    Maltitol / Sorbitol (0.5)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </Disclosure>
 

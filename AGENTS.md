@@ -349,28 +349,29 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
         child/grandchild processes are assigned to a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
         so `Stop-ScheduledTask` terminates the entire process tree with zero orphaned `python.exe` or `node.exe`
         processes.
-- **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops
-  visibility): NEXT UP (SPEC ONLY, added 2026-12-15, rewritten same evening). Ready to start when Nick
-  says "proceed with phase 13".** *(Note: WS5's multi-row weights, first-of-day canonical, and per-row
-  delete/history are ALREADY DONE in `0029_multi_weights.sql` — do not duplicate; remaining WS5 items are
-  derived scale window, manual overwrite confirm / >5 lb sanity warn, vesync-origin exclusion from Apple
-  Health export, and weight chart trend/direction polish.)* From a three-pass whole-code review refocused on ordinary daily use, not attacker
-  scenarios (deprioritized; only loopback bind + log redaction kept), plus Nick's VeSync-referenced
-  redesign. Full detail SPEC.md → "Phase 13 detail"; workstreams 1–4 land first. Headlines: VeSync-style
-  Add screen (search at top, star for favorite meals, no suggestion sections/tabs/staging list, recents
-  strictly last-logged-first, icon rows with quantity+kcal and inline + logging last-logged amount or
-  default serving, icons layered uploaded → FatSecret → OFF → category glyph); idempotency keys +
-  timeout-refetch, default-vs-real prompt, copy/materialize/restore can't stack, failures surface +
-  error boundary + offline snapshot/outbox; **label calories single currency — fiber adjustment removed
-  (decided 2026-12-15), net carbs stay net**, unknowns partial not zero, goal status on eaten;
-  auto-eaten defaults stop fabricating unlogged days; first weigh-in canonical, scale window derived
-  not hardcoded 140–210; Trends excludes partial today, same-window weight rate, range band, Week
-  headlines eaten, saved meals snapshot, goal-form coherence, schedulable goal changes; agents plan/read
-  future days, set_goals description truth, ambiguous meal match refused; strict numeric parsing
-  (`1/2` ≠ 1), sheet dirty-guard, arm destructive actions, demo mode; health checks DB, status card,
-  external uptime alert, separate test database, one-command deploy, verified off-machine backups,
-  listener supervision/dead-letter/heartbeat, chunked bulk inserts; precache/foods-mine/barcode
-  performance; multi-year Trends, fuzzy duplicates, travel timezone banner.
+- **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops visibility): IMPLEMENTED (2026-12-16, awaiting phone sign-off; remaining ops/UI polish explicitly deferred to Phase 14 below).**
+  - **Current baseline (2026-12-16):** latest migration is `0030_phase13.sql` (next is `0031_...`), **369 tests passing** against separate `calories_test` database (`TEST_DATABASE_URL`, enforced `_test` suffix guard in `apps/api/test/test-db.ts`), `npm run typecheck` and `npm run build` clean.
+  - **Cancelled from scope (2026-12-16):** Demo/read-only mode (Nick confirmed the Settings attribution toggle is all he needs).
+  - **Completed in Phase 13:**
+    - **WS1 (Add-screen redesign & icons):** single-line `Breakfast ▾ · Today` header + `★` favorite-meals picker; 16 px search bar at top (no iOS auto-zoom, autocorrect/autocapitalize off); strictly last-logged-first recents (capped at 50, bounded to 180 days, `lastLoggedGrams`); no suggestion sections; layered `FoodIcon` (`food_photos` local cache → `attributes.images` → OFF UPC front photo → high-overlap OFF search → SVG category glyph, never blank) on Add (recents + local + external search), Today, and Foods; inline `+` one-tap logging on local AND external (FatSecret/USDA/OFF) search rows; consistent color-coded `SourceBadge` pills (`My Food` accent blue, `FatSecret` violet, `USDA` emerald, `OFF` amber); 2-line food name wrapping; known-only allergen badges; removed allergen filter & source badges on Foods tab. *(Live probe confirmed FatSecret Premier Free grant does not return `food_images`; OFF front photos cached locally in `food_photos` cover 22/23 of Nick's logged foods.)*
+    - **WS2 (Reliability & idempotency):** race-free single-flight + DB `idempotency_keys` on `POST /api/log`, `/batch`, `/meal`, `/quick-add`, `/confirm-slot`, `/copy`, `/defaults/materialize`, `POST /api/saved-meals/:id/apply`, and MCP `log_meal`/`log_dish`; stable client retry keys + timeout-refetch-the-day; default-vs-real replace/add prompt; idempotent default materialize & skip-only restore; `PATCH /api/log/:id` 409 conflict guard (`expectedUpdatedAt` sent from `EntrySheet`); Today 60 s visible-tab polling; route `ErrorBoundary`; offline vs. unreachable screen.
+    - **WS3 (Label calories single currency):** fiber calorie adjustment removed everywhere (net carbs stay net, 0.1 kcal internal precision); `alcohol_100g`/`alcohol_g` (USDA 221, OFF `alcohol_100g`); `inferSugarAlcoholFactor` wired into custom food creation + polyols >2 g/100 g prompt in `NewFood`; density-aware mL conversion (honey 1.42, olive oil 0.91); Today goal tiles judged on eaten with `On plan …` projections and unknown counts.
+    - **WS4 (Stop fabricating history):** auto-eaten defaults never fabricate untouched older past days (`resolveDay`, `daySummariesWithDefaults`, and `freezePastAutoEatenDefaults`); `GET /api/default-meals/freeze-preview` + explicit affected-day confirmation when turning auto-eaten off; frozen entries stamped `origin: 'default_freeze'`; post-day edits stamped `editedAfterDay`; 500-row chunked bulk inserts.
+    - **WS5 (Weigh-in integrity):** multi-row weights + first-of-day canonical (`0029_multi_weights`); dynamic derived scale acceptance window (±25 lb from recent canonical median, configurable via `scale_min_lb`/`scale_max_lb`); `vesync`-origin weights excluded from Apple Health export.
+    - **WS6 (Interpretation):** Trends averages & best/worst highlights exclude partial today (`through yesterday`); range goals rendered as shaded `<ReferenceArea>` bands; Week past days headline eaten; `saved_meal_items.snapshot` populated on create/update and read on hydrate.
+    - **WS7 (Agent honesty):** MCP can plan future days (`status: 'planned'`) and read them back (`get_day`); `set_goals` documents preserving `kind` and `netCarbsG`; ambiguous partial `log_saved_meal` matches refused with candidates; duplicate active meal slot names rejected (409).
+    - **WS8 (Ergonomics):** `parseStrictNumber` (`1/2` → 0.5, `1,000` → 1000); 0.5 portion stepping; remembered unit per food; dirty-state close guard on `QuantitySheet`.
+    - **WS9–WS11 (Core ops, performance & drift):** `/api/health` checks Postgres (`select 1`, 503 on failure); `HOST=127.0.0.1` loopback default (confirmed `.env` does not override); `X-API-Key`/`cf-access-jwt-assertion` log redaction; separate `calories_test` DB with strict `_test` suffix guard; PWA precache trimmed to 945 KiB (WASM & Trends excluded, hashed-only `/assets/` runtime cache, production sourcemaps off); `useWarmCache` stops prefetching `myFoods`/90d weights; `GET /api/foods/mine` ETag revalidation; daily CSV export defaults to last 366 days when `from` omitted; travel timezone & past-date Add banners.
+  - **Explicitly deferred to Phase 14 (not silently skipped):**
+    - WS2: global mutation error toast, offline read snapshot + write outbox, EntrySheet refetch-on-open, copy-day/apply occupied-slot warning dialogs.
+    - WS4: stale-planned past-days Today banner, midnight–4 AM date prompt, 30-day soft-lock UI, backdating guard UI.
+    - WS5: Settings UI inputs for `scaleMinLb`/`scaleMaxLb`, manual-overwrite confirm / >5 lb sanity warn, date-windowed weight trend line & direction-toward-goal coloring.
+    - WS6: same-window weight rate combined line, maintenance band/provenance label, goal-form live implied-kcal overlap warning, future-scheduled goal/default UI.
+    - WS7: archived-slot restore UI in Settings, cleaning remaining stale "not future" wording in older MCP tool descriptions.
+    - WS8: grocery-scan queue persistence across sheet close, weigh-in plate expiry, settled food-scale reading stability filter, two-tap arm on remaining destructive actions, silent-failure weigh-in/scale banners on Today, password-reset CLI doc.
+    - WS9: Watchdog Postgres/public-URL/tunnel checks, external uptime monitor, Settings ops status card, one-command deploy script, pre-migration dump, verified off-machine backups + `restore-db.ps1`, listener dead-letter/heartbeat/restart-cap.
+    - WS10: concurrent barcode GTIN variants, meal-photo bounded concurrency, health-import batching, React Query cancellation signal threading.
+    - WS11: multi-year Trends downsampling, server-side full-history streaks, fuzzy duplicate grouping, async stale-food refresh notice.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier,
   `gemini-3.5-flash` on `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this

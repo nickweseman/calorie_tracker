@@ -113,6 +113,7 @@ export function EntrySheet({
         loggedOn,
         eatenAt,
         note: note.trim() || null,
+        expectedUpdatedAt: entry.updatedAt,
       },
       { onSuccess: onClose },
     );

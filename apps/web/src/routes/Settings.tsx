@@ -1284,7 +1284,26 @@ function MealSlotsCard() {
           hint="On today and past days, default meals count as eaten without confirming. Future days always stay planned until the day arrives."
           checked={profile.data?.defaultsAutoEaten ?? true}
           disabled={!profile.data || toggleAuto.isPending}
-          onChange={(next) => toggleAuto.mutate(next)}
+          onChange={async (next) => {
+            if (!next) {
+              try {
+                const preview = await api.defaultFreezePreview();
+                if (preview.days > 0) {
+                  const ok = window.confirm(
+                    `Turning this off will freeze auto-eaten defaults on ${preview.days} past ${
+                      preview.days === 1 ? 'day' : 'days'
+                    } (${preview.entries} ${
+                      preview.entries === 1 ? 'entry' : 'entries'
+                    }) into real logged entries. Continue?`,
+                  );
+                  if (!ok) return;
+                }
+              } catch {
+                // fall through and let saveProfile handle errors
+              }
+            }
+            toggleAuto.mutate(next);
+          }}
         />
 
         <Button

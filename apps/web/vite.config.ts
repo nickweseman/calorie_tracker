@@ -74,7 +74,8 @@ export default defineConfig({
         globIgnores: ['**/Trends-*.js'],
         runtimeCaching: [
           {
-            urlPattern: /\.(?:wasm|js)$/,
+            // Only cache content-hashed Vite chunks under /assets/ so deploys never serve stale JS/WASM.
+            urlPattern: /\/assets\/[^/]+-[A-Za-z0-9_-]{6,}\.(?:wasm|js)$/,
             handler: 'CacheFirst',
             options: {
               cacheName: 'lazy-chunks-v1',

@@ -129,14 +129,14 @@ export async function fetchOffImageBySearch(
         const pName = (h.product_name ?? '').trim();
         const pBrand = Array.isArray(h.brands) ? h.brands.join(' ') : (h.brands ?? '');
         const hay = `${pName} ${pBrand}`.toLowerCase();
-        // Require at least half of significant name words (min 1) to appear in hit
+        // Require >=75% of significant name words (min 1) to appear in hit
         const matchedNameWords = nameWords.filter((w) => hay.includes(w));
-        const minRequired = Math.max(1, Math.ceil(nameWords.length * 0.5));
+        const minRequired = Math.max(1, Math.ceil(nameWords.length * 0.75));
         if (matchedNameWords.length < minRequired) continue;
-        // If we had a brand query, prefer hits matching the brand when available
-        if (q.startsWith(cleanBrand) && brandWords.length > 0) {
-          const brandHit = brandWords.some((w) => hay.includes(w));
-          if (!brandHit && queries.length > 1) continue;
+        // When brand is known, require at least one brand word to match so we
+        // never attach a different brand's product shot.
+        if (brandWords.length > 0 && !brandWords.some((w) => hay.includes(w))) {
+          continue;
         }
         return { url, matchedName: pName || q };
       }

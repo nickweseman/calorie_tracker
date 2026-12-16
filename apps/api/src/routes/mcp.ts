@@ -89,6 +89,7 @@ import {
   type SourceClients,
 } from '../lib/sources.ts';
 import { findDuplicates, mergeFoods, type MergeFailure } from '../lib/dedupe.ts';
+import { runIdempotentKey } from '../lib/idempotency.ts';
 import { resolveAccessToken, SCOPE } from '../lib/oauth.ts';
 import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
 
@@ -234,6 +235,7 @@ export const logMealArgs = z.object({
   date: dayArg,
   status: z.enum(['planned', 'eaten']).optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
   items: z.array(z.union([mealItemDbArg, mealItemExplicitArg])).min(1).max(30),
 });
 
@@ -319,6 +321,7 @@ export const dishArgs = z.object({
   eatenAt: z.iso.datetime({ offset: true }).optional(),
   /** Optional note on this dish entry. */
   note: z.string().trim().max(1000).nullable().optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
 });
 
 /** Why a dish can't be what was described, or null. */
@@ -1615,42 +1618,44 @@ export async function callTool(
 
     const plain = stripEstimateMarker(a.name).name || a.name;
     const per100 = 100 / a.grams;
-    // Values per 100g are kept so that correcting the weight later can rescale
-    // the entry, which is what an entry's food is for.
     const values = Object.fromEntries(
       STORED_NUTRIENTS.map((n) => {
         const whole = a[n.key];
         return [n.per100g, whole === undefined ? null : whole * per100];
       }),
     ) as Per100gInput;
-    const macros = await db.transaction(async (tx) => {
-      const dish = await insertCustomFood(tx, owner.id, {
-        name: plain,
-        ...values,
-        sugarAlcoholFactor: a.sugarAlcoholFactor,
-        estimated: a.estimated,
-        oneOff: true,
-      }, owner.origin);
-      const snapshot = snapshotFor(dish, a.grams);
-      await tx.insert(logEntries).values({
-        userId: owner.id,
-        foodId: dish.id,
-        loggedOn,
-        slotId: slot.id,
-        status: resolvedStatus,
-        grams: a.grams,
-        gramsEstimated: a.gramsEstimated,
-        ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
-        ...snapshot,
-        note: normalizeNote(a.note),
-        origin: owner.origin,
+    const { body: replyText } = await runIdempotentKey(db, owner.id, a.idempotencyKey, async () => {
+      const macros = await db.transaction(async (tx) => {
+        const dish = await insertCustomFood(tx, owner.id, {
+          name: plain,
+          ...values,
+          sugarAlcoholFactor: a.sugarAlcoholFactor,
+          estimated: a.estimated,
+          oneOff: true,
+        }, owner.origin);
+        const snapshot = snapshotFor(dish, a.grams);
+        await tx.insert(logEntries).values({
+          userId: owner.id,
+          foodId: dish.id,
+          loggedOn,
+          slotId: slot.id,
+          status: resolvedStatus,
+          grams: a.grams,
+          gramsEstimated: a.gramsEstimated,
+          ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
+          ...snapshot,
+          note: normalizeNote(a.note),
+          origin: owner.origin,
+        });
+        return snapshot;
       });
-      return snapshot;
+      return {
+        body:
+          `Logged ${describeGrams(a.grams, a.gramsEstimated)} of ${plain} to ${slot.slug ?? slot.name} on ` +
+          `${loggedOn}, as a one-off: ${describeMacros(macros)}. Not saved as a food.`,
+      };
     });
-    return text(
-      `Logged ${describeGrams(a.grams, a.gramsEstimated)} of ${plain} to ${slot.slug ?? slot.name} on ` +
-        `${loggedOn}, as a one-off: ${describeMacros(macros)}. Not saved as a food.`,
-    );
+    return text(replyText);
   }
 
   if (name === 'log_food') {
@@ -1888,19 +1893,22 @@ export async function callTool(
       return text(refuseDay(loggedOn, history), true);
     }
     try {
-      const res = await logMeal(
-        db,
-        owner.id,
-        {
-          meal: a.meal,
-          date: loggedOn,
-          ...(a.status ? { status: a.status } : {}),
-          ...(a.eatenAt ? { eatenAt: a.eatenAt } : {}),
-          items: a.items,
-        },
-        owner.origin,
-        clients,
-      );
+      const { body: res } = await runIdempotentKey(db, owner.id, a.idempotencyKey, async () => {
+        const out = await logMeal(
+          db,
+          owner.id,
+          {
+            meal: a.meal,
+            date: loggedOn,
+            ...(a.status ? { status: a.status } : {}),
+            ...(a.eatenAt ? { eatenAt: a.eatenAt } : {}),
+            items: a.items,
+          },
+          owner.origin,
+          clients,
+        );
+        return { body: out };
+      });
       const lines = res.entries.map(
         (e) =>
           `  ${e.food.name} — ${describeGrams(e.grams, e.gramsEstimated, e.food.gramsUnknown)}, ${describeMacros(e)}`,

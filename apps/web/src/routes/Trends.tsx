@@ -22,6 +22,7 @@ import {
   CartesianGrid,
   ComposedChart,
   Line,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -109,9 +110,16 @@ export function Trends() {
   const maintenance = useMaintenance();
   const adaptive = useAdaptiveExpenditure(today);
   const rows = summary.data ?? [];
-  const stats = useMemo(() => summarise(rows), [rows]);
+  // Phase 13 WS6: exclude partial today from averages, goal-hit counts, and
+  // best/worst highlights ("through yesterday") so midday logs don't skew stats.
+  const completedRows = useMemo(() => {
+    const past = rows.filter((r) => r.date < today);
+    return past.length > 0 ? past : rows;
+  }, [rows, today]);
+  const excludesToday = rows.some((r) => r.date === today) && completedRows.length < rows.length;
+  const stats = useMemo(() => summarise(completedRows), [completedRows]);
   const streaks = useMemo(() => computeLoggingStreaks(rows, today), [rows, today]);
-  const { best, worst } = useMemo(() => rankBestWorstDays(rows), [rows]);
+  const { best, worst } = useMemo(() => rankBestWorstDays(completedRows), [completedRows]);
   const weeklyReports = useMemo(() => aggregateReportPeriods(rows, 'week'), [rows]);
   const monthlyReports = useMemo(() => aggregateReportPeriods(rows, 'month'), [rows]);
   const loggedDaysNewest = useMemo(
@@ -309,6 +317,7 @@ export function Trends() {
                   <p className="text-faint text-xs">
                     average over {stats.logged} logged{' '}
                     {stats.logged === 1 ? 'day' : 'days'}
+                    {excludesToday ? ' (through yesterday)' : ''}
                     {stats.missing > 0 && ` · ${stats.missing} not logged`}
                   </p>
                 </div>
@@ -721,8 +730,10 @@ function IntakeChart({
   rows: DaySummaryResponse[];
   asBars: boolean;
 }) {
-  const goal =
-    rows.findLast((r) => r.goal?.targets.kcal)?.goal?.targets.kcal?.amount ?? null;
+  const goalTarget =
+    rows.findLast((r) => r.goal?.targets.kcal)?.goal?.targets.kcal ?? null;
+  const goal = goalTarget?.amount ?? null;
+  const goalMin = goalTarget?.kind === 'range' ? (goalTarget.min ?? null) : null;
   const maintenance = useMaintenance();
 
   const marks = (
@@ -751,13 +762,37 @@ function IntakeChart({
           strokeDasharray="4 4"
         />
       )}
-      {goal !== null && (
-        <ReferenceLine
-          y={goal}
-          stroke="var(--color-accent)"
-          strokeDasharray="5 4"
-          strokeWidth={2}
-        />
+      {goalMin !== null && goal !== null ? (
+        <>
+          <ReferenceArea
+            y1={goalMin}
+            y2={goal}
+            fill="var(--color-lean)"
+            fillOpacity={0.14}
+            strokeOpacity={0}
+          />
+          <ReferenceLine
+            y={goalMin}
+            stroke="var(--color-lean)"
+            strokeDasharray="4 4"
+            strokeWidth={1.5}
+          />
+          <ReferenceLine
+            y={goal}
+            stroke="var(--color-lean)"
+            strokeDasharray="4 4"
+            strokeWidth={1.5}
+          />
+        </>
+      ) : (
+        goal !== null && (
+          <ReferenceLine
+            y={goal}
+            stroke="var(--color-accent)"
+            strokeDasharray="5 4"
+            strokeWidth={2}
+          />
+        )
       )}
     </>
   );

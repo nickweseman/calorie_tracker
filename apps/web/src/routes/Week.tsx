@@ -326,6 +326,7 @@ export function Week() {
                   ? kcalGoal.min / kcalScale
                   : undefined;
 
+              const isPast = row.date < today;
               const cols: {
                 label: string;
                 val: number | null;
@@ -336,7 +337,13 @@ export function Week() {
               }[] = [
                 {
                   label: 'Cal',
-                  val: planned ? Math.round(planned.kcal) : null,
+                  val: isPast
+                    ? row.kcal !== null
+                      ? Math.round(row.kcal)
+                      : null
+                    : planned
+                      ? Math.round(planned.kcal)
+                      : null,
                   eaten: row.kcal !== null ? Math.round(row.kcal) : null,
                   unit: '',
                   goal: kcalGoal,
@@ -344,7 +351,13 @@ export function Week() {
                 },
                 {
                   label: 'Fat',
-                  val: planned ? Math.round(planned.fatG) : null,
+                  val: isPast
+                    ? row.fatG !== null
+                      ? Math.round(row.fatG)
+                      : null
+                    : planned
+                      ? Math.round(planned.fatG)
+                      : null,
                   eaten: row.fatG !== null ? Math.round(row.fatG) : null,
                   unit: 'g',
                   goal: fatGoal,
@@ -352,7 +365,13 @@ export function Week() {
                 },
                 {
                   label: 'Net C',
-                  val: planned ? Math.round(planned.netCarbsG) : null,
+                  val: isPast
+                    ? row.netCarbsG !== null
+                      ? Math.round(row.netCarbsG)
+                      : null
+                    : planned
+                      ? Math.round(planned.netCarbsG)
+                      : null,
                   eaten: row.netCarbsG !== null ? Math.round(row.netCarbsG) : null,
                   unit: 'g',
                   goal: carbGoal,
@@ -360,7 +379,13 @@ export function Week() {
                 },
                 {
                   label: 'Pro',
-                  val: planned ? Math.round(planned.proteinG) : null,
+                  val: isPast
+                    ? row.proteinG !== null
+                      ? Math.round(row.proteinG)
+                      : null
+                    : planned
+                      ? Math.round(planned.proteinG)
+                      : null,
                   eaten: row.proteinG !== null ? Math.round(row.proteinG) : null,
                   unit: 'g',
                   goal: proteinGoal,

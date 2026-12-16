@@ -801,28 +801,37 @@ export async function confirmSlotEntries(
 }
 
 /**
- * When the user turns `defaultsAutoEaten` OFF, materialize any past
- * un-overridden auto-eaten default days (strictly before `beforeDate`) as real
- * `eaten` entries so past history never disappears retroactively.
+ * Collect past auto-eaten default entries that would be frozen if the user
+ * turns `defaultsAutoEaten` OFF. Strictly respects the WS4 untouched-day rule:
+ * only yesterday and older past days with evidence of app use (real entries,
+ * overrides, or weigh-ins) are included — never untouched phantom days.
  */
-export async function freezePastAutoEatenDefaults(
+async function collectFreezablePastDefaults(
   db: Database,
   userId: string,
   beforeDate = toDateKey(),
-): Promise<number> {
+): Promise<{
+  entriesToInsert: (typeof logEntries.$inferInsert)[];
+  overridesToInsert: (typeof defaultMealOverrides.$inferInsert)[];
+  dayCount: number;
+}> {
   const yesterday = addDays(beforeDate, -1);
   const allVersions = await db
     .select()
     .from(defaultMeals)
     .where(and(eq(defaultMeals.userId, userId), lte(defaultMeals.effectiveFrom, yesterday)))
     .orderBy(asc(defaultMeals.effectiveFrom));
-  if (allVersions.length === 0) return 0;
+  if (allVersions.length === 0) {
+    return { entriesToInsert: [], overridesToInsert: [], dayCount: 0 };
+  }
 
   const earliest = allVersions[0]!.effectiveFrom;
-  if (earliest > yesterday) return 0;
+  if (earliest > yesterday) {
+    return { entriesToInsert: [], overridesToInsert: [], dayCount: 0 };
+  }
 
   const mealIds = allVersions.map((m) => m.id);
-  const [slots, items, overrides] = await Promise.all([
+  const [slots, items, overrides, entryDates, weightDates] = await Promise.all([
     db.select().from(mealSlots).where(eq(mealSlots.userId, userId)),
     db
       .select()
@@ -838,6 +847,31 @@ export async function freezePastAutoEatenDefaults(
           between(defaultMealOverrides.date, earliest, yesterday),
         ),
       ),
+    db
+      .selectDistinct({ date: logEntries.loggedOn })
+      .from(logEntries)
+      .where(
+        and(
+          eq(logEntries.userId, userId),
+          between(logEntries.loggedOn, earliest, yesterday),
+        ),
+      ),
+    db
+      .selectDistinct({ date: weights.measuredOn })
+      .from(weights)
+      .where(
+        and(
+          eq(weights.userId, userId),
+          between(weights.measuredOn, earliest, yesterday),
+        ),
+      ),
+  ]);
+
+  const activeDates = new Set<string>([
+    yesterday,
+    ...entryDates.map((r) => r.date),
+    ...overrides.map((o) => o.date),
+    ...weightDates.map((w) => w.date),
   ]);
 
   const slotById = new Map(slots.map((s) => [s.id, s]));
@@ -857,6 +891,7 @@ export async function freezePastAutoEatenDefaults(
 
   const entriesToInsert: (typeof logEntries.$inferInsert)[] = [];
   const overridesToInsert: (typeof defaultMealOverrides.$inferInsert)[] = [];
+  const affectedDays = new Set<string>();
 
   for (const [slotId, versions] of versionsBySlot) {
     const slot = slotById.get(slotId);
@@ -867,12 +902,14 @@ export async function freezePastAutoEatenDefaults(
         vIdx++;
       }
       if (vIdx < 0) continue;
+      if (!activeDates.has(d)) continue;
       if (!slotActiveOnDate(slot, d)) continue;
       if (overrideKeys.has(`${slotId}:${d}`)) continue;
       const version = versions[vIdx]!;
       const mealItems = itemsByMeal.get(version.id) ?? [];
       if (mealItems.length === 0) continue;
 
+      affectedDays.add(d);
       overridesToInsert.push({ userId, slotId, date: d, mode: 'override' });
       const baseTime = defaultTimeOnDate(d, slot.defaultTime);
       for (const item of mealItems) {
@@ -893,6 +930,37 @@ export async function freezePastAutoEatenDefaults(
     }
   }
 
+  return { entriesToInsert, overridesToInsert, dayCount: affectedDays.size };
+}
+
+export async function previewFreezePastDefaults(
+  db: Database,
+  userId: string,
+  beforeDate = toDateKey(),
+): Promise<{ days: number; entries: number }> {
+  const { entriesToInsert, dayCount } = await collectFreezablePastDefaults(
+    db,
+    userId,
+    beforeDate,
+  );
+  return { days: dayCount, entries: entriesToInsert.length };
+}
+
+/**
+ * When the user turns `defaultsAutoEaten` OFF, materialize past active
+ * un-overridden auto-eaten default days (strictly before `beforeDate`) as real
+ * `eaten` entries (`origin: 'default_freeze'`), never fabricating untouched days.
+ */
+export async function freezePastAutoEatenDefaults(
+  db: Database,
+  userId: string,
+  beforeDate = toDateKey(),
+): Promise<number> {
+  const { entriesToInsert, overridesToInsert } = await collectFreezablePastDefaults(
+    db,
+    userId,
+    beforeDate,
+  );
   if (entriesToInsert.length === 0) return 0;
 
   await db.transaction(async (tx) => {
@@ -1242,7 +1310,7 @@ function hydrateSavedMeals(
   }
   return mealRows.map((m) => {
     const items = (byMeal.get(m.id) ?? []).map(({ item, food }) => ({
-      ...snapshotFor(food, item.grams),
+      ...(item.snapshot ?? snapshotFor(food, item.grams)),
       id: item.id,
       sortOrder: item.sortOrder,
       grams: item.grams,
@@ -1333,6 +1401,7 @@ export async function createSavedMeal(
           sortOrder: idx,
           grams: item.grams,
           gramsEstimated: item.gramsEstimated ?? false,
+          snapshot: snapshotFor(byId.get(item.foodId)!, item.grams),
         })),
       )
       .returning();
@@ -1367,9 +1436,11 @@ export async function updateSavedMeal(
     if (!slot) throw Object.assign(new Error('No such meal slot.'), { statusCode: 404 });
   }
 
+  let byId = new Map<string, FoodRow>();
   if (body.items) {
     const foodIds = [...new Set(body.items.map((i) => i.foodId))];
     const foodRows = await db.select().from(foods).where(inArray(foods.id, foodIds));
+    byId = new Map(foodRows.map((f) => [f.id, f]));
     if (foodRows.length !== foodIds.length) {
       throw Object.assign(new Error('One of those foods no longer exists.'), {
         statusCode: 404,
@@ -1398,6 +1469,7 @@ export async function updateSavedMeal(
           sortOrder: idx,
           grams: item.grams,
           gramsEstimated: item.gramsEstimated ?? false,
+          snapshot: snapshotFor(byId.get(item.foodId)!, item.grams),
         })),
       );
     }

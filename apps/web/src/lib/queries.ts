@@ -85,7 +85,13 @@ export function useDay(date: string) {
     (day: DayResponse) => (hidden ? without(day, hidden) : day),
     [hidden],
   );
-  return useQuery({ queryKey: keys.day(date), queryFn: () => api.day(date), select });
+  return useQuery({
+    queryKey: keys.day(date),
+    queryFn: () => api.day(date),
+    select,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  });
 }
 
 export const useMealSlots = (includeArchived = false) =>
@@ -231,10 +237,24 @@ export function useLogMutations(date: string) {
     void qc.invalidateQueries({ queryKey: ['recent'] });
   };
 
-  const add = useMutation({ mutationFn: api.addEntry, onSuccess: settle });
+  const refetchOnTimeout = (err: unknown) => {
+    if (err instanceof ApiError && err.isTimeout) {
+      void qc.invalidateQueries({ queryKey: keys.day(date) });
+    }
+  };
+
+  const add = useMutation({
+    mutationFn: api.addEntry,
+    onSuccess: settle,
+    onError: refetchOnTimeout,
+  });
 
   /** A weighed plate, all at once or not at all. */
-  const addMany = useMutation({ mutationFn: api.addEntries, onSuccess: settle });
+  const addMany = useMutation({
+    mutationFn: api.addEntries,
+    onSuccess: settle,
+    onError: refetchOnTimeout,
+  });
 
   const update = useMutation({
     mutationFn: (vars: {
@@ -247,6 +267,7 @@ export function useLogMutations(date: string) {
       gramsEstimated?: boolean;
       eatenAt?: string;
       note?: string | null;
+      expectedUpdatedAt?: string;
     }) => api.updateEntry(vars.id, vars),
     onSuccess: (_entry, vars) => {
       settle();
@@ -254,6 +275,7 @@ export function useLogMutations(date: string) {
         void qc.invalidateQueries({ queryKey: keys.day(vars.loggedOn) });
       }
     },
+    onError: refetchOnTimeout,
   });
 
   /** Log the same food again elsewhere, leaving the original alone. */

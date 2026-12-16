@@ -1,5 +1,5 @@
 import { addDays, toDateKey } from '@eats/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -8,17 +8,13 @@ import { createDb } from '../src/db/client.ts';
 import { foods, logEntries, savedMeals, savedMealItems, users, weights } from '../src/db/schema.ts';
 import { buildHealthExport } from '../src/lib/apple-health.ts';
 import { createOffClient } from '../src/lib/off.ts';
-import { daySummariesWithDefaults, resolveDay, saveDefaultMeal } from '../src/lib/planning.ts';
+import { daySummariesWithDefaults, freezePastAutoEatenDefaults, previewFreezePastDefaults, resolveDay, saveDefaultMeal } from '../src/lib/planning.ts';
 import { recordScaleReading, upsertWeight } from '../src/lib/weights.ts';
 import { callTool } from '../src/routes/mcp.ts';
+import { getTestDatabaseUrl } from './test-db.ts';
 
-try {
-  process.loadEnvFile('../../.env');
-} catch {
-  // No .env in CI; DATABASE_URL comes from the environment if set.
-}
-
-const skip = !process.env.DATABASE_URL ? 'DATABASE_URL not set' : false;
+const TEST_DATABASE_URL = getTestDatabaseUrl();
+const skip = !TEST_DATABASE_URL ? 'TEST_DATABASE_URL not set' : false;
 
 describe('Phase 13 — recents, idempotency, history honesty, scale window, MCP planning (DB)', { skip }, () => {
   let conn: ReturnType<typeof createDb>;
@@ -41,12 +37,12 @@ describe('Phase 13 — recents, idempotency, history honesty, scale window, MCP 
     });
 
   before(async () => {
-    conn = createDb(process.env.DATABASE_URL!);
+    conn = createDb(TEST_DATABASE_URL!);
     app = await buildApp({
       db: conn.db,
       off: createOffClient({ userAgent: 'eats-test/1.0' }),
       env: {
-        DATABASE_URL: process.env.DATABASE_URL!,
+        DATABASE_URL: TEST_DATABASE_URL!,
         SESSION_SECRET: '0123456789abcdef0123456789abcdef',
         OFF_USER_AGENT: 'eats-test/1.0',
         PORT: 0,
@@ -316,5 +312,136 @@ describe('Phase 13 — recents, idempotency, history honesty, scale window, MCP 
 
     const afterDel = await call('GET', `/api/foods/${f.id}/photo`);
     assert.equal(afterDel.statusCode, 404);
+  });
+
+  it('serializes concurrent same-key POST /api/log requests without duplicating entries', async () => {
+    const f = (
+      await call('POST', '/api/foods', {
+        name: 'Concurrent Yogurt',
+        kcal100g: 60,
+        fat100g: 0,
+        carbs100g: 4,
+        protein100g: 10,
+      })
+    ).json();
+    const key = `concurrent-${Date.now()}`;
+    const [r1, r2] = await Promise.all([
+      call('POST', '/api/log', { foodId: f.id, grams: 150, meal: 'breakfast', loggedOn: today }, { 'Idempotency-Key': key }),
+      call('POST', '/api/log', { foodId: f.id, grams: 150, meal: 'breakfast', loggedOn: today }, { 'Idempotency-Key': key }),
+    ]);
+    assert.equal(r1.statusCode, 200);
+    assert.equal(r2.statusCode, 200);
+    assert.equal(r1.json().id, r2.json().id);
+    const rows = await conn.db.select().from(logEntries).where(eq(logEntries.foodId, f.id));
+    assert.equal(rows.length, 1, 'concurrent duplicate requests must write exactly one row');
+  });
+
+  it('deduplicates MCP log_dish and log_meal via idempotencyKey', async () => {
+    const owner = {
+      id: userId,
+      email: 'p13@test.local',
+      displayName: 'Phase13',
+      tokenId: 't',
+      origin: 'claude' as const,
+    };
+    const key = `mcp-dish-${Date.now()}`;
+    const d1 = await callTool(conn.db, owner, 'log_dish', {
+      name: 'Idem Taco',
+      meal: 'dinner',
+      grams: 200,
+      kcal: 420,
+      fatG: 18,
+      carbsG: 36,
+      proteinG: 26,
+      idempotencyKey: key,
+    });
+    const d2 = await callTool(conn.db, owner, 'log_dish', {
+      name: 'Idem Taco',
+      meal: 'dinner',
+      grams: 200,
+      kcal: 420,
+      fatG: 18,
+      carbsG: 36,
+      proteinG: 26,
+      idempotencyKey: key,
+    });
+    assert.equal(d1.isError, false);
+    assert.equal(d2.isError, false);
+    const createdDishes = await conn.db
+      .select()
+      .from(foods)
+      .where(and(eq(foods.createdBy, userId), eq(foods.name, 'Idem Taco')));
+    assert.equal(createdDishes.length, 1, 'replayed MCP log_dish must not insert twice');
+
+    const mealKey = `mcp-meal-${Date.now()}`;
+    const m1 = await callTool(conn.db, owner, 'log_meal', {
+      meal: 'lunch',
+      idempotencyKey: mealKey,
+      items: [
+        {
+          name: 'Idem Bowl',
+          grams: 300,
+          kcal: 500,
+          fatG: 15,
+          carbsG: 50,
+          proteinG: 40,
+        },
+      ],
+    });
+    const m2 = await callTool(conn.db, owner, 'log_meal', {
+      meal: 'lunch',
+      idempotencyKey: mealKey,
+      items: [
+        {
+          name: 'Idem Bowl',
+          grams: 300,
+          kcal: 500,
+          fatG: 15,
+          carbsG: 50,
+          proteinG: 40,
+        },
+      ],
+    });
+    assert.equal(m1.isError, false);
+    assert.equal(m2.isError, false);
+    const createdBowls = await conn.db
+      .select()
+      .from(foods)
+      .where(and(eq(foods.createdBy, userId), eq(foods.name, 'Idem Bowl')));
+    assert.equal(createdBowls.length, 1, 'replayed MCP log_meal must not insert twice');
+  });
+
+  it('freezePastAutoEatenDefaults respects untouched-day rule and preview counts match', async () => {
+    const preview = await previewFreezePastDefaults(conn.db, userId, today);
+    // In earlier test, default was set from 14 days ago; only yesterday + active days should freeze (not 14 untouched days!)
+    assert.ok(preview.days <= 4, `expected <=4 active days, got ${preview.days}`);
+    const frozenCount = await freezePastAutoEatenDefaults(conn.db, userId, today);
+    assert.equal(frozenCount, preview.entries);
+  });
+
+  it('auto-infers sugarAlcoholFactor on custom food creation (erythritol=1, maltitol=0.5)', async () => {
+    const eryth = (
+      await call('POST', '/api/foods', {
+        name: 'Swerve Erythritol Sweetener',
+        kcal100g: 0,
+        fat100g: 0,
+        carbs100g: 100,
+        protein100g: 0,
+        sugarAlcohols100g: 100,
+      })
+    ).json();
+    assert.equal(eryth.sugarAlcoholFactor, 1);
+
+    const malt = (
+      await call('POST', '/api/foods', {
+        name: 'Maltitol Candy Bar',
+        kcal100g: 300,
+        fat100g: 12,
+        carbs100g: 50,
+        protein100g: 5,
+        sugarAlcohols100g: 30,
+      })
+    ).json();
+    assert.equal(malt.sugarAlcoholFactor, 0.5);
   });
 });

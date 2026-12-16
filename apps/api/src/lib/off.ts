@@ -121,6 +121,7 @@ export interface OffCandidate {
   barcode: string;
   name: string;
   brand: string | null;
+  thumb?: string | null;
 }
 
 export type OffProduct =
@@ -221,13 +222,15 @@ export function createOffClient(opts: OffClientOptions) {
         const name = displayName(h as z.infer<typeof productSchema>);
         const barcode = h.code;
         if (!name || !barcode) return [];
-        return [{ barcode, name, brand: brandOf(h) }];
+        const thumb = h.image_front_small_url || h.image_front_thumb_url || null;
+        return [{ barcode, name, brand: brandOf(h), ...(thumb ? { thumb } : {}) }];
       });
     },
 
     async product(barcode: string): Promise<OffProduct> {
       const fields =
         'code,product_name,product_name_en,brands,quantity,serving_size,' +
+        'image_front_thumb_url,image_front_small_url,image_front_url,' +
         'no_nutrition_data,nutriments';
       const url = `${PRODUCT_URL}/${encodeURIComponent(barcode)}.json?fields=${fields}`;
       const body = await call(url);

@@ -282,51 +282,56 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const b = req.body;
-      const slot = await resolveSlot(db, user.id, {
-        slotId: b.slotId,
-        meal: b.meal,
-      });
-      if (!slot) return reply.status(404).send({ error: 'No such meal slot.' });
-      try {
-        const res = await logMeal(
-          db,
-          user.id,
-          {
-            slotId: slot.id,
-            date: b.loggedOn,
-            ...(b.status ? { status: b.status } : {}),
-            ...(b.eatenAt ? { eatenAt: b.eatenAt } : {}),
-            items: [
-              {
-                name: b.label?.trim() || 'Quick add',
-                grams: 100,
-                gramsEstimated: true,
-                estimated: true,
-                kcal: b.kcal,
-                fatG: b.fatG,
-                carbsG: b.carbsG,
-                proteinG: b.proteinG,
-                ...(b.fiberG !== undefined && b.fiberG !== null ? { fiberG: b.fiberG } : {}),
-                ...(b.alluloseG !== undefined && b.alluloseG !== null
-                  ? { alluloseG: b.alluloseG }
-                  : {}),
-                ...(b.note !== undefined ? { note: b.note } : {}),
-              },
-            ],
-          },
-          'web',
-          { off, usda, fatsecret },
-        );
-        const entry = res.entries[0];
-        if (!entry) return reply.status(400).send({ error: 'Quick add failed.' });
-        return entry;
-      } catch (err) {
-        if (err instanceof MealLogError) {
-          return reply.status(err.statusCode === 404 ? 404 : 400).send({ error: err.message });
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const b = req.body;
+        const slot = await resolveSlot(db, user.id, {
+          slotId: b.slotId,
+          meal: b.meal,
+        });
+        if (!slot) return { status: 404, body: { error: 'No such meal slot.' } as never };
+        try {
+          const res = await logMeal(
+            db,
+            user.id,
+            {
+              slotId: slot.id,
+              date: b.loggedOn,
+              ...(b.status ? { status: b.status } : {}),
+              ...(b.eatenAt ? { eatenAt: b.eatenAt } : {}),
+              items: [
+                {
+                  name: b.label?.trim() || 'Quick add',
+                  grams: 100,
+                  gramsEstimated: true,
+                  estimated: true,
+                  kcal: b.kcal,
+                  fatG: b.fatG,
+                  carbsG: b.carbsG,
+                  proteinG: b.proteinG,
+                  ...(b.fiberG !== undefined && b.fiberG !== null ? { fiberG: b.fiberG } : {}),
+                  ...(b.alluloseG !== undefined && b.alluloseG !== null
+                    ? { alluloseG: b.alluloseG }
+                    : {}),
+                  ...(b.note !== undefined ? { note: b.note } : {}),
+                },
+              ],
+            },
+            'web',
+            { off, usda, fatsecret },
+          );
+          const entry = res.entries[0];
+          if (!entry) return { status: 400, body: { error: 'Quick add failed.' } as never };
+          return { body: entry };
+        } catch (err) {
+          if (err instanceof MealLogError) {
+            return {
+              status: err.statusCode === 404 ? 404 : 400,
+              body: { error: err.message } as never,
+            };
+          }
+          throw err;
         }
-        throw err;
-      }
+      });
     },
   );
 
@@ -341,9 +346,11 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const ok = await confirmSlotEntries(db, user.id, req.body.slotId, req.body.date);
-      if (!ok) return reply.status(404).send({ error: 'No such meal slot.' });
-      return { ok: true };
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const ok = await confirmSlotEntries(db, user.id, req.body.slotId, req.body.date);
+        if (!ok) return { status: 404, body: { error: 'No such meal slot.' } as never };
+        return { body: { ok: true } };
+      });
     },
   );
 
@@ -406,9 +413,11 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const res = await materializeDefaultItem(db, user.id, req.body);
-      if (!res.ok) return reply.status(res.status).send({ error: res.error });
-      return { ok: true, entryId: res.entryId };
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const res = await materializeDefaultItem(db, user.id, req.body);
+        if (!res.ok) return { status: res.status, body: { error: res.error } as never };
+        return { body: { ok: true, entryId: res.entryId } };
+      });
     },
   );
 

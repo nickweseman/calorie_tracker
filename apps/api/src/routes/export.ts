@@ -1,4 +1,5 @@
 import {
+  addDays,
   dateKey,
   daysBetween,
   kgToLb,
@@ -417,6 +418,9 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           }
         }
         if (rangeFrom > rangeTo) rangeFrom = rangeTo;
+        if (!from && daysBetween(rangeFrom, rangeTo) > 366) {
+          rangeFrom = addDays(rangeTo, -365);
+        }
         if (daysBetween(rangeFrom, rangeTo) > 366) {
           return reply
             .status(400)

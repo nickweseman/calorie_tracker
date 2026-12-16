@@ -60,11 +60,14 @@ export class ApiError extends Error {
   readonly status: number;
   /** True when a reverse proxy (e.g. Cloudflare Access) intercepted the API call to sign in. */
   readonly requiresAccessAuth: boolean;
+  /** True when the request timed out (server may still have committed the write). */
+  readonly isTimeout: boolean;
 
-  constructor(message: string, status: number, requiresAccessAuth = false) {
+  constructor(message: string, status: number, requiresAccessAuth = false, isTimeout = false) {
     super(message);
     this.status = status;
     this.requiresAccessAuth = requiresAccessAuth;
+    this.isTimeout = isTimeout;
   }
 }
 
@@ -136,9 +139,11 @@ async function request<T>(
     const timedOut = err instanceof DOMException && err.name === 'TimeoutError';
     throw new ApiError(
       timedOut
-        ? "The server isn't responding. It may be down — try again shortly."
+        ? "The server isn't responding. Checking whether it landed…"
         : "Can't reach the server. Check your connection.",
       0,
+      false,
+      timedOut,
     );
   }
 
@@ -165,6 +170,15 @@ async function request<T>(
   return body as T;
 }
 
+/**
+ * Stable idempotency keys across retries of the same logical action (Phase 13 WS2):
+ * if a request fails with a timeout or network error (status 0), its key stays
+ * cached so retrying the exact same payload sends the SAME Idempotency-Key.
+ * Once a request succeeds (or fails with a deterministic 4xx), the key clears
+ * so a later intentional repeat (e.g. logging a second banana) gets a fresh key.
+ */
+const pendingIdempotencyKeys = new Map<string, string>();
+
 function newIdempotencyKey(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto
     ? crypto.randomUUID()
@@ -179,8 +193,22 @@ const send = <T>(method: string, path: string, body?: unknown, idempotencyKey?: 
     headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-const sendIdempotent = <T>(method: string, path: string, body?: unknown) =>
-  send<T>(method, path, body, newIdempotencyKey());
+async function sendIdempotent<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const sig = `${method}:${path}:${body === undefined ? '' : JSON.stringify(body)}`;
+  const key = pendingIdempotencyKeys.get(sig) ?? newIdempotencyKey();
+  pendingIdempotencyKeys.set(sig, key);
+  try {
+    const res = await send<T>(method, path, body, key);
+    pendingIdempotencyKeys.delete(sig);
+    return res;
+  } catch (err) {
+    // Keep the key on network/timeout/5xx so a retry deduplicates; clear on 4xx.
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+      pendingIdempotencyKeys.delete(sig);
+    }
+    throw err;
+  }
+}
 
 export const api = {
   me: () => get<UserResponse>('/auth/me'),
@@ -227,7 +255,7 @@ export const api = {
   overrideDefault: (body: DefaultOverrideBody) =>
     send<{ ok: boolean }>('POST', '/log/defaults/override', body),
   materializeDefaultItem: (body: MaterializeDefaultItemBody) =>
-    send<{ ok: boolean; entryId: string | null }>('POST', '/log/defaults/materialize', body),
+    sendIdempotent<{ ok: boolean; entryId: string | null }>('POST', '/log/defaults/materialize', body),
 
   mealSlots: (includeArchived = false) =>
     get<MealSlotResponse[]>(
@@ -244,6 +272,8 @@ export const api = {
 
   defaultMeals: (date?: string) =>
     get<DefaultMealResponse[]>(`/default-meals${date ? `?date=${date}` : ''}`),
+  defaultFreezePreview: () =>
+    get<{ days: number; entries: number }>('/default-meals/freeze-preview'),
   saveDefaultMeal: (slotId: string, body: SaveDefaultMealBody) =>
     send<DefaultMealResponse>('PUT', `/default-meals/${slotId}`, body),
 

@@ -1,5 +1,6 @@
 import {
   barcodeKey,
+  inferSugarAlcoholFactor,
   per100gFields,
   searchWords,
   type BarcodeScanItem,
@@ -1243,6 +1244,12 @@ export async function insertCustomFood(
         ),
       );
   }
+  const inferredSaFactor =
+    input.sugarAlcoholFactor !== undefined
+      ? input.sugarAlcoholFactor
+      : (input.sugarAlcohols100g ?? 0) > 0
+        ? (inferSugarAlcoholFactor(input.name, input.brand) ?? 0)
+        : 0;
   const [row] = await tx
     .insert(foods)
     .values({
@@ -1251,7 +1258,7 @@ export async function insertCustomFood(
       brand: input.brand ?? null,
       barcode: primary,
       ...per100gFields(input),
-      sugarAlcoholFactor: input.sugarAlcoholFactor ?? 0,
+      sugarAlcoholFactor: inferredSaFactor,
       estimated: input.estimated ?? false,
       oneOff: input.oneOff ?? false,
       createdBy: userId,
