@@ -370,4 +370,54 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
     // 4. Generic fallback also included
     assert.ok(res.candidates.some((c) => c.iconOverride === 'generic:cottage_cheese'));
   });
+
+  it('collapses OFF size-variant URLs (.200.jpg vs .400.jpg) with auto-cached Current photo even without image download', async () => {
+    resetWalmartCache();
+    const packImg = await makePackShotPng(200, { r: 230, g: 195, b: 40 }, 'vertical');
+
+    const mockFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      if (url.includes('search.openfoodfacts.org/search')) {
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                product_name: 'Organic bananas',
+                brands: '',
+                image_front_url:
+                  'https://images.openfoodfacts.org/images/products/000/000/033/41148/front_en.50.400.jpg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const res = await buildIconCandidates({
+      food: {
+        id: '00000000-0000-0000-0000-000000000002',
+        name: 'Bananas',
+        brand: null,
+        barcode: null,
+        source: 'fatsecret',
+        attributes: {
+          images: {
+            thumb:
+              'https://images.openfoodfacts.org/images/products/000/000/033/41148/front_en.50.200.jpg',
+          },
+        },
+      },
+      currentOverride: null,
+      storedPhoto: { buffer: packImg, isManual: false, hasOriginal: false },
+      fatsecret: null,
+      fetchImpl: mockFetch,
+    });
+
+    const photoTiles = res.candidates.filter((c) => c.source !== 'generic');
+    assert.equal(photoTiles.length, 1, 'OFF .200.jpg, .400.jpg, and auto-cached Current photo must collapse to 1 tile');
+    assert.equal(photoTiles[0]!.isCurrent, true);
+    assert.equal(photoTiles[0]!.label, 'Current photo · OFF');
+  });
 });

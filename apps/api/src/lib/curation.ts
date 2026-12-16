@@ -294,7 +294,7 @@ export async function getCurationQueue(
 /* ------------------------------------------- Phase 15 WS1 candidate pool --- */
 
 const MAX_PHOTO_CANDIDATES = 12;
-const DHASH_DUPLICATE_THRESHOLD = 6;
+const DHASH_DUPLICATE_THRESHOLD = 8;
 const ANALYSIS_FETCH_TIMEOUT_MS = 4_500;
 const ANALYSIS_MAX_BYTES = 2_000_000;
 
@@ -309,7 +309,13 @@ interface InternalCandidate extends IconCandidate {
 function normalizeUrlKey(url: string): string {
   try {
     const u = new URL(url);
-    return `${u.hostname.toLowerCase()}${u.pathname}`;
+    const host = u.hostname.toLowerCase();
+    let pathname = u.pathname;
+    // Open Food Facts serves the same image at .100.jpg / .200.jpg / .400.jpg / .full.jpg
+    if (host.endsWith('openfoodfacts.org')) {
+      pathname = pathname.replace(/\.(100|200|400|full)\.(jpg|jpeg|png|webp)$/i, '');
+    }
+    return `${host}${pathname}`;
   } catch {
     return url.trim().toLowerCase();
   }
@@ -394,13 +400,25 @@ export async function buildIconCandidates(
     rawPhotos.push(c);
   };
 
+  const attrUrl = foodBestImageUrl(food.attributes);
+  const attrIsOff = Boolean(attrUrl && /openfoodfacts\.org/i.test(attrUrl));
+  const attrIsFs = Boolean(attrUrl && !attrIsOff && food.source === 'fatsecret');
+
   // 1. Current / uploaded local photo
   if (storedPhoto) {
     const localUrl = `/api/foods/${food.id}/photo`;
+    const cachedSourceTag =
+      !storedPhoto.isManual && attrUrl
+        ? attrIsFs
+          ? ' · FatSecret'
+          : attrIsOff
+            ? ' · OFF'
+            : ''
+        : '';
     rawPhotos.push({
       id: 'uploaded',
       source: 'uploaded',
-      label: storedPhoto.isManual ? 'Your photo' : 'Current photo',
+      label: storedPhoto.isManual ? 'Your photo' : `Current photo${cachedSourceTag}`,
       url: localUrl,
       iconOverride: 'photo',
       croppable: true,
@@ -408,22 +426,28 @@ export async function buildIconCandidates(
       buffer: storedPhoto.buffer,
     });
     seenUrlKeys.add(normalizeUrlKey(localUrl));
+    // Auto-cached food_photos is a local copy of attrUrl (and any OFF size variant of it):
+    // mark its normalized URL key seen immediately so identical tiles never appear twice.
+    if (!storedPhoto.isManual && attrUrl) {
+      seenUrlKeys.add(normalizeUrlKey(attrUrl));
+    }
   }
 
-  // 2. Food's own attribute image (large -> medium -> thumb)
-  const attrUrl = foodBestImageUrl(food.attributes);
+  // 2. Food's own attribute image (large -> medium -> thumb), labeled by actual host
   if (attrUrl) {
-    const isFs = food.source === 'fatsecret';
-    const isOff = food.source === 'off';
     pushPhoto({
       id: 'attr',
-      source: isFs ? 'fatsecret' : 'off_upc',
-      label: isFs ? `FatSecret · ${food.name}` : isOff ? `OFF · ${food.name}` : `Source · ${food.name}`,
+      source: attrIsFs ? 'fatsecret' : 'off_upc',
+      label: attrIsFs
+        ? `FatSecret · ${food.name}`
+        : attrIsOff || food.source === 'off'
+          ? `OFF · ${food.name}`
+          : `Source · ${food.name}`,
       matchedName: food.name,
       url: attrUrl,
       iconOverride: `url:${attrUrl}`,
       croppable: true,
-      sourceBias: isFs ? 12 : 10,
+      sourceBias: attrIsFs ? 12 : 10,
     });
   }
 
