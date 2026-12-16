@@ -50,6 +50,7 @@ import {
   summaryGoalOf,
   toEntryResponse,
 } from './log.ts';
+import { foodPhotoSet } from './foods.ts';
 
 export type SlotRow = typeof mealSlots.$inferSelect;
 type DefaultMealRow = typeof defaultMeals.$inferSelect;
@@ -156,6 +157,7 @@ function defaultItemToEntry(
   date: string,
   status: EntryStatus,
   origin: Origin,
+  hasPhoto?: boolean,
 ): LogEntryResponse {
   return {
     ...pickNutrients(item),
@@ -180,6 +182,8 @@ function defaultItemToEntry(
       estimated: food.estimated,
       oneOff: food.oneOff,
       gramsUnknown: food.gramsUnknown ?? false,
+      ...(hasPhoto !== undefined ? { hasPhoto } : {}),
+      ...(food.attributes ? { attributes: food.attributes } : {}),
     },
   };
 }
@@ -435,6 +439,14 @@ export async function resolveDay(
     else realBySlot.set(r.entry.slotId, [r]);
   }
 
+  const dayFoodIds = [
+    ...new Set([
+      ...realRows.map((r) => r.food.id),
+      ...[...defaultsBySlot.values()].flatMap((d) => d.items.map((i) => i.food.id)),
+    ]),
+  ];
+  const photoIds = await foodPhotoSet(db, dayFoodIds);
+
   const slots: DaySlotResponse[] = [];
   const allEntries: LogEntryResponse[] = [];
 
@@ -470,6 +482,7 @@ export async function resolveDay(
               date,
               virtualStatus,
               activeDefault.meal.origin,
+              photoIds.has(food.id),
             ),
           );
         }
@@ -477,7 +490,7 @@ export async function resolveDay(
     }
 
     for (const { entry, food } of real) {
-      entries.push(toEntryResponse(entry, food, slot));
+      entries.push(toEntryResponse(entry, food, slot, photoIds.has(food.id)));
     }
 
     slots.push({

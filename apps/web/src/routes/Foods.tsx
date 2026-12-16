@@ -502,7 +502,6 @@ export function Foods() {
                         name={f.name}
                         brand={f.brand}
                         estimated={f.estimated}
-                        shared={isShared(f)}
                         hidden={f.hidden}
                       />
                       {avoidAllergens.length > 0 && (

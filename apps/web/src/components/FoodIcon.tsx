@@ -164,13 +164,18 @@ export function FoodIcon({
   attributes?: FoodAttributes | null | undefined;
   name: string;
   brand?: string | null;
-  size?: 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md';
 }) {
   const [failedUploaded, setFailedUploaded] = useState(false);
   const [failedRemote, setFailedRemote] = useState(false);
 
-  const dim = size === 'sm' ? 'size-10 rounded-xl' : 'size-14 rounded-2xl';
-  const glyphSize = size === 'sm' ? 'size-5' : 'size-7';
+  const dim =
+    size === 'xs'
+      ? 'size-8 rounded-lg'
+      : size === 'sm'
+        ? 'size-10 rounded-xl'
+        : 'size-14 rounded-2xl';
+  const glyphSize = size === 'xs' ? 'size-4' : size === 'sm' ? 'size-5' : 'size-7';
 
   const uploadedUrl = hasPhoto && foodId && !failedUploaded ? `/api/foods/${foodId}/photo` : null;
   const remoteUrl = !failedRemote ? foodThumbUrl(attributes) : null;

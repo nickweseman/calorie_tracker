@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { CopySheet } from '../components/CopySheet.tsx';
+import { FoodIcon } from '../components/FoodIcon.tsx';
 import { SourceBadge } from '../components/SourceBadge.tsx';
 import { SourceCredit } from '../components/SourceCredit.tsx';
 import { DayTimeline } from '../components/DayTimeline.tsx';
@@ -782,48 +783,60 @@ function EntryTile({
           type="button"
           {...dragProps}
           onClick={onOpen}
-          className="press active:bg-raised flex min-w-0 flex-1 flex-col justify-between gap-1 rounded-xl px-2.5 py-2 text-left select-none"
+          className="press active:bg-raised flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-2 text-left select-none"
         >
-          <span className="flex items-center gap-1">
-            <span className="text-ink truncate text-[13px] leading-snug">
-              {entry.food.name}
-            </span>
-            {entry.note && (
-              <NoteIcon
-                title={entry.note}
-                className="text-faint size-3 shrink-0"
-              />
-            )}
-          </span>
-          <span className="flex items-center gap-1.5 text-[11px]">
-            <span className="text-faint nums mr-auto flex min-w-0 items-center gap-1 truncate">
-              <AboutMark show={entry.gramsEstimated} />
-              {formatAmount(entry.grams, entry.food.gramsUnknown)}
-              <SourceBadge
-                source={entry.food.source}
-                estimated={entry.food.estimated}
-                oneOff={entry.food.oneOff}
-              />
-            </span>
-            <BalanceDot entry={entry} />
-            <span
-              className="figure shrink-0 text-[12px]"
-              style={{ color: focus === 'kcal' ? 'var(--color-muted)' : meta.color }}
-            >
-              {entry[focus] === null ? (
-                <span className="text-faint">?</span>
-              ) : (
-                <>
-                  {round(entry[focus], focus === 'kcal' ? 0 : 1)}
-                  <span className="text-faint text-[10px]"> {meta.unit}</span>
-                </>
+          <FoodIcon
+            size="xs"
+            foodId={entry.food.id}
+            hasPhoto={entry.food.hasPhoto}
+            attributes={entry.food.attributes}
+            name={entry.food.name}
+            brand={entry.food.brand}
+          />
+          <span className="flex min-w-0 flex-1 flex-col justify-between gap-1">
+            <span className="flex items-center gap-1">
+              <span className="text-ink truncate text-[13px] leading-snug">
+                {entry.food.name}
+              </span>
+              {entry.note && (
+                <NoteIcon
+                  title={entry.note}
+                  className="text-faint size-3 shrink-0"
+                />
               )}
-              {focus === 'netCarbsG' && (
-                <span className="text-faint text-[10px]">
-                  {' '}
-                  · tot {round(entry.carbsG)}
-                </span>
-              )}
+            </span>
+            <span className="flex items-center gap-1.5 text-[11px]">
+              <span className="text-faint nums mr-auto flex min-w-0 items-center gap-1 truncate">
+                <AboutMark show={entry.gramsEstimated} />
+                {formatAmount(entry.grams, entry.food.gramsUnknown)}
+                {(entry.food.estimated || entry.food.oneOff) && (
+                  <SourceBadge
+                    source={entry.food.source}
+                    estimated={entry.food.estimated}
+                    oneOff={entry.food.oneOff}
+                  />
+                )}
+              </span>
+              <BalanceDot entry={entry} />
+              <span
+                className="figure shrink-0 text-[12px]"
+                style={{ color: focus === 'kcal' ? 'var(--color-muted)' : meta.color }}
+              >
+                {entry[focus] === null ? (
+                  <span className="text-faint">?</span>
+                ) : (
+                  <>
+                    {round(entry[focus], focus === 'kcal' ? 0 : 1)}
+                    <span className="text-faint text-[10px]"> {meta.unit}</span>
+                  </>
+                )}
+                {focus === 'netCarbsG' && (
+                  <span className="text-faint text-[10px]">
+                    {' '}
+                    · tot {round(entry.carbsG)}
+                  </span>
+                )}
+              </span>
             </span>
           </span>
         </button>

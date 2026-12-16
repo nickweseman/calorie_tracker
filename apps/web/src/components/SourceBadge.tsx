@@ -30,7 +30,7 @@ export function SourceBadge({
     },
     fatsecret: {
       label: 'FatSecret',
-      cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+      cls: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
     },
     usda: {
       label: 'USDA',

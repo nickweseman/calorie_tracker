@@ -860,6 +860,8 @@ export const logEntryResponse = nutrientsResponse.extend({
     oneOff: z.boolean(),
     /** Logged by servings: grams / 100 is the number of servings. */
     gramsUnknown: z.boolean().optional(),
+    hasPhoto: z.boolean().optional(),
+    attributes: foodAttributesSchema.nullable().optional(),
   }),
 });
 
