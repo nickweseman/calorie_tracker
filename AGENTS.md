@@ -282,28 +282,37 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        with maintenance never overriding goal status (regression-tested at 2,416 in 2,400–2,800); (c)
        stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
        "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
-- **Next — Phase 12: REWRITING IN `SPEC.md` (Nick noted 2026-12-15).**
-  **IMPORTANT for the next session:** Nick is rewriting Phase 12 in `SPEC.md` before starting it — always
-  read `SPEC.md` → "Phase 12 detail" fresh instead of relying on any earlier summary. Do not start Phase 12
-  or Phase 13 until Nick gives the go-ahead.
-- **Phase 13 (Normal-usage reliability, calorie semantics, interpretation, ops visibility): SPEC ONLY,
-  added 2026-12-15. Do NOT implement until Nick gives the go-ahead** (spec writing approved separately).
-  From a three-pass whole-code review refocused on ordinary daily use, not attacker scenarios (those were
-  reviewed and deprioritized; only loopback bind + log redaction kept). Full detail SPEC.md → "Phase 13
-  detail"; workstreams 1–3 land first. Headlines: idempotency keys + timeout-refetch (retry must never
-  duplicate a meal), default-vs-real double-count prompt, copy/materialize/restore can't stack or
-  resurrect, failures surface + error boundary + offline snapshot/outbox; **label calories are the single
-  currency — fiber adjustment removed (decided 2026-12-15; Nick's VeSync history/goals are label-based),
-  net carbs stay net**, unknowns shown partial not zero, goal status judged on eaten; auto-eaten defaults
-  stop fabricating unlogged days (freeze confirm with day count + distinct origin); first weigh-in of day
-  canonical, scale window derived not hardcoded 140–210; Trends excludes partial today, same-window
-  weight rate, range band, Week headlines eaten, saved meals snapshot, goal-form coherence, schedulable
-  goal changes; agents can plan/read future days, set_goals description truth, ambiguous meal match
-  refused; one-tap usual logging, strict numeric parsing (`1/2` ≠ 1), sheet dirty-guard, arm destructive
-  actions, demo mode; health checks DB, status card, external uptime alert, separate test database
-  (tests refuse non-`_test` DB), one-command deploy, verified off-machine backups, listener supervision/
-  dead-letter/heartbeat, chunked bulk inserts; precache/foods-mine/barcode performance; multi-year
-  Trends, fuzzy duplicates, travel timezone banner.
+- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): SPEC ONLY, finalized
+  2026-12-15, rewritten same evening. Do NOT implement until Nick gives the go-ahead.** Full detail
+  SPEC.md → "Phase 12 detail". In: weekly budget headline (blown day make-up-able inside Sun–Sat week,
+  per-remaining-day pace); quick-add; waist + caliper app-only (raw mm stored, caliper BF% and scale BIA
+  separate series); adaptive expenditure read-only displayed estimate (never changes goals, activity
+  never adjusts anything); data-quality signals; Apple Health remainder (Shortcuts build guide + setup
+  checklist, write-each-day-once, scale-buffering experiment); FatSecret attribution compaction (move to
+  Settings if Premier Free terms allow, smallest compliant form otherwise, never just delete); scanner
+  music reopen (Phase 11 ambient fix verified failing 2026-12-15, YouTube test — diagnose
+  step/shell/source, fix what's ours, document hard limits). Recents sorting moved to Phase 13
+  workstream 1. Declined: micronutrient additions, undo, other biometrics, progress photos, fasting
+  help, grocery list, recipe import, in-app voice, second profile.
+- **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops
+  visibility): SPEC ONLY, added 2026-12-15, rewritten same evening. Do NOT implement until Nick gives
+  the go-ahead.** From a three-pass whole-code review refocused on ordinary daily use, not attacker
+  scenarios (deprioritized; only loopback bind + log redaction kept), plus Nick's VeSync-referenced
+  redesign. Full detail SPEC.md → "Phase 13 detail"; workstreams 1–4 land first. Headlines: VeSync-style
+  Add screen (search at top, star for favorite meals, no suggestion sections/tabs/staging list, recents
+  strictly last-logged-first, icon rows with quantity+kcal and inline + logging last-logged amount or
+  default serving, icons layered uploaded → FatSecret → OFF → category glyph); idempotency keys +
+  timeout-refetch, default-vs-real prompt, copy/materialize/restore can't stack, failures surface +
+  error boundary + offline snapshot/outbox; **label calories single currency — fiber adjustment removed
+  (decided 2026-12-15), net carbs stay net**, unknowns partial not zero, goal status on eaten;
+  auto-eaten defaults stop fabricating unlogged days; first weigh-in canonical, scale window derived
+  not hardcoded 140–210; Trends excludes partial today, same-window weight rate, range band, Week
+  headlines eaten, saved meals snapshot, goal-form coherence, schedulable goal changes; agents plan/read
+  future days, set_goals description truth, ambiguous meal match refused; strict numeric parsing
+  (`1/2` ≠ 1), sheet dirty-guard, arm destructive actions, demo mode; health checks DB, status card,
+  external uptime alert, separate test database, one-command deploy, verified off-machine backups,
+  listener supervision/dead-letter/heartbeat, chunked bulk inserts; precache/foods-mine/barcode
+  performance; multi-year Trends, fuzzy duplicates, travel timezone banner.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier,
   `gemini-3.5-flash` on `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this
