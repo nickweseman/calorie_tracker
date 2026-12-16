@@ -94,18 +94,14 @@ export function Add() {
         className="bg-surface sticky z-10 -mx-4 -mt-5 mb-2 px-4 pt-3 pb-1"
         style={{ top: 'env(safe-area-inset-top, 0px)' }}
       >
-        <div className="flex items-baseline text-lg">
-          <div className="text-ink flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 text-lg font-medium">
-            <h1>
-              Add to
-              <span className="sr-only">
-                {' '}
-                {activeSlot?.name ?? 'meal'}, {day}
-              </span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-ink flex min-w-0 flex-1 flex-nowrap items-baseline gap-1 text-[16px] font-medium whitespace-nowrap">
+            <h1 className="sr-only">
+              Add to {activeSlot?.name ?? 'meal'}, {day}
             </h1>
             <MealSwitch slot={activeSlot} slots={slots} onChange={setSlot} />
             <label
-              className={`relative cursor-pointer underline decoration-dotted underline-offset-4 ${
+              className={`relative shrink-0 cursor-pointer text-[14px] underline decoration-dotted underline-offset-4 ${
                 date === today ? 'text-muted font-normal' : 'text-accent'
               }`}
             >
@@ -119,14 +115,14 @@ export function Add() {
               />
             </label>
           </div>
-          <div className="-mr-3 flex shrink-0 items-center gap-0.5">
+          <div className="-mr-2 flex shrink-0 items-center">
             <FoodScaleHeaderButton />
             <button
               type="button"
               onClick={() => setFavoritesOpen(true)}
               aria-label="Favorite meals"
               title="Favorite meals"
-              className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+              className="text-faint active:text-accent inline-flex size-10 shrink-0 items-center justify-center"
             >
               <span aria-hidden>&#8203;</span>
               <svg
@@ -147,7 +143,7 @@ export function Add() {
               onClick={() => setQuickAdding(true)}
               aria-label="Quick add calories and macros"
               title="Quick add"
-              className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+              className="text-faint active:text-accent inline-flex size-10 shrink-0 items-center justify-center"
             >
               <span aria-hidden>&#8203;</span>
               <svg
@@ -169,7 +165,7 @@ export function Add() {
                 onClick={() => setPhotoScanning(true)}
                 aria-label="Scan a meal photo"
                 title="Scan a meal photo"
-                className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+                className="text-faint active:text-accent inline-flex size-10 shrink-0 items-center justify-center"
               >
                 <span aria-hidden>&#8203;</span>
                 <svg
@@ -193,7 +189,7 @@ export function Add() {
               type="button"
               onClick={() => setScanning(true)}
               aria-label="Scan a barcode"
-              className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+              className="text-faint active:text-accent inline-flex size-10 shrink-0 items-center justify-center"
             >
               <span aria-hidden>&#8203;</span>
               <svg

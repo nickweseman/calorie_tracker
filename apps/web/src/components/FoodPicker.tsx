@@ -413,7 +413,7 @@ export function FoodPicker({
           autoCapitalize="off"
           spellCheck={false}
           aria-label="Search foods"
-          className="text-ink placeholder:text-faint min-h-11 min-w-0 flex-1 bg-transparent px-3 text-[15px] focus:outline-none"
+          className="text-ink placeholder:text-faint min-h-11 min-w-0 flex-1 bg-transparent px-3 text-base focus:outline-none"
         />
         {query && (
           <button
