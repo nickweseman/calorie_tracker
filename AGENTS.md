@@ -282,7 +282,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        with maintenance never overriding goal status (regression-tested at 2,416 in 2,400–2,800); (c)
        stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
        "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
-- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): IMPLEMENTED 2026-12-15, awaiting phone verification & sign-off.**
+- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): DONE, approved 2026-12-15 (`047d0f5`).**
   - **Current baseline (2026-12-15):** latest migration is `0029_multi_weights.sql` (next is `0030_...`),
     **351 tests passing**, `npm run typecheck` and `npm run build` clean.
   - **Implemented:**
