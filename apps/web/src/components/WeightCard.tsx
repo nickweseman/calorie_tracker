@@ -324,7 +324,158 @@ export function WeightCard({
         }}
         today={today}
       />
+
+      <WeightHistoryList
+        from={from}
+        to={to}
+        today={today}
+        onDeleted={() => {
+          void qc.invalidateQueries({ queryKey: ['weights'] });
+          void qc.invalidateQueries({ queryKey: ['tdee'] });
+        }}
+      />
     </Card>
+  );
+}
+
+function formatWeightTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
+
+function WeightHistoryList({
+  from,
+  to,
+  today,
+  onDeleted,
+}: {
+  from: string;
+  to: string;
+  today: string;
+  onDeleted: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [armedId, setArmedId] = useState<string | null>(null);
+
+  const history = useQuery({
+    queryKey: ['weights', 'all', from, to] as const,
+    queryFn: () => api.weightsAll(from, to),
+    refetchInterval: open ? 15_000 : false,
+    refetchIntervalInBackground: false,
+  });
+
+  const del = useMutation({
+    mutationFn: (id: string) => api.deleteWeightById(id),
+    onSuccess: () => {
+      setArmedId(null);
+      onDeleted();
+    },
+  });
+
+  const rows = history.data ?? [];
+  if (rows.length === 0) return null;
+
+  return (
+    <div className="border-line mt-4 border-t pt-3">
+      <button
+        type="button"
+        onClick={() => {
+          setOpen((v) => !v);
+          setArmedId(null);
+        }}
+        aria-expanded={open}
+        className="text-muted flex w-full items-center justify-between text-left text-xs font-medium"
+      >
+        <span>
+          Weigh-in history ({rows.length} {rows.length === 1 ? 'reading' : 'readings'})
+        </span>
+        <span className="text-accent text-[11px]">{open ? 'Hide' : 'Show'}</span>
+      </button>
+
+      {open && (
+        <div className="mt-2 space-y-2">
+          {del.error && (
+            <ErrorNote>
+              {del.error instanceof ApiError
+                ? del.error.message
+                : "Couldn't delete that weigh-in."}
+            </ErrorNote>
+          )}
+          <p className="text-faint text-[11px]">
+            Charts and averages use the first authoritative weigh-in of each day
+            (Canonical). Deleting it promotes the next reading on that day.
+          </p>
+          <ul className="divide-line max-h-72 divide-y overflow-y-auto text-xs">
+            {rows.map((r) => {
+              const id = r.id ?? `${r.measuredOn}:${r.measuredAt}`;
+              const isArmed = armedId === id;
+              return (
+                <li
+                  key={id}
+                  className="flex items-center justify-between gap-2 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="figure text-ink font-semibold">
+                        {round(r.weightLb, 1)} lb
+                      </span>
+                      <span className="bg-surface-2 text-muted rounded-full px-1.5 py-0.5 text-[10px]">
+                        {r.origin === 'web' ? 'App' : originLabel(r.origin)}
+                      </span>
+                      {r.isCanonical && (
+                        <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                          Canonical
+                        </span>
+                      )}
+                      {r.bodyFatPct !== null && (
+                        <span className="figure text-faint text-[10px]">
+                          {round(r.bodyFatPct, 1)}% BF
+                        </span>
+                      )}
+                    </div>
+                    <p className="figure text-faint text-[11px]">
+                      {humanDate(r.measuredOn, today)} · {formatWeightTime(r.measuredAt)}
+                    </p>
+                  </div>
+                  {r.id && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {isArmed ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setArmedId(null)}
+                            className="text-muted min-h-8 px-2 text-[11px]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={del.isPending}
+                            onClick={() => del.mutate(r.id!)}
+                            className="bg-danger text-surface min-h-8 rounded-lg px-2.5 text-[11px] font-medium disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setArmedId(id)}
+                          className="text-faint active:text-danger min-h-8 px-2 text-[11px]"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 

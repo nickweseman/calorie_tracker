@@ -391,9 +391,12 @@ export const api = {
 
   weights: (from: string, to: string) =>
     get<WeightEntryResponse[]>(`/weights?from=${from}&to=${to}`),
+  weightsAll: (from: string, to: string) =>
+    get<WeightEntryResponse[]>(`/weights?from=${from}&to=${to}&all=true`),
   addWeight: (body: { measuredOn: string; weightKg: number }) =>
     send<WeightEntryResponse>('POST', '/weights', body),
   deleteWeight: (date: string) => send<{ ok: boolean }>('DELETE', `/weights/${date}`),
+  deleteWeightById: (id: string) => send<{ ok: boolean }>('DELETE', `/weights/id/${id}`),
 
   healthSyncStatus: () => get<HealthSyncStatusResponse>('/health-sync/status'),
   healthMetrics: (from: string, to: string) =>

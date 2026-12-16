@@ -969,6 +969,7 @@ export const createWeightBody = z
   );
 
 export const weightEntryResponse = z.object({
+  id: z.string().optional(),
   measuredOn: dateKey,
   weightKg: z.number(),
   weightLb: z.number(),
@@ -978,6 +979,8 @@ export const weightEntryResponse = z.object({
   impedanceOhm: z.number().nullable(),
   bodyFatPct: z.number().nullable(),
   bodyComposition: z.record(z.string(), z.number()).nullable(),
+  /** True when this reading is the canonical (first-of-day authoritative) reading for its date. */
+  isCanonical: z.boolean().optional(),
 });
 
 export const scaleReadingBody = z

@@ -161,11 +161,15 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
 
 ## Body weight, AI access & Apple Health sync (Phases 6–7, 10)
 
-- `weights` stores one weigh-in per `(user_id, measured_on)` in `weight_kg` (displayed/entered in **lb** via
-  `kgToLb`/`lbToKg`), tagged with `origin` (`web`, `claude`, `gemini`, `muse`, `api`, `scale`,
-  `apple_health`, `vesync`), `measured_at` (exact timestamp), `stable` (boolean, default `true`),
-  optional body-composition fields (`impedance_ohm`, `body_fat_pct`, `body_composition` jsonb; migration
-  `0023_scale_weights`), and optional `external_id` (migration `0025_apple_health`) for import deduplication.
+- `weights` (migration `0029_multi_weights`) stores **every** weigh-in per user in `weight_kg` (multiple
+  readings per day preserved; displayed/entered in **lb** via `kgToLb`/`lbToKg`), tagged with `origin`
+  (`web`, `claude`, `gemini`, `muse`, `api`, `scale`, `apple_health`, `vesync`), `measured_at` (exact
+  timestamp), `stable` (boolean, default `true`), optional body-composition fields (`impedance_ohm`,
+  `body_fat_pct`, `body_composition` jsonb; migration `0023_scale_weights`), and optional `external_id`
+  (migration `0025_apple_health`) for import deduplication. Charts, averages, projections, adaptive
+  expenditure, and Apple Health export derive one **canonical** reading per day via `pickCanonicalWeights`
+  (preferring authoritative origins over imported, then earliest `measured_at` — morning weigh-in convention);
+  deleting the canonical row via `DELETE /api/weights/id/:id` promotes the next reading on that day.
 - `health_metrics` (migration `0025_apple_health`) stores inbound Apple Health activity/recovery samples
   (`steps`, `active_kcal`, `sleep_min`, `resting_hr`, `workout`), deduplicated on `(user_id, metric_type,
   dedupe_key)` where `dedupe_key` is `external_id` when supplied or `${metric_type}:${measured_on}` for

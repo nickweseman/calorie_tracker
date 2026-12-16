@@ -28,7 +28,12 @@ import { type AppDeps, requireUser } from '../app.ts';
 import { goals, users, weights } from '../db/schema.ts';
 import { goalOf, goalOn } from '../lib/log.ts';
 import { freezePastAutoEatenDefaults } from '../lib/planning.ts';
-import { toWeightEntry, upsertWeight } from '../lib/weights.ts';
+import {
+  canonicalWeightIds,
+  pickCanonicalWeights,
+  toWeightEntry,
+  upsertWeight,
+} from '../lib/weights.ts';
 import { listGrants, revokeGrant } from '../lib/oauth.ts';
 import {
   createToken,
@@ -390,7 +395,9 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     '/weights',
     {
       schema: {
-        querystring: rangeQuery,
+        querystring: rangeQuery.extend({
+          all: z.enum(['true', 'false']).optional(),
+        }),
         response: { 200: z.array(weightEntryResponse) },
       },
     },
@@ -405,8 +412,19 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             between(weights.measuredOn, req.query.from, req.query.to),
           ),
         )
-        .orderBy(asc(weights.measuredOn));
-      return rows.map(toWeightEntry);
+        .orderBy(asc(weights.measuredOn), asc(weights.measuredAt));
+
+      if (req.query.all === 'true') {
+        const canonical = canonicalWeightIds(rows);
+        return [...rows]
+          .sort(
+            (a, b) =>
+              b.measuredOn.localeCompare(a.measuredOn) ||
+              b.measuredAt.getTime() - a.measuredAt.getTime(),
+          )
+          .map((r) => toWeightEntry(r, canonical.has(r.id)));
+      }
+      return pickCanonicalWeights(rows).map((r) => toWeightEntry(r, true));
     },
   );
 
@@ -415,8 +433,28 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     { schema: { body: createWeightBody, response: { 200: weightEntryResponse } } },
     async (req) => {
       const user = await requireUser(req);
-      // One weight per day: logging again replaces it rather than stacking up.
       return upsertWeight(db, user.id, req.body, 'web');
+    },
+  );
+
+  r.delete(
+    '/weights/id/:id',
+    {
+      schema: {
+        params: z.object({ id: z.uuid() }),
+        response: { 200: z.object({ ok: z.boolean() }), 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const deleted = await db
+        .delete(weights)
+        .where(and(eq(weights.userId, user.id), eq(weights.id, req.params.id)))
+        .returning({ id: weights.id });
+      if (deleted.length === 0) {
+        return reply.status(404).send({ error: 'No such weigh-in.' });
+      }
+      return { ok: true };
     },
   );
 

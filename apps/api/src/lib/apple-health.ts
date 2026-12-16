@@ -18,6 +18,7 @@ import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { healthMetrics, weights } from '../db/schema.ts';
 import { daySummariesWithDefaults } from './planning.ts';
+import { pickCanonicalWeights } from './weights.ts';
 
 /**
  * Two-way Apple Health sync (via iOS Shortcuts / REST API) and one-time
@@ -106,12 +107,11 @@ export async function buildHealthExport(
       .orderBy(asc(weights.measuredOn)),
   ]);
 
-  // Never echo Apple Health-originated weigh-ins back to Apple Health.
-  const weightByDate = new Map(
-    weightRows
-      .filter((w) => w.origin !== 'apple_health')
-      .map((w) => [w.measuredOn, w]),
+  // Never echo Apple Health-originated weigh-ins back to Apple Health; use canonical per day.
+  const canonicalExportable = pickCanonicalWeights(
+    weightRows.filter((w) => w.origin !== 'apple_health'),
   );
+  const weightByDate = new Map(canonicalExportable.map((w) => [w.measuredOn, w]));
 
   const days: HealthExportDayResponse[] = summaries.map((s) => {
     const hasNutrition = s.kcal !== null;
@@ -305,8 +305,9 @@ async function upsertImportedWeights(
       comp.bmi = round(item.bmi, 1);
     }
 
+    // Keep the earliest sample per day (morning weigh-in convention).
     const prev = byDate.get(measuredOn);
-    if (!prev || measuredAt.getTime() >= prev.measuredAt.getTime()) {
+    if (!prev || measuredAt.getTime() <= prev.measuredAt.getTime()) {
       byDate.set(measuredOn, {
         measuredOn,
         measuredAt,
@@ -333,7 +334,12 @@ async function upsertImportedWeights(
     .select()
     .from(weights)
     .where(and(eq(weights.userId, userId), inArray(weights.measuredOn, dates)));
-  const existingByDate = new Map(existingRows.map((r) => [r.measuredOn, r]));
+  const existingByDate = new Map<string, (typeof existingRows)[number][]>();
+  for (const r of existingRows) {
+    const list = existingByDate.get(r.measuredOn);
+    if (list) list.push(r);
+    else existingByDate.set(r.measuredOn, [r]);
+  }
 
   const existingExternalIds = new Set(
     existingRows.map((r) => r.externalId).filter((id): id is string => Boolean(id)),
@@ -345,44 +351,36 @@ async function upsertImportedWeights(
       continue;
     }
 
-    const existing = existingByDate.get(candidate.measuredOn);
-    if (existing) {
-      if (!IMPORT_ORIGINS.has(existing.origin)) {
-        // Existing scale/web/assistant weigh-in wins on conflict.
-        skippedConflicts++;
-        continue;
-      }
-      if (Math.abs(existing.weightKg - candidate.weightKg) <= 0.05) {
-        skippedDuplicates++;
-        continue;
-      }
+    const dayExisting = existingByDate.get(candidate.measuredOn) ?? [];
+    if (dayExisting.some((r) => !IMPORT_ORIGINS.has(r.origin))) {
+      // Existing scale/web/assistant weigh-in wins on conflict.
+      skippedConflicts++;
+      continue;
+    }
+    if (
+      dayExisting.some(
+        (r) =>
+          Math.abs(r.weightKg - candidate.weightKg) <= 0.05 ||
+          Math.abs(r.measuredAt.getTime() - candidate.measuredAt.getTime()) <= 5 * 60 * 1000,
+      )
+    ) {
+      skippedDuplicates++;
+      continue;
     }
 
     if (!dryRun) {
-      await db
-        .insert(weights)
-        .values({
-          userId,
-          measuredOn: candidate.measuredOn,
-          measuredAt: candidate.measuredAt,
-          weightKg: candidate.weightKg,
-          origin,
-          stable: true,
-          bodyFatPct: candidate.bodyFatPct,
-          bodyComposition: candidate.bodyComposition,
-          externalId: candidate.externalId,
-        })
-        .onConflictDoUpdate({
-          target: [weights.userId, weights.measuredOn],
-          set: {
-            measuredAt: candidate.measuredAt,
-            weightKg: candidate.weightKg,
-            origin,
-            bodyFatPct: candidate.bodyFatPct,
-            bodyComposition: candidate.bodyComposition,
-            externalId: candidate.externalId,
-          },
-        });
+      await db.insert(weights).values({
+        userId,
+        measuredOn: candidate.measuredOn,
+        measuredAt: candidate.measuredAt,
+        weightKg: candidate.weightKg,
+        origin,
+        stable: true,
+        bodyFatPct: candidate.bodyFatPct,
+        bodyComposition: candidate.bodyComposition,
+        externalId: candidate.externalId,
+      });
+      if (candidate.externalId) existingExternalIds.add(candidate.externalId);
     }
     imported++;
   }

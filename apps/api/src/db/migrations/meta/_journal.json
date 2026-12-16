@@ -204,6 +204,13 @@
       "when": 1797385302036,
       "tag": "0028_health_export_status",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797386820030,
+      "tag": "0029_multi_weights",
+      "breakpoints": true
     }
   ]
 }

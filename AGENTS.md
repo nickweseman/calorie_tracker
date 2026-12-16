@@ -283,8 +283,8 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
        "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
 - **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): IMPLEMENTED 2026-12-15, awaiting phone verification & sign-off.**
-  - **Current baseline (2026-12-15):** latest migration is `0028_health_export_status.sql` (next is `0029_...`),
-    **348 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Current baseline (2026-12-15):** latest migration is `0029_multi_weights.sql` (next is `0030_...`),
+    **351 tests passing**, `npm run typecheck` and `npm run build` clean.
   - **Implemented:**
     1. **Weekly budget (`packages/shared/src/weeklyBudget.ts`, `apps/web/src/routes/Week.tsx`, `apps/api/src/routes/mcp.ts`):**
        Sun–Sat weekly calorie/macro/fiber budget (daily goal × 7 or range × 7), spent so far, remaining
@@ -334,6 +334,13 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
          - **Apple Podcasts** + Bluefy: **keeps playing** through open → scan → close.
          - **YouTube** + installed PWA / Bluefy / **native iOS Camera app**: **pauses on camera open** in all three.
        - **Conclusion:** YouTube's iOS background-audio policy pauses on any `AVCaptureSession` camera activation (even Apple's native Camera app); standard audio/podcast apps continue playing cleanly in both PWA and Bluefy. Nothing further to change.
+    9. **Multi-row weights & first-of-day canonical (pulled ahead from Phase 13 WS5, `0029_multi_weights.sql`, `weights.ts`, `apple-health.ts`, `me.ts`, `WeightCard.tsx`):**
+       dropped `unique(user_id, measured_on)` preserving all existing rows; scale listener, importer, and
+       manual entry now append rather than overwrite; `pickCanonicalWeights` selects the earliest
+       authoritative reading per day for charts, averages, projections, adaptive expenditure, and Apple
+       Health export; added `GET /api/weights?all=true`, `DELETE /api/weights/id/:id`, and a collapsible
+       **Weigh-in history** list in `WeightCard` with time, origin, body fat %, `Canonical` badge, and
+       two-tap delete + confirm (promoting the next reading automatically).
 - **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops
   visibility): SPEC ONLY, added 2026-12-15, rewritten same evening. Do NOT implement until Nick gives
   the go-ahead.** From a three-pass whole-code review refocused on ordinary daily use, not attacker

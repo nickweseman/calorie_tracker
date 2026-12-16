@@ -627,7 +627,7 @@ export const weights = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    unique('weights_user_date_uq').on(t.userId, t.measuredOn),
+    index('weights_user_date_time_idx').on(t.userId, t.measuredOn, t.measuredAt),
     index('weights_user_external_idx').on(t.userId, t.externalId),
   ],
 );

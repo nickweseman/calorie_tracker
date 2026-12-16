@@ -26,8 +26,12 @@ const SCALE_DEDUPE_IMPEDANCE_TOLERANCE = 2;
 export const SCALE_MIN_LB = 140;
 export const SCALE_MAX_LB = 210;
 
-export function toWeightEntry(row: WeightRow): WeightEntryResponse {
+/** Imported origins that yield to authoritative scale/app/assistant readings on the same day. */
+const IMPORTED_WEIGHT_ORIGINS = new Set<Origin>(['apple_health', 'vesync']);
+
+export function toWeightEntry(row: WeightRow, isCanonical?: boolean): WeightEntryResponse {
   return {
+    id: row.id,
     measuredOn: row.measuredOn,
     weightKg: round(row.weightKg, 3),
     weightLb: round(kgToLb(row.weightKg), 1),
@@ -37,12 +41,57 @@ export function toWeightEntry(row: WeightRow): WeightEntryResponse {
     impedanceOhm: row.impedanceOhm !== null ? round(row.impedanceOhm, 1) : null,
     bodyFatPct: row.bodyFatPct !== null ? round(row.bodyFatPct, 1) : null,
     bodyComposition: row.bodyComposition ?? null,
+    ...(isCanonical !== undefined ? { isCanonical } : {}),
   };
 }
 
 /**
- * Record or replace a day's body weight (stored in kg, returned in both lb and kg).
- * Accepts either `weightLb` or `weightKg`.
+ * Pick the canonical weigh-in for each calendar day:
+ *  1. Prefer authoritative origins (scale / web / assistant / api) over imported (apple_health / vesync).
+ *  2. Within the winning tier, pick the EARLIEST measuredAt (first weigh-in of the day —
+ *     morning weigh-in convention; evening/clothed weigh-ins stay in history without
+ *     overwriting the morning reading).
+ * Returned sorted ascending by measuredOn.
+ */
+export function pickCanonicalWeights<
+  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt'>,
+>(rows: readonly T[]): T[] {
+  const byDate = new Map<string, T>();
+  for (const row of rows) {
+    const cur = byDate.get(row.measuredOn);
+    if (!cur) {
+      byDate.set(row.measuredOn, row);
+      continue;
+    }
+    const rowAuth = !IMPORTED_WEIGHT_ORIGINS.has(row.origin);
+    const curAuth = !IMPORTED_WEIGHT_ORIGINS.has(cur.origin);
+    if (rowAuth !== curAuth) {
+      if (rowAuth) byDate.set(row.measuredOn, row);
+      continue;
+    }
+    const tDiff = row.measuredAt.getTime() - cur.measuredAt.getTime();
+    if (tDiff < 0) {
+      byDate.set(row.measuredOn, row);
+    } else if (tDiff === 0) {
+      const cDiff = row.createdAt.getTime() - cur.createdAt.getTime();
+      if (cDiff < 0 || (cDiff === 0 && row.id < cur.id)) {
+        byDate.set(row.measuredOn, row);
+      }
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.measuredOn.localeCompare(b.measuredOn));
+}
+
+export function canonicalWeightIds<
+  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt'>,
+>(rows: readonly T[]): Set<string> {
+  return new Set(pickCanonicalWeights(rows).map((r) => r.id));
+}
+
+/**
+ * Append a body weight reading (stored in kg, returned in both lb and kg).
+ * Multiple readings per day are preserved; charts and trends read the canonical
+ * (earliest authoritative) reading per day.
  */
 export async function upsertWeight(
   db: Database,
@@ -89,20 +138,8 @@ export async function upsertWeight(
       bodyFatPct,
       bodyComposition,
     })
-    .onConflictDoUpdate({
-      target: [weights.userId, weights.measuredOn],
-      set: {
-        weightKg,
-        origin,
-        measuredAt,
-        stable,
-        impedanceOhm,
-        bodyFatPct,
-        bodyComposition,
-      },
-    })
     .returning();
-  if (!row) throw new Error('weight upsert returned no row');
+  if (!row) throw new Error('weight insert returned no row');
   return toWeightEntry(row);
 }
 
@@ -146,13 +183,18 @@ export async function recordScaleReading(
       ? round(input.impedanceOhm, 1)
       : null;
 
-  const [existing] = await db
+  const sameDayScaleRows = await db
     .select()
     .from(weights)
-    .where(and(eq(weights.userId, userId), eq(weights.measuredOn, measuredOn)))
-    .limit(1);
+    .where(
+      and(
+        eq(weights.userId, userId),
+        eq(weights.measuredOn, measuredOn),
+        eq(weights.origin, 'scale'),
+      ),
+    );
 
-  if (existing && existing.origin === 'scale') {
+  for (const existing of sameDayScaleRows) {
     const sameWeight = Math.abs(existing.weightKg - weightKg) <= SCALE_DEDUPE_KG_TOLERANCE;
     const sameImpedance =
       (existing.impedanceOhm === null && impedanceOhm === null) ||
@@ -212,7 +254,7 @@ export async function getWeightTrend(
   const queryDays = Math.max(days, 30);
   const from = addDays(today, -(queryDays - 1));
 
-  const [windowRows, latestRows, userRows] = await Promise.all([
+  const [rawWindowRows, latestDateRows, userRows] = await Promise.all([
     db
       .select()
       .from(weights)
@@ -223,9 +265,9 @@ export async function getWeightTrend(
           lte(weights.measuredOn, today),
         ),
       )
-      .orderBy(asc(weights.measuredOn)),
+      .orderBy(asc(weights.measuredOn), asc(weights.measuredAt)),
     db
-      .select()
+      .select({ measuredOn: weights.measuredOn })
       .from(weights)
       .where(eq(weights.userId, userId))
       .orderBy(desc(weights.measuredOn))
@@ -237,7 +279,17 @@ export async function getWeightTrend(
       .limit(1),
   ]);
 
-  const latest = latestRows[0] ? toWeightEntry(latestRows[0]) : null;
+  const windowRows = pickCanonicalWeights(rawWindowRows);
+  let latest: WeightEntryResponse | null = null;
+  const latestDate = latestDateRows[0]?.measuredOn;
+  if (latestDate) {
+    const latestDayRows = await db
+      .select()
+      .from(weights)
+      .where(and(eq(weights.userId, userId), eq(weights.measuredOn, latestDate)));
+    const canonicalLatest = pickCanonicalWeights(latestDayRows)[0];
+    if (canonicalLatest) latest = toWeightEntry(canonicalLatest, true);
+  }
   const targetWeightKg = userRows[0]?.targetWeightKg ?? null;
   const targetWeightLb =
     targetWeightKg !== null ? round(kgToLb(targetWeightKg), 1) : null;
@@ -290,7 +342,7 @@ export async function getWeightTrend(
     lbPerWeek,
     kgPerWeek,
     projection,
-    entries: requestedRows.map(toWeightEntry),
+    entries: requestedRows.map((r) => toWeightEntry(r, true)),
   };
 }
 
