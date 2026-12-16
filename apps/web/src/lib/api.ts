@@ -58,9 +58,12 @@ import type {
   WeightEntryResponse,
 } from '@eats/shared';
 import {
+  clearOfflineSnapshots,
   loadDaySnapshot,
+  loadMeSnapshot,
   loadSummarySnapshot,
   saveDaySnapshot,
+  saveMeSnapshot,
   saveSummarySnapshot,
 } from './offlineSnapshot.ts';
 
@@ -221,7 +224,19 @@ async function sendIdempotent<T>(method: string, path: string, body?: unknown): 
 }
 
 export const api = {
-  me: () => get<UserResponse>('/auth/me'),
+  me: async () => {
+    try {
+      const user = await get<UserResponse>('/auth/me');
+      saveMeSnapshot(user);
+      return user;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0 && !err.isTimeout) {
+        const snap = loadMeSnapshot();
+        if (snap) return snap;
+      }
+      throw err;
+    }
+  },
   login: (body: { email: string; password: string }) =>
     send<UserResponse>('POST', '/auth/login', body),
   register: (body: {
@@ -230,7 +245,10 @@ export const api = {
     displayName: string;
     inviteCode: string;
   }) => send<UserResponse>('POST', '/auth/register', body),
-  logout: () => send<{ ok: boolean }>('POST', '/auth/logout'),
+  logout: async () => {
+    clearOfflineSnapshots();
+    return send<{ ok: boolean }>('POST', '/auth/logout');
+  },
 
   day: async (date: string, signal?: AbortSignal) => {
     try {

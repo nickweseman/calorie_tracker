@@ -254,7 +254,7 @@ export function NewFood() {
     if (!food || hydratedId.current === food.id) return;
     hydratedId.current = food.id;
 
-    setName(food.name);
+    setName(food.originalName ?? food.name);
     setBrand(food.brand ?? '');
     const fromFood =
       food.barcodes && food.barcodes.length > 0

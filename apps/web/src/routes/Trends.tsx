@@ -321,8 +321,9 @@ export function Trends() {
                     {stats.missing > 0 && ` · ${stats.missing} not logged`}
                   </p>
                   {(() => {
+                    const effectiveTo = excludesToday ? addDays(today, -1) : to;
                     const wSlice = (weights.data ?? []).filter(
-                      (w) => w.measuredOn >= from && w.measuredOn <= to,
+                      (w) => w.measuredOn >= from && w.measuredOn <= effectiveTo,
                     );
                     if (wSlice.length < 2 || stats.logged === 0) return null;
                     const firstW = wSlice[0]!;
@@ -340,7 +341,7 @@ export function Trends() {
                     const impliedDelta = Math.round((lbPerWk * 3500) / 7);
                     return (
                       <p className="text-muted figure mt-1 text-[11px]">
-                        Same window: {lbPerWk >= 0 ? '+' : ''}
+                        {from}–{effectiveTo}: {lbPerWk >= 0 ? '+' : ''}
                         {round(lbPerWk, 2)} lb/wk · implied{' '}
                         {impliedDelta >= 0 ? `+${impliedDelta}` : impliedDelta} kcal/day
                       </p>
@@ -782,11 +783,20 @@ function IntakeChart({
         formatter={(v) => [`${Math.round(Number(v))} kcal`, 'Eaten']}
       />
       {maintenance !== null && (
-        <ReferenceLine
-          y={maintenance}
-          stroke="var(--color-faint)"
-          strokeDasharray="4 4"
-        />
+        <>
+          <ReferenceArea
+            y1={Math.round(maintenance * 0.9)}
+            y2={Math.round(maintenance * 1.1)}
+            fill="var(--color-faint)"
+            fillOpacity={0.09}
+            ifOverflow="extendDomain"
+          />
+          <ReferenceLine
+            y={maintenance}
+            stroke="var(--color-faint)"
+            strokeDasharray="4 4"
+          />
+        </>
       )}
       {goalMin !== null && goal !== null ? (
         <>

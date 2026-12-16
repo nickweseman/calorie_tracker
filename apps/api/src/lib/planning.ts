@@ -243,6 +243,12 @@ export async function getDefaultMealsForUser(
 ): Promise<DefaultMealResponse[]> {
   const slots = await listMealSlots(db, userId, false);
   const active = await activeDefaultMealsOn(db, userId, onDate);
+  const allFoodIds = [
+    ...new Set(
+      [...active.values()].flatMap((d) => d.items.map((i) => i.food.id)),
+    ),
+  ];
+  const prefs = await foodPrefsMap(db, userId, allFoodIds);
 
   return slots.map((slot) => {
     const found = active.get(slot.id);
@@ -254,7 +260,7 @@ export async function getDefaultMealsForUser(
       gramsEstimated: item.gramsEstimated,
       food: {
         id: food.id,
-        name: food.name,
+        name: prefs.get(food.id)?.displayName?.trim() || food.name,
         brand: food.brand,
         estimated: food.estimated,
         oneOff: food.oneOff,
@@ -1374,7 +1380,17 @@ export async function listSavedMeals(
     .where(inArray(savedMealItems.savedMealId, mealRows.map((m) => m.id)))
     .orderBy(asc(savedMealItems.sortOrder));
 
-  return hydrateSavedMeals(mealRows, itemRows);
+  const prefs = await foodPrefsMap(
+    db,
+    userId,
+    [...new Set(itemRows.map((r) => r.food.id))],
+  );
+  const adjustedItems = itemRows.map((r) => {
+    const customName = prefs.get(r.food.id)?.displayName?.trim();
+    return customName ? { ...r, food: { ...r.food, name: customName } } : r;
+  });
+
+  return hydrateSavedMeals(mealRows, adjustedItems);
 }
 
 export async function createSavedMeal(

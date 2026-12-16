@@ -307,8 +307,12 @@ export function createUsdaClient(opts: UsdaClientOptions) {
       );
       let found: ExternalFood | null = null;
       let anySucceeded = false;
+      let anyFailed = false;
       for (const res of settled) {
-        if (res.status !== 'fulfilled') continue;
+        if (res.status !== 'fulfilled') {
+          anyFailed = true;
+          continue;
+        }
         anySucceeded = true;
         const exact = res.value.find(
           (h) =>
@@ -323,7 +327,10 @@ export function createUsdaClient(opts: UsdaClientOptions) {
       if (!anySucceeded && settled.length > 0 && settled[0]!.status === 'rejected') {
         throw settled[0]!.reason;
       }
-      barcodes.set(want, found, found ? SEARCH_TTL_MS : MISS_TTL_MS);
+      // Never negative-cache a miss when any GTIN variant failed transiently.
+      if (found || !anyFailed) {
+        barcodes.set(want, found, found ? SEARCH_TTL_MS : MISS_TTL_MS);
+      }
       return found;
     },
   };

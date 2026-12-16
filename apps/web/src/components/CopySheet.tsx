@@ -46,7 +46,11 @@ export function CopySheet({
   const [toSlotId, setToSlotId] = useState(singleSlot?.id ?? '');
   const [status, setStatus] = useState<'auto' | 'planned' | 'eaten'>('auto');
   const [result, setResult] = useState<{ copied: number; days: number } | null>(null);
-  const [confirmOccupied, setConfirmOccupied] = useState(false);
+  const [confirmOccupiedKey, setConfirmOccupiedKey] = useState<string | null>(null);
+  const currentRangeKey = `${from}:${to}:${toSlotId}`;
+  const confirmOccupied = confirmOccupiedKey === currentRangeKey;
+  const setConfirmOccupied = (v: boolean) =>
+    setConfirmOccupiedKey(v ? currentRangeKey : null);
 
   const rangeValid = Boolean(from && to && from <= to && daysBetween(from, to) <= 366);
   const targetSummary = useQuery({

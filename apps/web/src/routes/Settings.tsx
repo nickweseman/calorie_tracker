@@ -1711,6 +1711,7 @@ function ProfileCard() {
   const [targetWeight, setTargetWeight] = useState('');
   const [scaleMinLb, setScaleMinLb] = useState('');
   const [scaleMaxLb, setScaleMaxLb] = useState('');
+  const [scaleWindowDirty, setScaleWindowDirty] = useState(false);
 
   useEffect(() => {
     if (!profile.data) return;
@@ -1740,7 +1741,23 @@ function ProfileCard() {
         ? ''
         : String(round(profile.data.scaleMaxLb, 1)),
     );
+    setScaleWindowDirty(false);
   }, [profile.data]);
+
+  const parsedScaleMin =
+    scaleMinLb.trim() === '' ? null : round(Number(scaleMinLb.replace(',', '.')), 1);
+  const parsedScaleMax =
+    scaleMaxLb.trim() === '' ? null : round(Number(scaleMaxLb.replace(',', '.')), 1);
+  const scaleWindowInvalid =
+    (parsedScaleMin !== null &&
+      (!Number.isFinite(parsedScaleMin) || parsedScaleMin < 50 || parsedScaleMin > 500)) ||
+    (parsedScaleMax !== null &&
+      (!Number.isFinite(parsedScaleMax) || parsedScaleMax < 50 || parsedScaleMax > 500)) ||
+    (parsedScaleMin !== null && parsedScaleMax === null) ||
+    (parsedScaleMin === null && parsedScaleMax !== null) ||
+    (parsedScaleMin !== null &&
+      parsedScaleMax !== null &&
+      parsedScaleMin >= parsedScaleMax);
 
   const heightEmpty = heightFt.trim() === '' && heightIn.trim() === '';
   const parsedFt = heightFt.trim() === '' ? 0 : Number(heightFt.replace(',', '.'));
@@ -1769,14 +1786,9 @@ function ProfileCard() {
           targetWeight.trim() === ''
             ? null
             : round(lbToKg(Number(targetWeight.replace(',', '.'))), 4),
-        scaleMinLb:
-          scaleMinLb.trim() === ''
-            ? null
-            : round(Number(scaleMinLb.replace(',', '.')), 1),
-        scaleMaxLb:
-          scaleMaxLb.trim() === ''
-            ? null
-            : round(Number(scaleMaxLb.replace(',', '.')), 1),
+        ...(scaleWindowDirty
+          ? { scaleMinLb: parsedScaleMin, scaleMaxLb: parsedScaleMax }
+          : {}),
         // Carried through untouched: they belong to Food sources, and a PUT of
         // the whole profile would otherwise reset them whenever this is saved.
         useOff: profile.data?.useOff ?? true,
@@ -1804,7 +1816,7 @@ function ProfileCard() {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!heightInvalid) save.mutate();
+          if (!heightInvalid && !scaleWindowInvalid) save.mutate();
         }}
       >
         <Select
@@ -1888,12 +1900,16 @@ function ProfileCard() {
               suffix="lb"
               step={5}
               min={50}
-              max={600}
+              max={500}
               dp={1}
               inputMode="decimal"
               value={scaleMinLb}
               placeholder="Auto"
-              onChange={setScaleMinLb}
+              invalid={scaleWindowInvalid}
+              onChange={(v) => {
+                setScaleWindowDirty(true);
+                setScaleMinLb(v);
+              }}
             />
             <StepperField
               compact
@@ -1901,14 +1917,23 @@ function ProfileCard() {
               suffix="lb"
               step={5}
               min={50}
-              max={600}
+              max={500}
               dp={1}
               inputMode="decimal"
               value={scaleMaxLb}
               placeholder="Auto"
-              onChange={setScaleMaxLb}
+              invalid={scaleWindowInvalid}
+              onChange={(v) => {
+                setScaleWindowDirty(true);
+                setScaleMaxLb(v);
+              }}
             />
           </div>
+          {scaleWindowInvalid && (
+            <p className="text-danger mt-1 text-xs">
+              Enter both min and max between 50–500 lb (min &lt; max), or leave both blank for Auto.
+            </p>
+          )}
           <p className="text-faint mt-1 text-[11px]">
             Leave blank for automatic ±25 lb around your recent median weight (ignores other
             household members).
@@ -1917,7 +1942,11 @@ function ProfileCard() {
 
         {save.error instanceof ApiError && <ErrorNote>{save.error.message}</ErrorNote>}
 
-        <Button type="submit" className="w-full" disabled={save.isPending || heightInvalid}>
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={save.isPending || heightInvalid || scaleWindowInvalid}
+        >
           {save.isPending ? 'Saving…' : save.isSuccess ? 'Saved' : 'Save'}
         </Button>
       </form>

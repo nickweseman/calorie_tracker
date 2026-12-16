@@ -220,8 +220,19 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         return reply.status(503).send({ error: err.message });
       }
       if (!food) return reply.status(404).send({ error: 'No such food at that source.' });
-      await recordFoodView(db, user.id, food.id);
-      return food;
+      const [prefs, photoRow] = await Promise.all([
+        foodPrefsMap(db, user.id, [food.id]),
+        db
+          .select({ foodId: foodPhotos.foodId })
+          .from(foodPhotos)
+          .where(eq(foodPhotos.foodId, food.id))
+          .limit(1),
+        recordFoodView(db, user.id, food.id),
+      ]);
+      return applyFoodPref(
+        { ...food, hasPhoto: photoRow.length > 0 },
+        prefs.get(food.id),
+      );
     },
   );
 
@@ -609,14 +620,23 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       if (result.status === 'unavailable')
         return reply.status(503).send({ error: result.message });
       if (result.status === 'ok') {
-        const [codes] = await Promise.all([
+        const [codes, prefs, photoRow] = await Promise.all([
           barcodesOf(db, user.id, result.food.id, result.food.barcode),
+          foodPrefsMap(db, user.id, [result.food.id]),
+          db
+            .select({ foodId: foodPhotos.foodId })
+            .from(foodPhotos)
+            .where(eq(foodPhotos.foodId, result.food.id))
+            .limit(1),
           recordFoodView(db, user.id, result.food.id),
           recordBarcodeScan(db, user.id, req.params.code, 'ok', result.food.id),
         ]);
         return {
           status: 'ok' as const,
-          food: { ...result.food, barcodes: codes },
+          food: applyFoodPref(
+            { ...result.food, barcodes: codes, hasPhoto: photoRow.length > 0 },
+            prefs.get(result.food.id),
+          ),
           ...(result.conflicts ? { conflicts: result.conflicts } : {}),
         };
       }
@@ -644,8 +664,19 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         req.body.foodId,
       );
       if (!food) return reply.status(404).send({ error: 'No such food.' });
-      await recordFoodView(db, user.id, food.id);
-      return food;
+      const [prefs, photoRow] = await Promise.all([
+        foodPrefsMap(db, user.id, [food.id]),
+        db
+          .select({ foodId: foodPhotos.foodId })
+          .from(foodPhotos)
+          .where(eq(foodPhotos.foodId, food.id))
+          .limit(1),
+        recordFoodView(db, user.id, food.id),
+      ]);
+      return applyFoodPref(
+        { ...food, hasPhoto: photoRow.length > 0 },
+        prefs.get(food.id),
+      );
     },
   );
 

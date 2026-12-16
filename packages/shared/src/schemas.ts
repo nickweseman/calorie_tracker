@@ -110,7 +110,15 @@ export const profileBody = z.object({
   /** Optional explicit min/max body-scale acceptance bounds in lb (null = derived from recent weights). */
   scaleMinLb: z.number().min(50).max(500).nullable().optional(),
   scaleMaxLb: z.number().min(50).max(500).nullable().optional(),
-});
+}).refine(
+  (b) =>
+    b.scaleMinLb === undefined ||
+    b.scaleMaxLb === undefined ||
+    b.scaleMinLb === null ||
+    b.scaleMaxLb === null ||
+    b.scaleMinLb < b.scaleMaxLb,
+  { message: 'Scale min weight must be less than max weight.', path: ['scaleMaxLb'] },
+);
 
 /* --------------------------------------------------------------- goals --- */
 
@@ -905,6 +913,8 @@ export type UsualsResponse = z.infer<typeof usualsResponse>;
 export const repeatYesterdayBody = z.object({
   date: dateKey,
   slotId: z.uuid(),
+  /** When true and today has an active virtual default in this slot, skip today's default first. */
+  replaceDefault: z.boolean().optional(),
 });
 export type RepeatYesterdayBody = z.infer<typeof repeatYesterdayBody>;
 

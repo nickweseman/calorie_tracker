@@ -67,6 +67,7 @@ export function EntrySheet({
   const qc = useQueryClient();
 
   const [freshEntry, setFreshEntry] = useState<LogEntryResponse | null>(null);
+  const [loadedUpdatedAt, setLoadedUpdatedAt] = useState<string | undefined>(entry.updatedAt);
   const [staleConflict, setStaleConflict] = useState(false);
   const [discardWarn, setDiscardWarn] = useState(false);
 
@@ -119,15 +120,16 @@ export function EntrySheet({
     setLoggedOn(freshEntry.loggedOn);
     setTime(clockOf(freshEntry.eatenAt));
     setNote(freshEntry.note ?? '');
+    setLoadedUpdatedAt(freshEntry.updatedAt);
     setStaleConflict(false);
   };
 
-  const handleClose = () => {
+  const beforeClose = () => {
     if (dirty && !discardWarn) {
       setDiscardWarn(true);
-      return;
+      return false;
     }
-    onClose();
+    return true;
   };
 
   const food = useQuery({
@@ -177,7 +179,7 @@ export function EntrySheet({
         loggedOn,
         eatenAt,
         note: note.trim() || null,
-        expectedUpdatedAt: freshEntry?.updatedAt ?? entry.updatedAt,
+        expectedUpdatedAt: loadedUpdatedAt,
       },
       { onSuccess: onClose },
     );
@@ -196,7 +198,8 @@ export function EntrySheet({
           <EstimatedMark show={entry.food.estimated} />
         </>
       }
-      onClose={handleClose}
+      beforeClose={beforeClose}
+      onClose={onClose}
     >
       <div className="space-y-4">
         {discardWarn && (

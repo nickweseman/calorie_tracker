@@ -200,7 +200,11 @@ export function ApplyFavoriteSheet({
     ),
   );
   const [result, setResult] = useState<{ logged: number; days: number } | null>(null);
-  const [confirmOccupied, setConfirmOccupied] = useState(false);
+  const [confirmOccupiedKey, setConfirmOccupiedKey] = useState<string | null>(null);
+  const currentRangeKey = `${from}:${to}:${effectiveSlotId}`;
+  const confirmOccupied = confirmOccupiedKey === currentRangeKey;
+  const setConfirmOccupied = (v: boolean) =>
+    setConfirmOccupiedKey(v ? currentRangeKey : null);
 
   const rangeValid = Boolean(from && to && from <= to && daysBetween(from, to) <= 366);
   const targetSummary = useQuery({

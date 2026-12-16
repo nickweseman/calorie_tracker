@@ -215,6 +215,8 @@ export function FoodPicker({
   const recentList = usualsQuery.data?.recents ?? [];
   const [listMode, setListMode] = useState<'usuals' | 'recents'>('usuals');
   const [reorderingPins, setReorderingPins] = useState(false);
+  const [dragPinId, setDragPinId] = useState<string | null>(null);
+  const [dragOverPinId, setDragOverPinId] = useState<string | null>(null);
 
   const togglePin = useMutation({
     mutationFn: (vars: { id: string; pinned: boolean }) =>
@@ -230,6 +232,17 @@ export function FoodPicker({
     onSuccess: () => void qc.invalidateQueries({ queryKey: keys.usuals }),
   });
 
+  const dropPinOn = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    const ids = pinnedList.map((f) => f.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved!);
+    reorderPins.mutate(ids);
+  };
+
   const movePin = (idx: number, delta: number) => {
     const nextIdx = idx + delta;
     if (nextIdx < 0 || nextIdx >= pinnedList.length) return;
@@ -239,9 +252,19 @@ export function FoodPicker({
     reorderPins.mutate(ids);
   };
 
+  const currentDay = useQuery({
+    queryKey: keys.day(date),
+    queryFn: ({ signal }) => api.day(date, signal),
+    staleTime: 30_000,
+  });
+  const curSlotOnDay = currentDay.data?.slots.find((s) => s.id === slot.id);
+  const [confirmRepeat, setConfirmRepeat] = useState<'occupied' | 'default' | null>(null);
+
   const repeatYesterday = useMutation({
-    mutationFn: () => api.repeatYesterday({ date, slotId: slot.id }),
+    mutationFn: (opts?: { replaceDefault?: boolean }) =>
+      api.repeatYesterday({ date, slotId: slot.id, ...opts }),
     onSuccess: (res) => {
+      setConfirmRepeat(null);
       void qc.invalidateQueries({ queryKey: keys.day(date) });
       void qc.invalidateQueries({ queryKey: ['summary'] });
       void qc.invalidateQueries({ queryKey: ['recent'] });
@@ -253,6 +276,18 @@ export function FoodPicker({
       }
     },
   });
+
+  const handleRepeatClick = () => {
+    if (curSlotOnDay?.defaultState === 'active') {
+      setConfirmRepeat('default');
+      return;
+    }
+    if ((curSlotOnDay?.entries.length ?? 0) > 0) {
+      setConfirmRepeat('occupied');
+      return;
+    }
+    repeatYesterday.mutate({});
+  };
 
   // Runs again on every repeat tap, because the token changes each time.
   useEffect(() => {
@@ -530,7 +565,7 @@ export function FoodPicker({
         <button
           type="button"
           disabled={repeatYesterday.isPending}
-          onClick={() => repeatYesterday.mutate()}
+          onClick={handleRepeatClick}
           className="border-line bg-card active:bg-raised text-ink inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium disabled:opacity-50"
         >
           <span aria-hidden>↺</span>
@@ -546,6 +581,47 @@ export function FoodPicker({
           New food
         </button>
       </div>
+
+      {confirmRepeat && (
+        <div className="border-amber-500/40 bg-amber-500/10 space-y-2 rounded-xl border p-3 text-[12px]">
+          <p className="text-ink font-medium">
+            {confirmRepeat === 'default'
+              ? `${slot.name} already has your default meal active today. Replace today’s default or add alongside?`
+              : `${slot.name} already has ${curSlotOnDay?.entries.length ?? 0} logged ${(curSlotOnDay?.entries.length ?? 0) === 1 ? 'item' : 'items'} today. Add yesterday’s items anyway?`}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmRepeat(null)}
+              className="text-muted min-h-9 px-2.5 font-medium"
+            >
+              Cancel
+            </button>
+            {confirmRepeat === 'default' && (
+              <button
+                type="button"
+                disabled={repeatYesterday.isPending}
+                onClick={() => repeatYesterday.mutate({ replaceDefault: true })}
+                className="bg-accent text-surface min-h-9 rounded-lg px-3 font-medium"
+              >
+                Replace default
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={repeatYesterday.isPending}
+              onClick={() => repeatYesterday.mutate({})}
+              className={`min-h-9 rounded-lg px-3 font-medium ${
+                confirmRepeat === 'default'
+                  ? 'border-line bg-surface text-ink border'
+                  : 'bg-accent text-surface'
+              }`}
+            >
+              {confirmRepeat === 'default' ? 'Add alongside' : 'Add anyway'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {repeatYesterday.isSuccess && repeatYesterday.data.copied === 0 && (
         <p className="text-faint text-[12px]">
@@ -571,10 +647,40 @@ export function FoodPicker({
           <div className="grid grid-cols-2 gap-2">
             {pinnedList.map((f, idx) => {
               const preview = formatRowPreview(f);
+              const isDropTarget = dragOverPinId === f.id && dragPinId !== f.id;
               return (
                 <div
                   key={f.id}
-                  className="bg-card border-line relative flex items-center gap-2 rounded-2xl border p-2"
+                  draggable={pinnedList.length > 1}
+                  onDragStart={(e) => {
+                    setDragPinId(f.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', f.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragPinId) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverPinId !== f.id) setDragOverPinId(f.id);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const src = dragPinId || e.dataTransfer.getData('text/plain');
+                    if (src) dropPinOn(src, f.id);
+                    setDragPinId(null);
+                    setDragOverPinId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragPinId(null);
+                    setDragOverPinId(null);
+                  }}
+                  className={`bg-card relative flex items-center gap-2 rounded-2xl border p-2 transition-colors ${
+                    isDropTarget
+                      ? 'border-accent bg-accent-soft'
+                      : dragPinId === f.id
+                        ? 'border-line opacity-50'
+                        : 'border-line'
+                  }`}
                 >
                   <button
                     type="button"
@@ -1249,20 +1355,6 @@ function QuantitySheet({
   const qc = useQueryClient();
   const [reassigning, setReassigning] = useState(false);
   const [curating, setCurating] = useState(false);
-
-  if (curating) {
-    return (
-      <Sheet title="Customize name & icon" onClose={() => setCurating(false)}>
-        <FoodCurationEditor
-          food={food}
-          onSaved={(updated) => {
-            setCurating(false);
-            onReassigned?.(updated);
-          }}
-        />
-      </Sheet>
-    );
-  }
   const pickConflict = useMutation({
     mutationFn: (altFood: FoodResponse) =>
       scannedBarcode
@@ -1342,6 +1434,20 @@ function QuantitySheet({
     onClose();
   };
 
+  if (curating) {
+    return (
+      <Sheet title="Customize name & icon" onClose={() => setCurating(false)}>
+        <FoodCurationEditor
+          food={food}
+          onSaved={(updated) => {
+            setCurating(false);
+            onReassigned?.(updated);
+          }}
+        />
+      </Sheet>
+    );
+  }
+
   if (reassigning && scannedBarcode) {
     return (
       <ReassignBarcodeSheet
@@ -1362,7 +1468,11 @@ function QuantitySheet({
     <Sheet
       title={food.name}
       titleMark={<EstimatedMark show={food.estimated} />}
-      onClose={handleClose}
+      beforeClose={() => {
+        if (isDirty && !window.confirm('Discard unsaved changes?')) return false;
+        return true;
+      }}
+      onClose={onClose}
     >
       <div className="space-y-4">
         <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">

@@ -305,28 +305,38 @@ export async function getIconCandidates(
 
   const pref = prefRows[0];
   const hasPhoto = photoRows.length > 0;
+  const isManualPhoto = photoRows[0]?.isManual === true;
   const candidates: IconCandidate[] = [];
   const seenUrls = new Set<string>();
+  const attrUrl = foodThumbUrl(food.attributes);
 
   if (hasPhoto) {
     const url = `/api/foods/${food.id}/photo`;
     candidates.push({
       id: 'uploaded',
       source: 'uploaded',
-      label: photoRows[0]?.isManual ? 'Your uploaded photo' : 'Current cached photo',
+      label: isManualPhoto ? 'Your uploaded photo' : 'Current photo',
       url,
       iconOverride: 'photo',
     });
     seenUrls.add(url);
+    // If food_photos is an auto-cached copy of attributes.images, don't show the identical image twice.
+    if (!isManualPhoto && attrUrl) {
+      seenUrls.add(attrUrl);
+    }
   }
 
-  const attrUrl = foodThumbUrl(food.attributes);
   if (attrUrl && !seenUrls.has(attrUrl)) {
     seenUrls.add(attrUrl);
     candidates.push({
       id: 'attr',
       source: food.source === 'fatsecret' ? 'fatsecret' : 'off_upc',
-      label: food.source === 'fatsecret' ? 'FatSecret photo' : 'Source photo',
+      label:
+        food.source === 'fatsecret'
+          ? 'FatSecret photo'
+          : food.source === 'off'
+            ? 'Open Food Facts'
+            : 'Source photo',
       url: attrUrl,
       iconOverride: `url:${attrUrl}`,
     });

@@ -98,13 +98,16 @@ export function Today() {
   };
 
   const [repeatUndoIds, setRepeatUndoIds] = useState<string[] | null>(null);
+  const [confirmRepeatSlot, setConfirmRepeatSlot] = useState<DaySlotResponse | null>(null);
   const repeatYesterday = useMutation({
-    mutationFn: (slotId: string) => api.repeatYesterday({ date, slotId }),
-    onSuccess: (res, slotId) => {
+    mutationFn: (vars: { slotId: string; replaceDefault?: boolean }) =>
+      api.repeatYesterday({ date, slotId: vars.slotId, replaceDefault: vars.replaceDefault }),
+    onSuccess: (res, vars) => {
+      setConfirmRepeatSlot(null);
       void qc.invalidateQueries({ queryKey: keys.day(date) });
       void qc.invalidateQueries({ queryKey: ['summary'] });
       void qc.invalidateQueries({ queryKey: ['recent'] });
-      const slotName = day.data?.slots.find((s) => s.id === slotId)?.name ?? 'meal';
+      const slotName = day.data?.slots.find((s) => s.id === vars.slotId)?.name ?? 'meal';
       if (res.copied > 0) {
         setRepeatUndoIds(res.entryIds);
         showNotice(
@@ -115,6 +118,14 @@ export function Today() {
       }
     },
   });
+
+  const handleRepeatSlot = (slot: DaySlotResponse) => {
+    if (slot.defaultState === 'active' || slot.entries.length > 0) {
+      setConfirmRepeatSlot(slot);
+      return;
+    }
+    repeatYesterday.mutate({ slotId: slot.id });
+  };
 
   const saveAsDefault = useMutation({
     mutationFn: (slot: DaySlotResponse) =>
@@ -139,8 +150,8 @@ export function Today() {
   const [dismissedStalePlanBanner, setDismissedStalePlanBanner] = useState(false);
 
   const recentPastSummary = useQuery({
-    queryKey: keys.summary(addDays(today, -14), addDays(today, -1)),
-    queryFn: ({ signal }) => api.summary(addDays(today, -14), addDays(today, -1), signal),
+    queryKey: keys.summary(addDays(today, -30), addDays(today, -1)),
+    queryFn: ({ signal }) => api.summary(addDays(today, -30), addDays(today, -1), signal),
     enabled: date === today,
     staleTime: 5 * 60_000,
   });
@@ -149,8 +160,8 @@ export function Today() {
   );
 
   const recentWeights = useQuery({
-    queryKey: keys.weights(addDays(today, -14), today),
-    queryFn: () => api.weights(addDays(today, -14), today),
+    queryKey: keys.weights(addDays(today, -30), today),
+    queryFn: () => api.weights(addDays(today, -30), today),
     enabled: date === today,
     staleTime: 5 * 60_000,
   });
@@ -568,7 +579,7 @@ export function Today() {
                             overrideDefault.mutate({ slotId: slot.id, mode: 'restore' })
                           }
                           onCopyMeal={() => setCopyTarget({ slot })}
-                          onRepeatYesterday={() => repeatYesterday.mutate(slot.id)}
+                          onRepeatYesterday={() => handleRepeatSlot(slot)}
                         />
 
                         <button
@@ -696,6 +707,71 @@ export function Today() {
 
       {editing && (
         <EntrySheet entry={editing} date={date} onClose={() => setEditing(null)} />
+      )}
+
+      {confirmRepeatSlot && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setConfirmRepeatSlot(null)}
+        >
+          <div
+            className="bg-card border-line w-full max-w-xs space-y-4 rounded-2xl border p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h2 className="text-ink text-base font-semibold">
+                Repeat yesterday’s {confirmRepeatSlot.name}?
+              </h2>
+              <p className="text-muted text-[13px]">
+                {confirmRepeatSlot.defaultState === 'active'
+                  ? `${confirmRepeatSlot.name} already has your default meal active today. Replace today’s default or add alongside?`
+                  : `${confirmRepeatSlot.name} already has ${confirmRepeatSlot.entries.length} ${confirmRepeatSlot.entries.length === 1 ? 'item' : 'items'} today.`}
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              {confirmRepeatSlot.defaultState === 'active' && (
+                <button
+                  type="button"
+                  disabled={repeatYesterday.isPending}
+                  onClick={() =>
+                    repeatYesterday.mutate({
+                      slotId: confirmRepeatSlot.id,
+                      replaceDefault: true,
+                    })
+                  }
+                  className="bg-accent text-surface min-h-11 rounded-xl text-sm font-semibold disabled:opacity-50"
+                >
+                  Replace default
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={repeatYesterday.isPending}
+                onClick={() =>
+                  repeatYesterday.mutate({ slotId: confirmRepeatSlot.id })
+                }
+                className={`min-h-11 rounded-xl text-sm font-semibold disabled:opacity-50 ${
+                  confirmRepeatSlot.defaultState === 'active'
+                    ? 'border-line text-ink border'
+                    : 'bg-accent text-surface'
+                }`}
+              >
+                {confirmRepeatSlot.defaultState === 'active'
+                  ? 'Add alongside'
+                  : 'Add anyway'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRepeatSlot(null)}
+                className="border-line text-muted min-h-11 rounded-xl border text-sm font-medium"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {confirmRemove && (

@@ -148,6 +148,28 @@ describe('Multi-row weights, lowest-of-day canonical & importer dedupe (DB)', ()
     assert.equal(picked[0]!.id, 'b');
   });
 
+  it('picks literal lowest reading across ALL origins (lower imported reading beats higher scale reading)', () => {
+    const scaleHigher = {
+      id: 's1',
+      measuredOn: '2026-12-13',
+      measuredAt: new Date('2026-12-13T13:00:00Z'),
+      createdAt: new Date('2026-12-13T13:00:00Z'),
+      origin: 'scale' as const,
+      weightKg: 81.2,
+    };
+    const importedLower = {
+      id: 'i1',
+      measuredOn: '2026-12-13',
+      measuredAt: new Date('2026-12-13T14:00:00Z'),
+      createdAt: new Date('2026-12-13T14:00:00Z'),
+      origin: 'apple_health' as const,
+      weightKg: 80.1,
+    };
+    const picked = pickCanonicalWeights([scaleHigher, importedLower]);
+    assert.equal(picked.length, 1);
+    assert.equal(picked[0]!.id, 'i1');
+  });
+
   it('deduplicates VeSync/Apple Health imports cleanly without a unique (user_id, measured_on) constraint', async () => {
     const csv = [
       'Time,Weight(lb),BMI,Body Fat(%)',

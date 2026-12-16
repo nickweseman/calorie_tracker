@@ -27,7 +27,7 @@ import { and, asc, between, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { type AppDeps, requireUser } from '../app.ts';
+import { type AppDeps, getServerVersion, requireUser } from '../app.ts';
 import { goals, users, weights } from '../db/schema.ts';
 import { goalOf, goalOn } from '../lib/log.ts';
 import { freezePastAutoEatenDefaults } from '../lib/planning.ts';
@@ -59,6 +59,8 @@ const profileShape = z.object({
   agentHistory: z.boolean(),
   defaultsAutoEaten: z.boolean(),
   avoidAllergens: z.array(allergenKeySchema),
+  scaleMinLb: z.number().nullable(),
+  scaleMaxLb: z.number().nullable(),
 });
 
 export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
@@ -84,6 +86,8 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       agentHistory: row.agentHistory,
       defaultsAutoEaten: row.defaultsAutoEaten,
       avoidAllergens: row.avoidAllergens ?? [],
+      scaleMinLb: row.scaleMinLb ?? null,
+      scaleMaxLb: row.scaleMaxLb ?? null,
     };
   });
 
@@ -123,6 +127,8 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         agentHistory: row.agentHistory,
         defaultsAutoEaten: row.defaultsAutoEaten,
         avoidAllergens: row.avoidAllergens ?? [],
+        scaleMinLb: row.scaleMinLb ?? null,
+        scaleMaxLb: row.scaleMaxLb ?? null,
       };
     },
   );
@@ -205,12 +211,24 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .from(users)
         .where(eq(users.id, user.id))
         .limit(1);
-      const [latestWeight] = await db
-        .select()
+      const [latestDateRow] = await db
+        .select({ measuredOn: weights.measuredOn })
         .from(weights)
         .where(eq(weights.userId, user.id))
         .orderBy(desc(weights.measuredOn))
         .limit(1);
+      const latestDayRows = latestDateRow
+        ? await db
+            .select()
+            .from(weights)
+            .where(
+              and(
+                eq(weights.userId, user.id),
+                eq(weights.measuredOn, latestDateRow.measuredOn),
+              ),
+            )
+        : [];
+      const latestWeight = pickCanonicalWeights(latestDayRows)[0];
 
       // Every input is required; guessing any of them would produce a number
       // that looks authoritative and isn't.
@@ -564,8 +582,9 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     const fsStatus = deps.fatsecret ? deps.fatsecret.status() : null;
     const ipBlocked = Boolean(fsStatus?.lastError && /21|invalid ip/i.test(fsStatus.lastError));
 
+    const ver = getServerVersion();
     return {
-      serverVersion: process.env.npm_package_version ?? '1.0.0',
+      serverVersion: `${ver.version} (${ver.commit})`,
       uptimeSec: Math.round(process.uptime()),
       dbOk,
       fatsecret: fsStatus

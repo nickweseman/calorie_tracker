@@ -5,12 +5,15 @@ import { createPortal } from 'react-dom';
 export function Sheet({
   title,
   titleMark,
+  beforeClose,
   onClose,
   children,
 }: {
   title: string;
   /** Drawn after the title, such as the mark on an estimated food. */
   titleMark?: ReactNode;
+  /** Return false to block dismissal BEFORE playing the leave animation (e.g. dirty guard). */
+  beforeClose?: () => boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -19,7 +22,10 @@ export function Sheet({
   // a sheet closed by its own Save button is already done with and goes at
   // once, which also feels right: you finished, it is gone.
   const [leaving, setLeaving] = useState(false);
-  const dismiss = useCallback(() => setLeaving(true), []);
+  const dismiss = useCallback(() => {
+    if (beforeClose && !beforeClose()) return;
+    setLeaving(true);
+  }, [beforeClose]);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

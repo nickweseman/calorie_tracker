@@ -1,9 +1,23 @@
-import type { DayResponse, DaySummaryResponse } from '@eats/shared';
+import type { DayResponse, DaySummaryResponse, UserResponse } from '@eats/shared';
 import { useSyncExternalStore } from 'react';
 
-const DAY_PREFIX = 'bt:snap:day:';
-const SUMMARY_PREFIX = 'bt:snap:summary:';
+const SNAP_PREFIX = 'bt:snap:';
+const ME_KEY = 'bt:snap:me';
 const MAX_CACHED_DAYS = 7;
+
+let activeUserId = 'anon';
+
+export function setOfflineUser(userId: string | null): void {
+  activeUserId = userId ?? 'anon';
+}
+
+function dayPrefix(): string {
+  return `${SNAP_PREFIX}${activeUserId}:day:`;
+}
+
+function summaryPrefix(): string {
+  return `${SNAP_PREFIX}${activeUserId}:summary:`;
+}
 
 export interface OfflineSnapshotState {
   isOnline: boolean;
@@ -21,14 +35,55 @@ function emit(patch: Partial<OfflineSnapshotState>) {
   for (const l of listeners) l();
 }
 
+export function saveMeSnapshot(user: UserResponse): void {
+  setOfflineUser(user.id);
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(ME_KEY, JSON.stringify(user));
+  } catch {
+    // ignore quota
+  }
+}
+
+export function loadMeSnapshot(): UserResponse | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(ME_KEY);
+    if (!raw) return null;
+    const user = JSON.parse(raw) as UserResponse;
+    if (user?.id) setOfflineUser(user.id);
+    emit({ usingSnapshot: true });
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+export function clearOfflineSnapshots(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(SNAP_PREFIX)) toRemove.push(k);
+    }
+    for (const k of toRemove) localStorage.removeItem(k);
+    activeUserId = 'anon';
+    emit({ usingSnapshot: false });
+  } catch {
+    // ignore
+  }
+}
+
 export function saveDaySnapshot(date: string, day: DayResponse): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(`${DAY_PREFIX}${date}`, JSON.stringify(day));
+    const prefix = dayPrefix();
+    localStorage.setItem(`${prefix}${date}`, JSON.stringify(day));
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k?.startsWith(DAY_PREFIX)) keys.push(k);
+      if (k?.startsWith(prefix)) keys.push(k);
     }
     if (keys.length > MAX_CACHED_DAYS) {
       keys.sort();
@@ -45,7 +100,7 @@ export function saveDaySnapshot(date: string, day: DayResponse): void {
 export function loadDaySnapshot(date: string): DayResponse | null {
   if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(`${DAY_PREFIX}${date}`);
+    const raw = localStorage.getItem(`${dayPrefix()}${date}`);
     if (!raw) return null;
     emit({ usingSnapshot: true });
     return JSON.parse(raw) as DayResponse;
@@ -61,11 +116,12 @@ export function saveSummarySnapshot(
 ): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(`${SUMMARY_PREFIX}${from}:${to}`, JSON.stringify(summary));
+    const prefix = summaryPrefix();
+    localStorage.setItem(`${prefix}${from}:${to}`, JSON.stringify(summary));
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k?.startsWith(SUMMARY_PREFIX)) keys.push(k);
+      if (k?.startsWith(prefix)) keys.push(k);
     }
     if (keys.length > 4) {
       keys.sort();
@@ -84,7 +140,7 @@ export function loadSummarySnapshot(
 ): DaySummaryResponse[] | null {
   if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(`${SUMMARY_PREFIX}${from}:${to}`);
+    const raw = localStorage.getItem(`${summaryPrefix()}${from}:${to}`);
     if (!raw) return null;
     emit({ usingSnapshot: true });
     return JSON.parse(raw) as DaySummaryResponse[];

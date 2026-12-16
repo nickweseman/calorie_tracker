@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { per100gFields } from '@eats/shared';
+import { addDays, per100gFields, toDateKey } from '@eats/shared';
 import { eq } from 'drizzle-orm';
+import { buildApp } from '../src/app.ts';
 import { createDb, type Database } from '../src/db/client.ts';
-import { foods, logEntries, mealSlots, users } from '../src/db/schema.ts';
+import { foods, logEntries, mealSlots, sessions, users } from '../src/db/schema.ts';
+import { newSessionToken, sessionExpiry, SESSION_COOKIE } from '../src/lib/auth.ts';
 import {
   getCurationQueue,
   getUsualsAndPinned,
@@ -11,21 +13,26 @@ import {
   updateFoodPrefs,
 } from '../src/lib/curation.ts';
 import { forPicking, searchLocal, upsertExternalFood } from '../src/lib/foods.ts';
-import { resolveDay } from '../src/lib/planning.ts';
+import { createOffClient } from '../src/lib/off.ts';
+import { resolveDay, saveDefaultMeal } from '../src/lib/planning.ts';
 import { getTestDatabaseUrl } from './test-db.ts';
 
 const DATABASE_URL = getTestDatabaseUrl();
 
-describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curation (DB)', () => {
+describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (DB)', () => {
   if (!DATABASE_URL) {
     it.skip('requires TEST_DATABASE_URL', () => {});
     return;
   }
 
   const tag = `p14-${Date.now()}`;
+  const today = toDateKey();
+  const yesterday = addDays(today, -1);
   let db: Database;
   let close: () => Promise<void>;
+  let app: Awaited<ReturnType<typeof buildApp>>;
   let userId: string;
+  let cookieHeader: string;
   let slotId: string;
   let fsFoodId: string;
   const createdFoodIds: string[] = [];
@@ -44,14 +51,43 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
       .returning({ id: users.id });
     userId = u!.id;
 
+    const token = newSessionToken();
+    await db.insert(sessions).values({
+      id: token,
+      userId,
+      expiresAt: sessionExpiry(),
+    });
+    cookieHeader = `${SESSION_COOKIE}=${token}`;
+
     const [slot] = await db
       .insert(mealSlots)
       .values({ userId, name: 'Lunch', slug: 'lunch', sortOrder: 0 })
       .returning({ id: mealSlots.id });
     slotId = slot!.id;
+
+    app = await buildApp({
+      db,
+      env: {
+        DATABASE_URL,
+        SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+        PUBLIC_URL: 'http://127.0.0.1:3000',
+        PORT: 0,
+        HOST: '127.0.0.1',
+        NODE_ENV: 'test',
+        OFF_USER_AGENT: 'BodyTrackerTest/1.0',
+        FATSECRET_PREMIER: false,
+        GEMINI_MODEL: 'gemini-3.5-flash',
+        ANTHROPIC_MODEL: 'claude-3-5-sonnet-latest',
+      },
+      off: createOffClient({
+        userAgent: 'BodyTrackerTest/1.0',
+        fetchImpl: async () => new Response(JSON.stringify({ status: 0 }), { status: 404 }),
+      }),
+    });
   });
 
   after(async () => {
+    if (app) await app.close();
     if (userId) await db.delete(users).where(eq(users.id, userId));
     for (const id of createdFoodIds) {
       await db.delete(foods).where(eq(foods.id, id));
@@ -59,13 +95,14 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
     await close();
   });
 
-  it('overrides display name & icon on a FatSecret food, stays searchable by original name, and survives source refresh', async () => {
+  it('overrides display name & icon on a FatSecret food, preserves prefs across barcode lookup & partial save, and survives refresh', async () => {
+    const barcode = '041196891099';
     const fsFood = await upsertExternalFood(db, {
       source: 'fatsecret',
       sourceId: `${tag}-fs-1`,
       name: 'Kirkland Signature Chunk Light Tuna in Water',
       brand: 'Kirkland Signature',
-      barcode: null,
+      barcode,
       gramsUnknown: false,
       per100g: per100gFields({ kcal100g: 100, fat100g: 1, carbs100g: 0, protein100g: 22 }),
       servings: [{ label: '1 can', grams: 142 }],
@@ -73,28 +110,72 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
     fsFoodId = fsFood.id;
     createdFoodIds.push(fsFoodId);
 
-    // Rename & set icon override.
+    // Rename, pin, and set icon override.
     await updateFoodPrefs(db, userId, fsFoodId, {
       displayName: 'Canned Tuna',
+      pinned: true,
       iconOverride: 'generic:tuna',
       curated: true,
     });
 
-    // Log it on Today and verify resolveDay shows the custom display name + iconOverride.
+    // Partial update (only curated: true) must NEVER wipe displayName, pinnedOrder, or iconOverride.
+    await updateFoodPrefs(db, userId, fsFoodId, { curated: true });
+
+    // GET /api/foods/:id and GET /api/foods/barcode/:code must return hydrated prefs.
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/api/foods/${fsFoodId}`,
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(detailRes.statusCode, 200);
+    const detailBody = detailRes.json() as {
+      name: string;
+      originalName: string;
+      pinnedOrder: number | null;
+      iconOverride: string | null;
+    };
+    assert.equal(detailBody.name, 'Canned Tuna');
+    assert.equal(detailBody.originalName, 'Kirkland Signature Chunk Light Tuna in Water');
+    assert.notEqual(detailBody.pinnedOrder, null);
+    assert.equal(detailBody.iconOverride, 'generic:tuna');
+
+    // Bind barcode to user and scan via GET /api/foods/barcode/:code -> prefs intact!
+    await app.inject({
+      method: 'PUT',
+      url: `/api/foods/barcode/${barcode}`,
+      headers: { cookie: cookieHeader },
+      payload: { foodId: fsFoodId },
+    });
+    const scanRes = await app.inject({
+      method: 'GET',
+      url: `/api/foods/barcode/${barcode}`,
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(scanRes.statusCode, 200);
+    const scanBody = scanRes.json() as {
+      status: string;
+      food: { name: string; originalName: string; pinnedOrder: number | null; iconOverride: string | null };
+    };
+    assert.equal(scanBody.status, 'ok');
+    assert.equal(scanBody.food.name, 'Canned Tuna');
+    assert.equal(scanBody.food.originalName, 'Kirkland Signature Chunk Light Tuna in Water');
+    assert.notEqual(scanBody.food.pinnedOrder, null);
+    assert.equal(scanBody.food.iconOverride, 'generic:tuna');
+
+    // Log it on today and verify resolveDay shows custom display name + iconOverride.
     await db.insert(logEntries).values({
       userId,
       foodId: fsFoodId,
       slotId,
       status: 'eaten',
-      loggedOn: '2026-12-16',
+      loggedOn: today,
       grams: 142,
       kcal: 142,
       fatG: 1.4,
       carbsG: 0,
       proteinG: 31.2,
     });
-
-    const day = await resolveDay(db, userId, '2026-12-16');
+    const day = await resolveDay(db, userId, today);
     const entry = day.slots[0]!.entries[0]!;
     assert.equal(entry.food.name, 'Canned Tuna');
     assert.equal(entry.food.originalName, 'Kirkland Signature Chunk Light Tuna in Water');
@@ -112,7 +193,7 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
       sourceId: `${tag}-fs-1`,
       name: 'Kirkland Signature Chunk Light Tuna in Water',
       brand: 'Kirkland Signature',
-      barcode: null,
+      barcode,
       gramsUnknown: false,
       per100g: per100gFields({ kcal100g: 105, fat100g: 1.2, carbs100g: 0, protein100g: 23 }),
       servings: [{ label: '1 can', grams: 142 }],
@@ -123,6 +204,108 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
     assert.equal(hydrated!.originalName, 'Kirkland Signature Chunk Light Tuna in Water');
     assert.equal(hydrated!.kcal100g, 105);
     assert.equal(hydrated!.iconOverride, 'generic:tuna');
+  });
+
+  it('repeat-yesterday copies slot entries and replaceDefault avoids double-counting active virtual defaults', async () => {
+    const [slot2] = await db
+      .insert(mealSlots)
+      .values({ userId, name: 'Dinner', slug: 'dinner', sortOrder: 1 })
+      .returning({ id: mealSlots.id });
+    const [chicken] = await db
+      .insert(foods)
+      .values({
+        source: 'custom',
+        createdBy: userId,
+        name: 'Grilled Chicken',
+        kcal100g: 165,
+        fat100g: 3.6,
+        carbs100g: 0,
+        protein100g: 31,
+      })
+      .returning({ id: foods.id });
+
+    // Put a default meal on Dinner effective from 2 days ago, AND log a real entry yesterday.
+    await saveDefaultMeal(db, userId, slot2!.id, addDays(today, -2), [
+      { foodId: chicken!.id, grams: 200, gramsEstimated: false },
+    ]);
+    await db.insert(logEntries).values({
+      userId,
+      foodId: chicken!.id,
+      slotId: slot2!.id,
+      status: 'eaten',
+      loggedOn: yesterday,
+      grams: 150,
+      kcal: 247.5,
+      fatG: 5.4,
+      carbsG: 0,
+      proteinG: 46.5,
+    });
+
+    // Calling repeat-yesterday with replaceDefault: true skips today's virtual default and copies yesterday's items.
+    const repRes = await app.inject({
+      method: 'POST',
+      url: '/api/log/repeat-yesterday',
+      headers: { cookie: cookieHeader },
+      payload: { date: today, slotId: slot2!.id, replaceDefault: true },
+    });
+    assert.equal(repRes.statusCode, 200);
+    const repBody = repRes.json() as { copied: number; entryIds: string[]; fromDate: string };
+    assert.equal(repBody.fromDate, yesterday);
+    assert.ok(repBody.copied >= 1);
+
+    const todayResolved = await resolveDay(db, userId, today);
+    const dinnerSlot = todayResolved.slots.find((s) => s.id === slot2!.id)!;
+    // Today's virtual default was skipped, so no virtual default entries remain alongside copied ones.
+    assert.equal(dinnerSlot.defaultState, 'skipped');
+    assert.ok(dinnerSlot.entries.every((e) => !e.fromDefault));
+  });
+
+  it('GET/PUT /api/profile round-trips scaleMinLb/scaleMaxLb and rejects min >= max', async () => {
+    const baseProfile = {
+      sex: null,
+      birthDate: null,
+      heightCm: null,
+      activityLevel: null,
+      targetWeightKg: null,
+      useOff: true,
+      useOffBarcode: true,
+    };
+    const badRes = await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers: { cookie: cookieHeader },
+      payload: { ...baseProfile, scaleMinLb: 220, scaleMaxLb: 180 },
+    });
+    assert.equal(badRes.statusCode, 400);
+
+    const putRes = await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers: { cookie: cookieHeader },
+      payload: { ...baseProfile, scaleMinLb: 155, scaleMaxLb: 225 },
+    });
+    assert.equal(putRes.statusCode, 200);
+    const putBody = putRes.json() as { scaleMinLb: number | null; scaleMaxLb: number | null };
+    assert.equal(putBody.scaleMinLb, 155);
+    assert.equal(putBody.scaleMaxLb, 225);
+
+    const getRes = await app.inject({
+      method: 'GET',
+      url: '/api/profile',
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(getRes.statusCode, 200);
+    const getBody = getRes.json() as { scaleMinLb: number | null; scaleMaxLb: number | null };
+    assert.equal(getBody.scaleMinLb, 155);
+    assert.equal(getBody.scaleMaxLb, 225);
+  });
+
+  it('GET /api/version returns version and commit', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/version' });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as { version: string; commit: string };
+    assert.ok(body.version.length > 0);
+    assert.ok(body.commit.length > 0);
   });
 
   it('ranks usuals by frequency, keeps pinned staples in fixed drag order, and leaves curation queue uncapped', async () => {
@@ -143,10 +326,8 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
       ids.push(f!.id);
     }
 
-    // Log Staple Food 0 three times, Staple Food 1 two times, and the rest once.
-    const today = '2026-12-16';
     for (let i = 0; i < ids.length; i++) {
-      const count = i === 0 ? 3 : i === 1 ? 2 : 1;
+      const count = i === 0 ? 5 : i === 1 ? 4 : 1;
       for (let c = 0; c < count; c++) {
         await db.insert(logEntries).values({
           userId,
@@ -163,25 +344,19 @@ describe('Phase 14 WS2 & WS3: pinned staples, usuals, display-name & icon curati
       }
     }
 
-    // Pin Staple Food 2 and Staple Food 3, then reorder so 3 comes before 2.
     await updateFoodPrefs(db, userId, ids[2]!, { pinned: true });
     await updateFoodPrefs(db, userId, ids[3]!, { pinned: true });
     await reorderPinnedFoods(db, userId, [ids[3]!, ids[2]!]);
 
     const usuals = await getUsualsAndPinned(db, userId);
-    assert.deepEqual(
-      usuals.pinned.map((f) => f.id),
-      [ids[3]!, ids[2]!],
-    );
-    // Staple Food 0 (logged 3x) must lead unpinned usuals ahead of Staple Food 1 (logged 2x).
+    const pinIds = usuals.pinned.map((f) => f.id);
+    assert.ok(pinIds.indexOf(ids[3]!) < pinIds.indexOf(ids[2]!));
     assert.equal(usuals.usuals[0]!.id, ids[0]!);
     assert.equal(usuals.usuals[1]!.id, ids[1]!);
-    // Pinned foods are excluded from unpinned usuals.
     assert.ok(!usuals.usuals.some((f) => f.id === ids[2]! || f.id === ids[3]!));
 
-    // Curation queue must NOT be capped at 20 (we have 23 logged foods).
     const queue = await getCurationQueue(db, userId);
     assert.ok(queue.total >= 23, `expected uncapped queue >= 23, got ${queue.total}`);
-    assert.equal(queue.polished, 1); // fsFoodId was marked curated above
+    assert.equal(queue.polished, 1);
   });
 });

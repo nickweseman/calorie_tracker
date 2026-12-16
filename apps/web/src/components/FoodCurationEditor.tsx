@@ -30,11 +30,25 @@ export function FoodCurationEditor({
   const qc = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [displayName, setDisplayName] = useState(food.name);
-  const [pinned, setPinned] = useState(food.pinnedOrder !== null && food.pinnedOrder !== undefined);
-  const [selectedOverride, setSelectedOverride] = useState<string | null>(
-    food.iconOverride ?? null,
+  // Always hydrate authoritative food + prefs from GET /api/foods/:id so opening
+  // Customize from a barcode scan or stale list can NEVER wipe existing rename/pin/icon.
+  const freshFoodQuery = useQuery({
+    queryKey: ['food', food.id],
+    queryFn: () => api.food(food.id),
+    staleTime: 0,
+  });
+  const sourceFood = freshFoodQuery.data ?? food;
+
+  const [displayName, setDisplayName] = useState(sourceFood.name);
+  const [pinned, setPinned] = useState(
+    sourceFood.pinnedOrder !== null && sourceFood.pinnedOrder !== undefined,
   );
+  const [selectedOverride, setSelectedOverride] = useState<string | null>(
+    sourceFood.iconOverride ?? null,
+  );
+  const [dirtyName, setDirtyName] = useState(false);
+  const [dirtyPin, setDirtyPin] = useState(false);
+  const [dirtyIcon, setDirtyIcon] = useState(false);
   const [showAllGenerics, setShowAllGenerics] = useState(false);
   const [cacheBust, setCacheBust] = useState<number>(0);
 
@@ -46,17 +60,30 @@ export function FoodCurationEditor({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  // Reset form when switching to a different food.
   useEffect(() => {
     setDisplayName(food.name);
     setPinned(food.pinnedOrder !== null && food.pinnedOrder !== undefined);
     setSelectedOverride(food.iconOverride ?? null);
+    setDirtyName(false);
+    setDirtyPin(false);
+    setDirtyIcon(false);
     setShowAllGenerics(false);
     setCropSrc(null);
     setZoom(1);
     setOffsetX(0);
     setOffsetY(0);
     setUploadError(null);
-  }, [food.id, food.name, food.pinnedOrder, food.iconOverride]);
+  }, [food.id]);
+
+  // Sync authoritative server prefs when GET /api/foods/:id resolves (only for fields not yet edited).
+  useEffect(() => {
+    const f = freshFoodQuery.data;
+    if (!f || f.id !== food.id) return;
+    if (!dirtyName) setDisplayName(f.name);
+    if (!dirtyPin) setPinned(f.pinnedOrder !== null && f.pinnedOrder !== undefined);
+    if (!dirtyIcon) setSelectedOverride(f.iconOverride ?? null);
+  }, [freshFoodQuery.data, food.id, dirtyName, dirtyPin, dirtyIcon]);
 
   const candidates = useQuery({
     queryKey: keys.iconCandidates(food.id),
@@ -77,15 +104,21 @@ export function FoodCurationEditor({
   const savePrefs = useMutation({
     mutationFn: (opts: { curate?: boolean }) => {
       const trimmed = displayName.trim();
-      const origName = food.originalName ?? food.name;
-      const nextDisplayName =
-        trimmed && trimmed !== origName ? trimmed : null;
-      return api.updateFoodPrefs(food.id, {
-        displayName: nextDisplayName,
-        pinned,
-        iconOverride: selectedOverride,
-        ...(opts.curate ? { curated: true } : {}),
-      });
+      const origName = sourceFood.originalName ?? sourceFood.name;
+      const body: Parameters<typeof api.updateFoodPrefs>[1] = {};
+      if (dirtyName) {
+        body.displayName = trimmed && trimmed !== origName ? trimmed : null;
+      }
+      if (dirtyPin) {
+        body.pinned = pinned;
+      }
+      if (dirtyIcon) {
+        body.iconOverride = selectedOverride;
+      }
+      if (opts.curate) {
+        body.curated = true;
+      }
+      return api.updateFoodPrefs(food.id, body);
     },
     onSuccess: (updated, opts) => {
       setCacheBust(Date.now());
@@ -144,6 +177,7 @@ export function FoodCurationEditor({
       const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
       await api.uploadFoodPhoto(food.id, dataUrl);
       setSelectedOverride('photo');
+      setDirtyIcon(true);
       setCacheBust(Date.now());
       setCropSrc(null);
       invalidateAll();
@@ -154,7 +188,7 @@ export function FoodCurationEditor({
     }
   };
 
-  const originalName = food.originalName ?? food.name;
+  const originalName = sourceFood.originalName ?? sourceFood.name;
   const isRenamed = displayName.trim() !== '' && displayName.trim() !== originalName;
 
   return (
@@ -186,7 +220,10 @@ export function FoodCurationEditor({
         </div>
         <button
           type="button"
-          onClick={() => setPinned((p) => !p)}
+          onClick={() => {
+            setDirtyPin(true);
+            setPinned((p) => !p);
+          }}
           aria-pressed={pinned}
           className={`min-h-9 shrink-0 rounded-full border px-3 text-[12px] font-medium ${
             pinned
@@ -210,7 +247,10 @@ export function FoodCurationEditor({
           {isRenamed && (
             <button
               type="button"
-              onClick={() => setDisplayName(originalName)}
+              onClick={() => {
+                setDirtyName(true);
+                setDisplayName(originalName);
+              }}
               className="text-accent text-[12px] underline underline-offset-4"
             >
               Revert to original
@@ -221,7 +261,10 @@ export function FoodCurationEditor({
           id={`display-name-${food.id}`}
           label=""
           value={displayName}
-          onChange={(e) => setDisplayName(e.target.value)}
+          onChange={(e) => {
+            setDirtyName(true);
+            setDisplayName(e.target.value);
+          }}
           placeholder={originalName}
           maxLength={120}
           autoSelect={false}
@@ -257,7 +300,7 @@ export function FoodCurationEditor({
               <span className="text-muted w-12">Zoom</span>
               <input
                 type="range"
-                min={1}
+                min={0.5}
                 max={2.5}
                 step={0.05}
                 value={zoom}
@@ -338,7 +381,10 @@ export function FoodCurationEditor({
             {selectedOverride !== null && (
               <button
                 type="button"
-                onClick={() => setSelectedOverride(null)}
+                onClick={() => {
+                  setDirtyIcon(true);
+                  setSelectedOverride(null);
+                }}
                 className="text-muted underline underline-offset-4"
               >
                 Auto
@@ -359,7 +405,10 @@ export function FoodCurationEditor({
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => setSelectedOverride(c.iconOverride)}
+                  onClick={() => {
+                    setDirtyIcon(true);
+                    setSelectedOverride(c.iconOverride);
+                  }}
                   className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition-colors ${
                     active
                       ? 'border-accent bg-accent-soft'
@@ -404,7 +453,10 @@ export function FoodCurationEditor({
                 <button
                   key={g.slug}
                   type="button"
-                  onClick={() => setSelectedOverride(code)}
+                  onClick={() => {
+                    setDirtyIcon(true);
+                    setSelectedOverride(code);
+                  }}
                   className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-center ${
                     active ? 'border-accent bg-accent-soft' : 'border-transparent'
                   }`}

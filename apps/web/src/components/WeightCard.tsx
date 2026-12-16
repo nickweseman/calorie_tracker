@@ -411,7 +411,7 @@ function WeightHistoryList({
             </ErrorNote>
           )}
           <p className="text-faint text-[11px]">
-            Charts and averages use the lowest authoritative weigh-in of each day
+            Charts and averages use the lowest weigh-in of each day
             (Canonical). Deleting it promotes the next-lowest reading on that day.
           </p>
           <ul className="divide-line max-h-72 divide-y overflow-y-auto text-xs">

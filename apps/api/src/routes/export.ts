@@ -33,6 +33,7 @@ import {
   weights,
 } from '../db/schema.ts';
 import { daySummariesWithDefaults } from '../lib/planning.ts';
+import { pickCanonicalWeights } from '../lib/weights.ts';
 
 /** Every nutrient column of an entry, in canonical order (net carbs last). */
 const entryNutrients = Object.fromEntries(
@@ -430,7 +431,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         const [summaries, weightRows, noteRows] = await Promise.all([
           daySummariesWithDefaults(db, user.id, rangeFrom, rangeTo),
           db
-            .select({ measuredOn: weights.measuredOn, weightKg: weights.weightKg })
+            .select()
             .from(weights)
             .where(
               and(
@@ -451,7 +452,8 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             ),
         ]);
 
-        const weightByDate = new Map(weightRows.map((w) => [w.measuredOn, w.weightKg]));
+        const canonicalWeights = pickCanonicalWeights(weightRows);
+        const weightByDate = new Map(canonicalWeights.map((w) => [w.measuredOn, w.weightKg]));
         const noteByDate = new Map(noteRows.map((n) => [n.date, n.note]));
 
         const headers = [

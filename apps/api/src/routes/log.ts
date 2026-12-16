@@ -436,7 +436,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     async (req, reply) => {
       const user = await requireUser(req);
       return withIdempotency(db, user.id, req, reply, async () => {
-        const { date, slotId } = req.body;
+        const { date, slotId, replaceDefault } = req.body;
         const fromDate = addDays(date, -1);
         const [slot] = await db
           .select()
@@ -447,15 +447,20 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
         const prevDay = await resolveDay(db, user.id, fromDate);
         const prevSlot = prevDay.slots.find((s) => s.id === slotId);
-        // Copy real logged items (skip virtual defaults if target day already has the default active).
+        // Copy real logged items; skip virtual defaults when target day already has the
+        // same default active (unless replaceDefault is explicitly requested).
         const curDay = await resolveDay(db, user.id, date);
         const curSlot = curDay.slots.find((s) => s.id === slotId);
-        const skipVirtualDefaults = curSlot?.defaultState === 'active';
+        const skipVirtualDefaults = curSlot?.defaultState === 'active' && !replaceDefault;
         const sourceEntries = (prevSlot?.entries ?? []).filter(
           (e) => !(skipVirtualDefaults && e.fromDefault),
         );
         if (sourceEntries.length === 0) {
           return { body: { copied: 0, entryIds: [], fromDate } };
+        }
+
+        if (replaceDefault && curSlot?.defaultState === 'active') {
+          await setDefaultOverride(db, user.id, slotId, date, 'skip');
         }
 
         const foodIds = [...new Set(sourceEntries.map((e) => e.food.id))];

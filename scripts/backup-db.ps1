@@ -56,7 +56,7 @@ if (-not (Test-Path $pgDump)) {
 }
 if (-not (Test-Path $pgRestore)) {
     $cmd = Get-Command pg_restore -ErrorAction SilentlyContinue
-    if ($cmd) { $pgRestore = $cmd.Source } else { $pgRestore = $null }
+    if ($cmd) { $pgRestore = $cmd.Source } else { Write-Log "ERROR: pg_restore not found; cannot verify backup archive"; exit 1 }
 }
 
 $stamp    = Get-Date -Format 'yyyy-MM-dd-HHmmss'
@@ -93,7 +93,8 @@ try {
         -NoNewWindow -RedirectStandardError $errFile -Wait -PassThru
 
     if ($proc.ExitCode -ne 0) {
-        $errText = if (Test-Path $errFile) { (Get-Content -Path $errFile -Raw).Trim() } else { '' }
+        $rawErr = if (Test-Path $errFile) { Get-Content -Path $errFile -Raw } else { '' }
+        $errText = if ($rawErr) { $rawErr.Trim() } else { '' }
         Remove-Item -Path $tmpFile, $errFile -Force -ErrorAction SilentlyContinue
         Write-Log "ERROR: pg_dump failed (exit $($proc.ExitCode)): $errText"
         exit $proc.ExitCode
@@ -115,7 +116,8 @@ try {
             -ArgumentList @('--list', $tmpFile) `
             -NoNewWindow -RedirectStandardOutput $vOut -RedirectStandardError $vErr -Wait -PassThru
         $tocLines = if (Test-Path $vOut) { (Get-Content -Path $vOut).Count } else { 0 }
-        $vErrText = if (Test-Path $vErr) { (Get-Content -Path $vErr -Raw).Trim() } else { '' }
+        $rawVErr = if (Test-Path $vErr) { Get-Content -Path $vErr -Raw } else { '' }
+        $vErrText = if ($rawVErr) { $rawVErr.Trim() } else { '' }
         Remove-Item -Path $vOut, $vErr -Force -ErrorAction SilentlyContinue
         if ($vProc.ExitCode -ne 0 -or $tocLines -lt 5) {
             Remove-Item -Path $tmpFile -Force -ErrorAction SilentlyContinue

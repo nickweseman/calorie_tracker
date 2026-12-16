@@ -94,25 +94,19 @@ export function toWeightEntry(row: WeightRow, isCanonical?: boolean): WeightEntr
 
 /**
  * Pick the canonical weigh-in for each calendar day:
- *  1. Prefer authoritative origins (scale / web / assistant / api) over imported (apple_health / vesync).
- *  2. Within the winning tier, pick the LOWEST weightKg of the day.
- *  3. Tie-break among equal lowest readings: earliest measuredAt, then createdAt, then id.
+ *  1. Literal LOWEST weightKg of the day across ALL origins (scale, web, assistant,
+ *     api, apple_health, vesync).
+ *  2. Tie-break among equal lowest readings: earliest measuredAt, then createdAt, then id.
  * Returned sorted ascending by measuredOn.
  */
 export function pickCanonicalWeights<
-  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt' | 'weightKg'>,
+  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'createdAt' | 'weightKg'>,
 >(rows: readonly T[]): T[] {
   const byDate = new Map<string, T>();
   for (const row of rows) {
     const cur = byDate.get(row.measuredOn);
     if (!cur) {
       byDate.set(row.measuredOn, row);
-      continue;
-    }
-    const rowAuth = !IMPORTED_WEIGHT_ORIGINS.has(row.origin);
-    const curAuth = !IMPORTED_WEIGHT_ORIGINS.has(cur.origin);
-    if (rowAuth !== curAuth) {
-      if (rowAuth) byDate.set(row.measuredOn, row);
       continue;
     }
     const wDiff = row.weightKg - cur.weightKg;
@@ -134,7 +128,7 @@ export function pickCanonicalWeights<
 }
 
 export function canonicalWeightIds<
-  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt' | 'weightKg'>,
+  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'createdAt' | 'weightKg'>,
 >(rows: readonly T[]): Set<string> {
   return new Set(pickCanonicalWeights(rows).map((r) => r.id));
 }
@@ -142,7 +136,7 @@ export function canonicalWeightIds<
 /**
  * Append a body weight reading (stored in kg, returned in both lb and kg).
  * Multiple readings per day are preserved; charts and trends read the canonical
- * (lowest authoritative) reading per day.
+ * (lowest) reading per day.
  */
 export async function upsertWeight(
   db: Database,

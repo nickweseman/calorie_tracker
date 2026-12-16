@@ -12,7 +12,9 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
 import type { Database } from './db/client.ts';
 import type { Env } from './env.ts';
@@ -53,6 +55,38 @@ export interface AppDeps {
   labelReader?: LabelReader | null;
   /** Vision API whole-meal photo scanner; null or absent when neither Gemini nor Anthropic key is set. */
   mealPhotoReader?: MealPhotoReader | null;
+}
+
+let cachedVersion: { version: string; commit: string } | null = null;
+
+export function getServerVersion(): { version: string; commit: string } {
+  if (cachedVersion) return cachedVersion;
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+  let version = process.env.npm_package_version ?? '1.0.0';
+  let commit = 'unknown';
+  try {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    if (pkg.version) version = pkg.version;
+  } catch {
+    // ignore
+  }
+  try {
+    const head = readFileSync(join(repoRoot, '.git', 'HEAD'), 'utf8').trim();
+    if (head.startsWith('ref:')) {
+      const refPath = join(repoRoot, '.git', head.slice(4).trim());
+      if (existsSync(refPath)) {
+        commit = readFileSync(refPath, 'utf8').trim().slice(0, 7);
+      }
+    } else if (head.length >= 7) {
+      commit = head.slice(0, 7);
+    }
+  } catch {
+    // ignore
+  }
+  cachedVersion = { version, commit };
+  return cachedVersion;
 }
 
 /** 401 unless a valid session cookie resolved to a user. */
@@ -125,6 +159,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.status(503).send({ ok: false, db: 'error' });
     }
   });
+
+  app.get('/api/version', async () => getServerVersion());
 
   await app.register(authRoutes, { prefix: '/api/auth', ...deps });
   await app.register(foodRoutes, { prefix: '/api/foods', ...deps });

@@ -89,20 +89,36 @@ if ($cf -and $cf.Status -ne 'Running') {
 }
 
 if ($healthy -and $publicUrl) {
-    try {
-        $pubResp = Invoke-RestMethod -Uri "$publicUrl/api/health" -TimeoutSec 8
-        if ($pubResp.ok -ne $true) {
-            Write-WatchdogLog "Public health probe ($publicUrl/api/health) returned non-ok"
+    $pubOk = $false
+    for ($p = 0; $p -lt 2; $p++) {
+        try {
+            $pubResp = Invoke-RestMethod -Uri "$publicUrl/api/health" -TimeoutSec 8
+            if ($pubResp.ok -eq $true) { $pubOk = $true; break }
+        } catch {
+            if ($p -eq 0) { Start-Sleep -Seconds 3 }
         }
-    } catch {
-        Write-WatchdogLog "Public health probe ($publicUrl/api/health) failed while local server is healthy: $($_.Exception.Message)"
+    }
+    if (-not $pubOk) {
+        Write-WatchdogLog "Public health probe ($publicUrl/api/health) failed twice while local server is healthy; restarting cloudflared"
+        try {
+            Restart-Service -Name 'cloudflared' -Force
+        } catch {
+            Write-WatchdogLog "Failed to restart cloudflared: $_"
+        }
     }
 }
 
 # 4. Ensure BodyTracker-ScaleListener is running and its heartbeat is fresh
+#    (respect stopped_restart_cap so watchdog doesn't defeat the hourly cap)
 try {
+    $hbStatus = $null
+    if (Test-Path $heartbeatFile) {
+        try { $hbStatus = (Get-Content $heartbeatFile -Raw | ConvertFrom-Json).status } catch {}
+    }
     $scaleTask = Get-ScheduledTask -TaskName 'BodyTracker-ScaleListener' -ErrorAction SilentlyContinue
-    if ($scaleTask -and $scaleTask.State -eq 'Ready') {
+    if ($hbStatus -eq 'stopped_restart_cap') {
+        Write-WatchdogLog "BodyTracker-ScaleListener is halted at restart cap; manual check required (not restarting)"
+    } elseif ($scaleTask -and $scaleTask.State -eq 'Ready') {
         Write-WatchdogLog "BodyTracker-ScaleListener is Ready (not running); starting it"
         Start-ScheduledTask -TaskName 'BodyTracker-ScaleListener'
     } elseif ($scaleTask -and $scaleTask.State -eq 'Running' -and (Test-Path $heartbeatFile)) {
@@ -116,11 +132,13 @@ try {
     Write-WatchdogLog "Failed to check/start BodyTracker-ScaleListener: $_"
 }
 
-# 5. Surface stale backups (>36 hours) in watchdog log
+# 5. Surface missing or stale backups (>36 hours) in watchdog log
 if (Test-Path $backupsDir) {
     $latestDump = Get-ChildItem -Path $backupsDir -Filter 'calories-*.dump' -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($latestDump) {
+    if (-not $latestDump) {
+        Write-WatchdogLog "WARNING: zero backups found in $backupsDir"
+    } else {
         $ageHours = ((Get-Date) - $latestDump.LastWriteTime).TotalHours
         if ($ageHours -gt 36) {
             Write-WatchdogLog ("WARNING: newest backup ($($latestDump.Name)) is {0:N1} hours old (>36h)" -f $ageHours)

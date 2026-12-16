@@ -128,6 +128,10 @@ export function BarcodeScanner({
   const [queue, setQueue] = useState<ContinuousHit[]>(() =>
     allowContinuous ? loadPersistedQueue() : [],
   );
+  // Seed hitSeq above any restored queue IDs so new scans never collide with restored items.
+  if (hitSeq.current === 0 && queue.length > 0) {
+    hitSeq.current = Math.max(...queue.map((h) => h.id));
+  }
   const [continuous, setContinuous] = useState(
     () => allowContinuous && loadPersistedQueue().length > 0,
   );
