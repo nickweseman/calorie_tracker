@@ -27,6 +27,11 @@ import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AppleHealthCard } from '../components/AppleHealthCard.tsx';
 import {
+  setFatSecretLiveAttribution,
+  SourceCredit,
+  useFatSecretLiveAttribution,
+} from '../components/SourceCredit.tsx';
+import {
   Button,
   Card,
   Disclosure,
@@ -392,6 +397,7 @@ function FoodSourcesCard() {
   const useUsda = profile.data?.useUsda ?? true;
   const useFatsecret = profile.data?.useFatsecret ?? true;
   const avoidAllergens = profile.data?.avoidAllergens ?? [];
+  const liveAttribution = useFatSecretLiveAttribution();
   const fsStatus = useQuery({
     queryKey: keys.fatsecretStatus,
     queryFn: api.fatsecretStatus,
@@ -478,6 +484,14 @@ function FoodSourcesCard() {
           {fsStatus.data.lastError && (
             <p className="text-danger text-[11px]">{fsStatus.data.lastError}</p>
           )}
+          <div className="border-line mt-2 border-t pt-2">
+            <Toggle
+              label="Live FatSecret attribution"
+              hint="Off in dev mode (hides FatSecret attribution on search, Today, Foods, and Login until finished/live). Turn on before going live or demoing."
+              checked={liveAttribution}
+              onChange={(next) => setFatSecretLiveAttribution(next)}
+            />
+          </div>
         </div>
       )}
 
@@ -510,34 +524,27 @@ function FoodSourcesCard() {
         </div>
       </div>
 
-      <p className="text-faint mt-3 text-[11px]">
-        <a
-          href="https://www.fatsecret.com"
-          target="_blank"
-          rel="noreferrer noopener"
-          className="underline underline-offset-2"
-        >
-          Powered by fatsecret
-        </a>
-        {' · '}
+      <div className="mt-3 flex flex-wrap items-center gap-x-2 text-[11px]">
+        <SourceCredit source="fatsecret" force />
+        <span className="text-faint">·</span>
         <a
           href="https://fdc.nal.usda.gov/"
           target="_blank"
           rel="noreferrer noopener"
-          className="underline underline-offset-2"
+          className="text-faint underline underline-offset-2"
         >
           USDA FoodData Central
         </a>
-        {' · '}
+        <span className="text-faint">·</span>
         <a
           href="https://world.openfoodfacts.org/"
           target="_blank"
           rel="noreferrer noopener"
-          className="underline underline-offset-2"
+          className="text-faint underline underline-offset-2"
         >
           Open Food Facts
         </a>
-      </p>
+      </div>
       {save.error instanceof ApiError && (
         <p className="mt-3">
           <ErrorNote>{save.error.message}</ErrorNote>
