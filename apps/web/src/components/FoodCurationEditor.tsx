@@ -15,12 +15,16 @@ import { GuidedCropEditor } from './GuidedCropEditor.tsx';
 import { PhotoCaptureModal } from './PhotoCaptureModal.tsx';
 import { Button, ErrorNote, Field } from './ui.tsx';
 
-function sourceBadgeLabel(source: IconCandidate['source']): string {
+function sourceBadgeLabel(source: IconCandidate['source'], label?: string): string {
   switch (source) {
     case 'uploaded':
       return 'Saved';
     case 'walmart':
       return 'Walmart';
+    case 'retailer': {
+      const prefix = label?.split(' · ')[0]?.trim();
+      return prefix || 'Retailer';
+    }
     case 'fatsecret':
     case 'fatsecret_sibling':
       return 'FatSecret';
@@ -131,6 +135,7 @@ export function FoodCurationEditor({
   const [fileError, setFileError] = useState<string | null>(null);
 
   const [showAllGenerics, setShowAllGenerics] = useState(false);
+  const [brokenCandidateIds, setBrokenCandidateIds] = useState<Set<string>>(() => new Set());
   const [genericQuery, setGenericQuery] = useState('');
   const [genericCategory, setGenericCategory] = useState<'all' | GenericIconCategory>('all');
   const [cacheBust, setCacheBust] = useState<number>(0);
@@ -148,6 +153,7 @@ export function FoodCurationEditor({
     setCropSession(null);
     setFileError(null);
     setShowAllGenerics(false);
+    setBrokenCandidateIds(new Set());
     setGenericQuery('');
     setGenericCategory('all');
   }, [food.id]);
@@ -475,7 +481,9 @@ export function FoodCurationEditor({
 
         {rankedCandidates.length > 0 && (
           <div className="grid grid-cols-3 gap-2">
-            {rankedCandidates.map((c) => {
+            {rankedCandidates
+              .filter((c) => c.isCurrent || !brokenCandidateIds.has(c.id))
+              .map((c) => {
               const active =
                 selectedOverride === c.iconOverride ||
                 (selectedOverride === null && Boolean(c.isCurrent));
@@ -513,6 +521,16 @@ export function FoodCurationEditor({
                         }
                         alt={c.label}
                         loading="lazy"
+                        onError={() => {
+                          if (!c.isCurrent && c.source !== 'generic' && c.source !== 'uploaded') {
+                            setBrokenCandidateIds((prev) => {
+                              if (prev.has(c.id)) return prev;
+                              const next = new Set(prev);
+                              next.add(c.id);
+                              return next;
+                            });
+                          }
+                        }}
                         className="size-full object-contain"
                       />
                     </span>
@@ -522,7 +540,7 @@ export function FoodCurationEditor({
                   </button>
                   <div className="flex flex-wrap items-center justify-center gap-1">
                     <span className="bg-card border-line text-faint rounded-full border px-1.5 py-0.5 text-[9px] leading-none font-medium">
-                      {sourceBadgeLabel(c.source)}
+                      {sourceBadgeLabel(c.source, c.label)}
                     </span>
                     {c.warning && (
                       <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">

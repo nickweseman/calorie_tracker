@@ -843,3 +843,31 @@ export const idempotencyKeys = pgTable(
     index('idempotency_keys_created_idx').on(t.createdAt),
   ],
 );
+
+export interface StoredPackshotCandidate {
+  url: string;
+  matchedName: string;
+  byUpc: boolean;
+  isWalmart: boolean;
+  sourceLabel: string;
+}
+
+/**
+ * Long-term server-side cache for UPCitemdb / Walmart pack-shot candidates
+ * (Phase 15 follow-up, Nick approved 2026-12-16).
+ *
+ * Successful hits are cached long-term (30 days) per food/barcode so Polish
+ * opens instantly and trial API volume stays tiny; empty/failed lookups expire
+ * quickly (5 minutes) so retries happen automatically.
+ */
+export const packshotCache = pgTable(
+  'packshot_cache',
+  {
+    cacheKey: text('cache_key').primaryKey(),
+    candidates: jsonb('candidates').$type<StoredPackshotCandidate[]>().notNull().default([]),
+    isHit: boolean('is_hit').notNull().default(false),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('packshot_cache_expires_idx').on(t.expiresAt)],
+);

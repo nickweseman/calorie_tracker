@@ -18,6 +18,28 @@ const ALLOWED_HOST_SUFFIXES = [
   'fatsecret.com',
   'ftscrt.com',
   'walmartimages.com',
+  // Common US retail & manufacturer product-image CDNs surfaced by UPCitemdb
+  'scene7.com',
+  'media-amazon.com',
+  'ssl-images-amazon.com',
+  'images-amazon.com',
+  'kroger.com',
+  'albertsons-media.com',
+  'drugstore.com',
+  'walgreens.com',
+  'heb.com',
+  'meijer.com',
+  'costco.com',
+  'costcobusinessdelivery.com',
+  'samsclub.com',
+  'publix.com',
+  'target.com',
+  'cvs.com',
+  'syndigo.com',
+  '1worldsync.com',
+  'salsify.com',
+  'ebayimg.com',
+  'gstatic.com',
 ] as const;
 
 const ALLOWED_EXACT_HOSTS = new Set<string>([
@@ -26,6 +48,45 @@ const ALLOWED_EXACT_HOSTS = new Set<string>([
 
 const ALLOWED_RASTER_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_REDIRECTS = 3;
+const MAX_TRUSTED_CANDIDATE_URLS = 4_000;
+
+/**
+ * Exact HTTPS image URLs discovered by server-side UPCitemdb lookups.
+ * Allows icon-proxy / candidate caching to fetch verified retailer/manufacturer
+ * pack shots even when hosted on a brand's own CDN, while still enforcing
+ * HTTPS-only, public-DNS check, redirect validation, byte cap, and raster-only MIME.
+ */
+const trustedCandidateUrls = new Set<string>();
+
+export function registerTrustedImageUrl(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return;
+    if (net.isIP(parsed.hostname.toLowerCase())) return;
+    const normalized = parsed.toString();
+    trustedCandidateUrls.delete(normalized);
+    trustedCandidateUrls.add(normalized);
+    while (trustedCandidateUrls.size > MAX_TRUSTED_CANDIDATE_URLS) {
+      const oldest = trustedCandidateUrls.values().next().value;
+      if (oldest === undefined) break;
+      trustedCandidateUrls.delete(oldest);
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+}
+
+export function isTrustedImageUrl(rawUrl: string): boolean {
+  try {
+    return trustedCandidateUrls.has(new URL(rawUrl.trim()).toString());
+  } catch {
+    return false;
+  }
+}
+
+export function resetTrustedImageUrls(): void {
+  trustedCandidateUrls.clear();
+}
 
 export class UnsafeImageUrlError extends Error {
   readonly statusCode: number;
@@ -76,6 +137,7 @@ async function validateUrlAndDns(
   rawUrl: string,
   lookupImpl: typeof dns.lookup,
   skipDns: boolean,
+  trustedHost?: string | null,
 ): Promise<URL> {
   let parsed: URL;
   try {
@@ -93,7 +155,9 @@ async function validateUrlAndDns(
   if (net.isIP(host)) {
     throw new UnsafeImageUrlError('Direct IP image URLs are not allowed.', 400);
   }
-  if (!isAllowedImageHost(host)) {
+  const allowedByTrust =
+    isTrustedImageUrl(parsed.toString()) || (Boolean(trustedHost) && host === trustedHost);
+  if (!isAllowedImageHost(host) && !allowedByTrust) {
     throw new UnsafeImageUrlError(`Host "${host}" is not an allowed food-image source.`, 400);
   }
   if (!skipDns) {
@@ -176,8 +240,12 @@ export async function fetchSafeRemoteImage(
   const skipDns = Boolean(opts?.skipDnsForTest);
 
   let currentUrl = rawUrl.trim();
+  let trustedOriginHost: string | null = null;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const parsed = await validateUrlAndDns(currentUrl, lookupImpl, skipDns);
+    const parsed = await validateUrlAndDns(currentUrl, lookupImpl, skipDns, trustedOriginHost);
+    if (hop === 0 && isTrustedImageUrl(parsed.toString())) {
+      trustedOriginHost = parsed.hostname.toLowerCase();
+    }
     const res = await fetchImpl(parsed.toString(), {
       headers: { 'User-Agent': ua, Accept: 'image/webp,image/png,image/jpeg,*/*;q=0.1' },
       redirect: 'manual',

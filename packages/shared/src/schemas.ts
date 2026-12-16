@@ -963,6 +963,7 @@ export const iconCandidateSchema = z.object({
     'fatsecret',
     'fatsecret_sibling',
     'walmart',
+    'retailer',
     'off_upc',
     'off_search',
     'generic',

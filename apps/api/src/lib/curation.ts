@@ -14,7 +14,7 @@ import {
 import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 type Executor = Database | Parameters<Parameters<Database['transaction']>[0]>[0];
-import { foodPhotos, foods, userFoodPrefs } from '../db/schema.ts';
+import { foodBarcodes, foodPhotos, foods, userFoodPrefs } from '../db/schema.ts';
 import { TtlCache } from './external.ts';
 import type { FatSecretClient } from './fatsecret.ts';
 import { forPicking, recentFoods, visibleTo } from './foods.ts';
@@ -24,7 +24,11 @@ import {
   hammingDistance,
   type PhotoHeuristics,
 } from './photoNormalize.ts';
-import { fetchWalmartImages } from './walmart.ts';
+import {
+  createDbPackshotCacheStore,
+  fetchWalmartImages,
+  type PackshotCacheStore,
+} from './walmart.ts';
 
 export type FoodPrefRow = typeof userFoodPrefs.$inferSelect;
 
@@ -337,6 +341,7 @@ function normalizeUrlKey(url: string): string {
 function sourceShortTag(source: IconCandidate['source']): string | null {
   if (source === 'fatsecret' || source === 'fatsecret_sibling') return 'FatSecret';
   if (source === 'walmart') return 'Walmart';
+  if (source === 'retailer') return 'Retailer';
   if (source === 'off_upc' || source === 'off_search') return 'OFF';
   return null;
 }
@@ -383,6 +388,7 @@ export interface BuildIconCandidatesInput {
   } | null;
   fatsecret?: Pick<FatSecretClient, 'search'> | null;
   fetchImpl?: typeof fetch;
+  packshotCacheStore?: PackshotCacheStore | null;
   analyzePhoto?: (buf: Buffer) => Promise<PhotoHeuristics>;
 }
 
@@ -484,6 +490,7 @@ export async function buildIconCandidates(
     fetchWalmartImages(
       { barcode: food.barcode, name: food.name, brand: food.brand },
       fetchImpl,
+      input.packshotCacheStore ?? null,
     ).catch(() => []),
     food.barcode
       ? fetchOffImagesByBarcode(food.barcode, 'BodyTracker/1.0', fetchImpl).catch(() => [])
@@ -493,17 +500,19 @@ export async function buildIconCandidates(
     ),
   ]);
 
-  // 3a. Walmart pack shots
+  // 3a. Walmart & UPCitemdb retailer pack shots (Walmart CDN 400px white-bg ranked first)
   walmartHits.forEach((hit, i) => {
+    const isWalmart = hit.isWalmart;
+    const sourceLabel = isWalmart ? 'Walmart' : hit.sourceLabel || 'UPCitemdb';
     pushPhoto({
-      id: `walmart_${i}`,
-      source: 'walmart',
-      label: `Walmart · ${hit.matchedName}`,
+      id: isWalmart ? `walmart_${i}` : `retailer_${i}`,
+      source: isWalmart ? 'walmart' : 'retailer',
+      label: `${sourceLabel} · ${hit.matchedName}`,
       matchedName: hit.matchedName,
       url: hit.url,
       iconOverride: `url:${hit.url}`,
       croppable: true,
-      sourceBias: hit.byUpc ? 18 : 14,
+      sourceBias: isWalmart ? (hit.byUpc ? 18 : 14) : hit.byUpc ? 11 : 7,
       ...(hit.byUpc ? {} : { warning: 'Name match — verify product' }),
     });
   });
@@ -557,21 +566,32 @@ export async function buildIconCandidates(
 
   // 4. Analyze heuristics + dHash in bounded concurrency (6) so we can dedupe visually identical
   //    images (e.g. Current cached photo vs FatSecret photo) and rank clean pack shots first.
+  const dropBroken = new Set<string>();
   const CONCURRENCY = 6;
   let cursor = 0;
   async function analyzeWorker() {
     while (cursor < rawPhotos.length) {
       const item = rawPhotos[cursor++]!;
       try {
-        const buf =
-          item.buffer ?? (await fetchImageBufferForAnalysis(item.url, fetchImpl));
-        if (buf) {
-          item.heuristics = await analyze(buf);
+        if (item.buffer) {
+          item.heuristics = await analyze(item.buffer);
         } else {
-          item.heuristics = null;
+          const buf = await fetchImageBufferForAnalysis(item.url, fetchImpl);
+          if (buf) {
+            item.heuristics = await analyze(buf);
+          } else {
+            item.heuristics = null;
+            // Drop dead/403/404/non-image remote candidates so Polish never shows broken "?" tiles
+            if (/^https?:\/\//i.test(item.url)) {
+              dropBroken.add(item.id);
+            }
+          }
         }
       } catch {
         item.heuristics = null;
+        if (!item.buffer && /^https?:\/\//i.test(item.url)) {
+          dropBroken.add(item.id);
+        }
       }
     }
   }
@@ -579,10 +599,12 @@ export async function buildIconCandidates(
     Array.from({ length: Math.min(CONCURRENCY, rawPhotos.length) }, analyzeWorker),
   );
 
+  const livePhotos = rawPhotos.filter((c) => !dropBroken.has(c.id));
+
   // 5. Perceptual-hash deduplication: collapse near-identical images (Hamming distance <= 6).
   //    Keep the BEST candidate (higher score), while preserving 'uploaded' (Current) identity.
   const dedupedPhotos: InternalCandidate[] = [];
-  for (const cand of rawPhotos) {
+  for (const cand of livePhotos) {
     const h = cand.heuristics?.dHash;
     let dupIdx = -1;
     if (h !== undefined) {
@@ -736,7 +758,7 @@ export async function getIconCandidates(
   const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
   if (!food) return null;
 
-  const [prefRows, photoRows] = await Promise.all([
+  const [prefRows, photoRows, barcodeRows] = await Promise.all([
     db
       .select()
       .from(userFoodPrefs)
@@ -752,13 +774,22 @@ export async function getIconCandidates(
       .from(foodPhotos)
       .where(eq(foodPhotos.foodId, foodId))
       .limit(1),
+    food.barcode?.trim()
+      ? Promise.resolve([])
+      : db
+          .select({ barcode: foodBarcodes.barcode })
+          .from(foodBarcodes)
+          .where(eq(foodBarcodes.foodId, foodId))
+          .orderBy(asc(foodBarcodes.createdAt))
+          .limit(1),
   ]);
 
   const pref = prefRows[0];
   const photoRow = photoRows[0];
+  const effectiveBarcode = food.barcode?.trim() || barcodeRows[0]?.barcode?.trim() || null;
 
   const result = await buildIconCandidates({
-    food,
+    food: { ...food, barcode: effectiveBarcode },
     currentOverride: pref?.iconOverride ?? null,
     storedPhoto: photoRow
       ? {
@@ -769,6 +800,7 @@ export async function getIconCandidates(
       : null,
     fatsecret: opts?.fatsecret ?? null,
     fetchImpl: opts?.fetchImpl,
+    packshotCacheStore: opts?.fetchImpl ? null : createDbPackshotCacheStore(db),
   });
 
   if (!opts?.fetchImpl) {

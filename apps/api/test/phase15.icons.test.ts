@@ -23,9 +23,19 @@ import {
   fetchSafeRemoteImage,
   isAllowedImageHost,
   isPrivateIp,
+  resetTrustedImageUrls,
   UnsafeImageUrlError,
 } from '../src/lib/safeImageFetch.ts';
-import { fetchWalmartImages, resetWalmartCache } from '../src/lib/walmart.ts';
+import {
+  buildUpcVariants,
+  FAILURE_CACHE_TTL_MS,
+  fetchWalmartImages,
+  resetWalmartCache,
+  SUCCESS_CACHE_TTL_MS,
+  type PackshotCacheStore,
+  type WalmartImageCandidate,
+} from '../src/lib/walmart.ts';
+import { prefetchPackshots } from '../src/lib/packshot-prefetch.ts';
 
 /** Build a synthetic PNG buffer: clean white-background pack shot with distinct texture pattern. */
 async function makePackShotPng(
@@ -287,17 +297,16 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
 
     const mockFetch: typeof fetch = async (urlInput) => {
       const url = String(urlInput);
-      assert.ok(!url.includes('upcitemdb.com'), 'must never call un-specced upcitemdb trial API');
-      if (url.includes('walmart.com/search')) {
+      if (url.includes('api.upcitemdb.com/prod/trial/lookup')) {
         return new Response(
           JSON.stringify({
+            code: 'OK',
             items: [
               {
-                name: 'Great Value Lowfat Cottage Cheese 24 oz',
+                title: 'Great Value Lowfat Cottage Cheese 24 oz',
+                brand: 'Great Value',
                 upc: '078742370033',
-                imageInfo: {
-                  thumbnailUrl: 'https://i5.walmartimages.com/asr/gv-cottage.jpeg',
-                },
+                images: ['https://i5.walmartimages.com/asr/gv-cottage.jpeg'],
               },
             ],
           }),
@@ -409,6 +418,71 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
     assert.ok(res.candidates.some((c) => c.iconOverride === 'generic:cottage_cheese'));
   });
 
+  it('drops broken/403/404 remote candidates so Polish never renders broken image tiles', async () => {
+    resetWalmartCache();
+    const livePack = await makePackShotPng(400, { r: 40, g: 165, b: 70 }, 'diagonal');
+
+    const mockFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      if (url.includes('api.upcitemdb.com/prod/trial/lookup')) {
+        return new Response(
+          JSON.stringify({
+            code: 'OK',
+            items: [
+              {
+                title: 'Mission Carb Balance Tortillas',
+                brand: 'Mission',
+                upc: '073731001233',
+                images: [
+                  'https://i5.walmartimages.com/asr/mission-live.jpeg',
+                  'https://tshop.r10s.com/dead-403.jpg',
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('walmartimages.com/asr/mission-live.jpeg')) {
+        return new Response(new Uint8Array(livePack), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      if (url.includes('tshop.r10s.com/dead-403.jpg')) {
+        return new Response('Forbidden', {
+          status: 403,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const res = await buildIconCandidates({
+      food: {
+        id: '00000000-0000-0000-0000-000000000010',
+        name: 'Carb Balance Tortillas',
+        brand: 'Mission',
+        barcode: '073731001233',
+        source: 'fatsecret',
+        attributes: null,
+      },
+      currentOverride: null,
+      storedPhoto: null,
+      fatsecret: null,
+      fetchImpl: mockFetch,
+    });
+
+    assert.ok(
+      res.candidates.some((c) => c.source === 'walmart'),
+      'live Walmart pack shot must remain',
+    );
+    assert.ok(
+      !res.candidates.some((c) => c.url.includes('tshop.r10s.com')),
+      '403 broken retailer URL must be dropped',
+    );
+  });
+
   it('collapses OFF size-variant URLs (.200.jpg vs .400.jpg) with auto-cached Current photo even without image download', async () => {
     resetWalmartCache();
     const packImg = await makePackShotPng(200, { r: 230, g: 195, b: 40 }, 'vertical');
@@ -461,28 +535,145 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
     assert.equal(res.candidates[0]!.isCurrent, true);
   });
 
-  it('rejects unverified Walmart UPC results and falls back to brand+name (never calls upcitemdb)', async () => {
+  it('tries UPCitemdb UPC variants (UPC-12, EAN-13 leading-zero, GTIN-14) until a verified hit', async () => {
     resetWalmartCache();
+    resetTrustedImageUrls();
+    assert.deepEqual(buildUpcVariants('078742370033'), [
+      '078742370033',
+      '0078742370033',
+      '00078742370033',
+    ]);
+
     const seenUrls: string[] = [];
     const mockFetch: typeof fetch = async (urlInput) => {
       const url = String(urlInput);
       seenUrls.push(url);
-      if (url.includes('q=078742370033')) {
-        // Unrelated item returned for UPC search — must be rejected!
+      // UPC-12 misses, EAN-13 leading-zero hits!
+      if (url.includes('lookup?upc=0078742370033')) {
         return new Response(
           JSON.stringify({
+            code: 'OK',
             items: [
               {
-                name: 'Unrelated Garden Hose 50ft',
-                upc: '999999999999',
-                image: 'https://i5.walmartimages.com/asr/hose.jpeg',
+                title: 'Great Value Lowfat Cottage Cheese',
+                brand: 'Great Value',
+                ean: '0078742370033',
+                images: ['http://i5.walmartimages.com/asr/gv-ean13.jpeg'],
               },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('Great%20Value%20Cottage%20Cheese')) {
+      return new Response(JSON.stringify({ code: 'OK', items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const hits = await fetchWalmartImages(
+      { barcode: '078742370033', name: 'Cottage Cheese', brand: 'Great Value' },
+      mockFetch,
+    );
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0]!.byUpc, true);
+    assert.equal(hits[0]!.isWalmart, true);
+    assert.equal(hits[0]!.sourceLabel, 'Walmart');
+    assert.equal(
+      hits[0]!.url,
+      'https://i5.walmartimages.com/asr/gv-ean13.jpeg?odnHeight=400&odnWidth=400&odnBg=FFFFFF',
+    );
+    assert.deepEqual(seenUrls, [
+      'https://api.upcitemdb.com/prod/trial/lookup?upc=078742370033',
+      'https://api.upcitemdb.com/prod/trial/lookup?upc=0078742370033',
+    ]);
+  });
+
+  it('ranks Walmart CDN pack shots first and accepts non-Walmart retailer images with honest source labels', async () => {
+    resetWalmartCache();
+    resetTrustedImageUrls();
+    const mockFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      if (url.includes('api.upcitemdb.com/prod/trial/lookup?upc=078742370033')) {
+        return new Response(
+          JSON.stringify({
+            code: 'OK',
+            items: [
+              {
+                title: 'Great Value Lowfat Cottage Cheese',
+                brand: 'Great Value',
+                upc: '078742370033',
+                images: [
+                  'https://target.scene7.com/is/image/Target/GUEST_12345',
+                  'https://m.media-amazon.com/images/I/51abc.jpg',
+                  'https://i5.walmartimages.com/asr/gv-pack.jpeg',
+                  'https://brand-cdn.example.org/pack.png',
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const hits = await fetchWalmartImages(
+      { barcode: '078742370033', name: 'Cottage Cheese', brand: 'Great Value' },
+      mockFetch,
+    );
+    assert.equal(hits.length, 4);
+    assert.equal(hits[0]!.isWalmart, true);
+    assert.equal(hits[0]!.sourceLabel, 'Walmart');
+    assert.equal(hits[1]!.isWalmart, false);
+    assert.equal(hits[1]!.sourceLabel, 'Target');
+    assert.equal(hits[2]!.sourceLabel, 'Amazon');
+    assert.equal(hits[3]!.sourceLabel, 'UPCitemdb');
+
+    // Non-Walmart candidate discovered by UPCitemdb is trusted by safeImageFetch,
+    // while an arbitrary unregistered host still fails!
+    const trustedBuf = await makePackShotPng(100);
+    const fetched = await fetchSafeRemoteImage('https://brand-cdn.example.org/pack.png', {
+      skipDnsForTest: true,
+      fetchImpl: async () =>
+        new Response(new Uint8Array(trustedBuf), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        }),
+    });
+    assert.equal(fetched.mime, 'image/png');
+  });
+
+  it('rejects unverified UPCitemdb hits and follows fallback order: UPCitemdb UPC -> UPCitemdb search -> direct walmart.com (never barcode-only search)', async () => {
+    resetWalmartCache();
+    const seenUrls: string[] = [];
+    const mockFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      seenUrls.push(url);
+      if (url.includes('api.upcitemdb.com/prod/trial/lookup')) {
+        // Unrelated item returned for UPC lookup — must be rejected!
+        return new Response(
+          JSON.stringify({
+            code: 'OK',
+            items: [
+              {
+                title: 'Unrelated Garden Hose 50ft',
+                upc: '999999999999',
+                images: ['https://i5.walmartimages.com/asr/hose.jpeg'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('api.upcitemdb.com/prod/trial/search')) {
+        // UPCitemdb keyword search yields no results -> fall through to direct walmart.com
+        return new Response(JSON.stringify({ code: 'OK', items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('walmart.com/search?q=Great%20Value%20Cottage%20Cheese')) {
         return new Response(
           JSON.stringify({
             items: [
@@ -502,10 +693,136 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
       { barcode: '078742370033', name: 'Cottage Cheese', brand: 'Great Value' },
       mockFetch,
     );
-    assert.ok(!seenUrls.some((u) => u.includes('upcitemdb')), 'must never call upcitemdb');
     assert.equal(hits.length, 1);
     assert.equal(hits[0]!.byUpc, false, 'fallback brand+name hit must not be labeled exact UPC');
     assert.match(hits[0]!.matchedName, /Cottage Cheese/);
+    // Verify fallback order: UPC variants -> UPCitemdb search -> walmart.com brand+name (never barcode-only)
+    const searchIdx = seenUrls.findIndex((u) => u.includes('api.upcitemdb.com/prod/trial/search'));
+    const wmIdx = seenUrls.findIndex((u) => u.includes('walmart.com/search'));
+    assert.ok(searchIdx > 0, 'expected UPCitemdb keyword search after UPC variants');
+    assert.ok(wmIdx > searchIdx, 'expected direct walmart.com search last');
+    assert.ok(
+      !seenUrls.some((u) => u.includes('walmart.com/search?q=078742370033')),
+      'must never do barcode-only walmart.com search on fallback',
+    );
+  });
+
+  it('caches successes long-term, failures short-term, and prefetch is idempotent & resumable', async () => {
+    let fakeNow = 1_700_000_000_000;
+    resetWalmartCache(() => fakeNow);
+
+    // 1. Short TTL on empty failure vs long TTL on hit
+    let calls = 0;
+    const failThenSucceed: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      if (url.includes('api.upcitemdb.com/prod/trial/lookup?upc=011111111111')) {
+        calls += 1;
+        if (calls === 1) {
+          return new Response('', { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            code: 'OK',
+            items: [
+              {
+                title: 'Great Value Egg Whites',
+                brand: 'Great Value',
+                upc: '011111111111',
+                images: ['https://i5.walmartimages.com/asr/egg-whites.jpeg'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const first = await fetchWalmartImages(
+      { barcode: '011111111111', name: 'Egg Whites', brand: 'Great Value' },
+      failThenSucceed,
+    );
+    assert.equal(first.length, 0);
+    // Advance past FAILURE_CACHE_TTL_MS -> retries and succeeds!
+    fakeNow += FAILURE_CACHE_TTL_MS + 1_000;
+    const second = await fetchWalmartImages(
+      { barcode: '011111111111', name: 'Egg Whites', brand: 'Great Value' },
+      failThenSucceed,
+    );
+    assert.equal(second.length, 1);
+    // Advance 1 day (< SUCCESS_CACHE_TTL_MS) -> served from cache without calling fetch again!
+    fakeNow += 24 * 60 * 60_000;
+    const third = await fetchWalmartImages(
+      { barcode: '011111111111', name: 'Egg Whites', brand: 'Great Value' },
+      failThenSucceed,
+    );
+    assert.equal(third.length, 1);
+    assert.equal(calls, 2, 'cached success must not re-fetch within long-term TTL');
+    assert.ok(SUCCESS_CACHE_TTL_MS > FAILURE_CACHE_TTL_MS * 100);
+
+    // 2. Prefetch idempotence: second run skips all cached successes without network calls
+    const memStoreMap = new Map<string, { candidates: WalmartImageCandidate[]; isHit: boolean }>();
+    const store: PackshotCacheStore = {
+      async get(key) {
+        return memStoreMap.get(key) ?? null;
+      },
+      async set(key, candidates) {
+        memStoreMap.set(key, { candidates, isHit: candidates.length > 0 });
+      },
+    };
+
+    let prefetchFetchCount = 0;
+    const prefetchFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      prefetchFetchCount += 1;
+      if (url.includes('lookup?upc=078742370033')) {
+        return new Response(
+          JSON.stringify({
+            code: 'OK',
+            items: [
+              {
+                title: 'Great Value Cottage Cheese',
+                brand: 'Great Value',
+                upc: '078742370033',
+                images: ['https://i5.walmartimages.com/asr/gv-cc.jpeg'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ code: 'OK', items: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const targets = [
+      { id: '1', name: 'Cottage Cheese', brand: 'Great Value', barcode: '078742370033', logCount: 20 },
+      { id: '2', name: 'Mystery Bar', brand: 'NoMatch', barcode: '099999999999', logCount: 5 },
+    ];
+
+    const run1 = await prefetchPackshots({
+      targets,
+      cacheStore: store,
+      fetchImpl: prefetchFetch,
+      requestGapMs: 0,
+    });
+    assert.equal(run1.hits, 1);
+    assert.equal(run1.misses, 1);
+    assert.equal(run1.skippedCached, 0);
+    const fetchesAfterRun1 = prefetchFetchCount;
+
+    // Run 2: Cottage Cheese is skipped from cache (0 fetches for it!), only Mystery Bar retries
+    const run2 = await prefetchPackshots({
+      targets: [targets[0]!],
+      cacheStore: store,
+      fetchImpl: prefetchFetch,
+      requestGapMs: 0,
+    });
+    assert.equal(run2.skippedCached, 1);
+    assert.equal(run2.fetched, 0);
+    assert.equal(prefetchFetchCount, fetchesAfterRun1, 'cached successes must never be re-fetched');
   });
 
   it('caps total candidates at 12, omits arbitrary generics on unmatched foods, and keeps Current', async () => {

@@ -318,7 +318,7 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 13. **Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops visibility.** Added 2026-12-15 from a three-pass whole-code review refocused on how the app breaks or misleads in ordinary daily use (not attacker scenarios), plus Nick's VeSync-referenced Add-screen redesign the same evening (icon rows with inline +, last-logged quantity, search at top, star for favorite meals, suggestion sections deleted; absorbs Phase 12's recents fix): idempotency and double-count fixes so totals can be trusted, label calories as the single currency (fiber adjustment removed, decided 2026-12-15), auto-eaten defaults stop fabricating history, weigh-in integrity, Trends/Week/goal interpretation fixes, agent planning honesty, one-handed ergonomics, visible/self-healing ops (health checks the DB, status screen, test database, verified off-machine backups), felt performance, and long-term drift. Full detail: "Phase 13 detail" at the end of this spec. **Do not implement until Nick gives the go-ahead.** Exit: the exit criteria there are met and Nick signs off.
 
 14. **Usuals, curation, icon polish, lowest-of-day canonical, tab-bar fix.** Full detail: "Phase 14 detail" at the end of this spec. **Done 2026-12-16:** signed off (`e7b0fee`).
-15. **Icon choices that don't suck.** Candidate pool expansion (FatSecret siblings, OFF multi-image, Walmart pack shots, dedupe/rank), snap/upload/crop-any-photo flow with pinch-zoom sample box, Fluent Flat + Iconito generic set (~215, both MIT, fruit first), Polish queue QoL. Full detail: "Phase 15 detail" at the end of this spec. **Done 2026-12-16:** signed off (`b77577f`); `0032_phase15_photo_originals`, 217 static MIT+custom SVGs (`apps/web/public/icons/food/`), strict false-friend matcher + searchable category-grouped generic picker, light-tile glyph fallback, FatSecret sibling + OFF multi-image + direct Walmart pack-shot candidate aggregation with dHash (`<= 6`, keep-best) dedupe, `<= 12` total cap, and clean-first/generic-ahead ordering preserved across picker/Add/Today/Foods, `PhotoCaptureModal` + pinch/drag/zoom/rotate `GuidedCropEditor` for any photo source with non-destructive original retention, allowlisted raster-only image proxy/fetch (`nosniff`, DNS private-IP & redirect checks, streaming cap), `sharp` 360×360 server normalization preserving user crops 1:1, and Polish queue re-sort + card-anchor QoL.
+15. **Icon choices that don't suck.** Candidate pool expansion (FatSecret siblings, OFF multi-image, Walmart/UPCitemdb pack shots, dedupe/rank), snap/upload/crop-any-photo flow with pinch-zoom sample box, Fluent Flat + Iconito generic set (~215, both MIT, fruit first), Polish queue QoL. Full detail: "Phase 15 detail" at the end of this spec. **Done 2026-12-16:** signed off (`b77577f`) + UPCitemdb restore & prefetch follow-up (Nick approved 2026-12-16); `0032_phase15_photo_originals`, `0033_packshot_cache`, 217 static MIT+custom SVGs (`apps/web/public/icons/food/`), strict false-friend matcher + searchable category-grouped generic picker, light-tile glyph fallback, FatSecret sibling + OFF multi-image + UPCitemdb primary (UPC-12/EAN-13/GTIN-14 variants → UPCitemdb brand+name → direct `walmart.com` fallback, Walmart CDN 400px white-bg ranked first + non-Walmart retailer images honestly labeled, verified before `byUpc`, 30-day DB cache + top-50 resumable prefetch) candidate aggregation with dHash (`<= 6`, keep-best) dedupe, `<= 12` total cap, and clean-first/generic-ahead ordering preserved across picker/Add/Today/Foods, `PhotoCaptureModal` + pinch/drag/zoom/rotate `GuidedCropEditor` for any photo source with non-destructive original retention, allowlisted raster-only image proxy/fetch (`nosniff`, DNS private-IP & redirect checks, streaming cap), `sharp` 360×360 server normalization preserving user crops 1:1, and Polish queue re-sort + card-anchor QoL.
 
 ## Approved decisions (phase 0, 2026-12-13)
 
@@ -643,10 +643,21 @@ next to every other row.
      other contributors' front shots), not first match. For name search,
      offer front images from top ~8 strong-overlap results, labeled
      `OFF · <matched product name>`, flagged as name-matched.
-   - **Walmart pack shots:** look up Walmart catalog image by UPC, then by
-     brand+name, as candidates labeled `Walmart`. Professional
-     white-background pack shots; covers Great Value staples. Respect
-     rate limits; cache chosen image locally like other candidates.
+   - **Walmart & retailer pack shots (updated 2026-12-16, Nick-approved):**
+     primary lookup via UPCitemdb trial API (trying UPC-12, leading-zero
+     EAN-13, and GTIN-14 variants until a verified hit; no affiliate API —
+     direct `walmart.com` search is bot-challenged from home IP), falling
+     back to UPCitemdb brand+name search and finally direct `walmart.com`
+     brand+name search (failing silently on bot challenge; never
+     barcode-only fallback). Every hit is verified by UPC or brand+name
+     before accepting or labeling exact UPC. `walmartimages.com` images
+     (normalized to 400px white-bg) rank first as `Walmart`; clean
+     non-Walmart retailer/manufacturer images are accepted as lower-ranked
+     candidates with honest source labels (`Target`, `Amazon`, `Kroger`,
+     `UPCitemdb`, etc.). Successful candidate sets are cached long-term in
+     PostgreSQL (`packshot_cache`, 30 days; failures 5 min) and
+     pre-populated via an idempotent, resumable top-50 barcoded-food
+     prefetch pass.
    - **Dedupe + rank:** collapse identical/near-identical candidates
      (URL + perceptual hash) — explicitly including the current
      "Current cached photo" vs "FatSecret photo" pair when they are the
