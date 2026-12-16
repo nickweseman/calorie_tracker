@@ -317,6 +317,9 @@ Each phase ends with its exit criteria met and Nick's sign-off before the next s
 12. **Weekly budget, biometrics, Apple Health remainder, logging polish.** Added 2026-12-15 from a best-in-class gap review (MacroFactor/Cronometer/MyFitnessPal) and finalized the same day: a weekly calorie/macro budget so one blown day can be made up inside the week, quick-add not tied to a food, waist + caliper biometrics (app-only), adaptive expenditure as a read-only displayed maintenance estimate (never changes goals; activity never adjusts anything), data-quality signals, and the Apple Health remainder (Shortcuts build guide + setup, scale-buffering check — sync/import itself was built in Phase 10). Full detail: "Phase 12 detail" at the end of this spec. **Done 2026-12-15:** approved (`047d0f5`); `0027_biometrics`, `0028_health_export_status`, `0029_multi_weights` (multi-row weights + first-of-day canonical pulled ahead from Phase 13 WS5), Sun–Sat weekly budget + MCP pace, Quick-add, app-only waist & caliper charts (separate from scale BIA), read-only adaptive expenditure, source badges + >15% barcode conflict picker, Apple Health Shortcuts guide + copyable API key + `lastExportAt` + ESF-551 buffering verified live-only, Job Object supervisor fix, FatSecret official Attribution Snippet + dev-mode toggle, and scanner audio matrix verified (Podcasts plays in PWA & Bluefy; YouTube pauses even in native Camera).
 13. **Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops visibility.** Added 2026-12-15 from a three-pass whole-code review refocused on how the app breaks or misleads in ordinary daily use (not attacker scenarios), plus Nick's VeSync-referenced Add-screen redesign the same evening (icon rows with inline +, last-logged quantity, search at top, star for favorite meals, suggestion sections deleted; absorbs Phase 12's recents fix): idempotency and double-count fixes so totals can be trusted, label calories as the single currency (fiber adjustment removed, decided 2026-12-15), auto-eaten defaults stop fabricating history, weigh-in integrity, Trends/Week/goal interpretation fixes, agent planning honesty, one-handed ergonomics, visible/self-healing ops (health checks the DB, status screen, test database, verified off-machine backups), felt performance, and long-term drift. Full detail: "Phase 13 detail" at the end of this spec. **Do not implement until Nick gives the go-ahead.** Exit: the exit criteria there are met and Nick signs off.
 
+14. **Usuals, curation, icon polish, lowest-of-day canonical, tab-bar fix.** Full detail: "Phase 14 detail" at the end of this spec. **Done 2026-12-16:** signed off (`e7b0fee`).
+15. **Icon choices that don't suck.** Candidate pool expansion (FatSecret siblings, OFF multi-image, Walmart pack shots, dedupe/rank), snap/upload/crop-any-photo flow with pinch-zoom sample box, Fluent Flat + Iconito generic set (~215, both MIT, fruit first), Polish queue QoL. Full detail: "Phase 15 detail" at the end of this spec. **Do not implement until Nick gives the go-ahead.**
+
 ## Approved decisions (phase 0, 2026-12-13)
 
 Full reasoning in `docs/phase-0-plan.md`.
@@ -618,3 +621,162 @@ Sources for this phase (checked 2026-12-15): [fatsecret editions and pricing](ht
 - Renaming a FatSecret food and choosing its icon overrides everywhere, survives source refresh, original name still searchable and visible in detail; curation screen queue is frequency-ranked, uncapped, resumable across sessions.
 - Thumbnails render 56x56 (Add/search) / 48x48 (Today), contain-on-light-tile, generic foods show curated clean images; before/after screenshots reported to Nick.
 - All implemented workstreams verified by unit/DB tests against `calories_test` (`npm test`), `npm run typecheck`, and `npm run build`, with `scripts/restart-server.ps1` run after build and Nick's phone sign-off.
+
+## Phase 15 detail — Icon choices that don't suck (added 2026-12-16)
+
+**Status:** Added 2026-12-16 on Nick's go-ahead after Phase 14 sign-off
+(`e7b0fee`, phone checks passed). Implementation starts on Nick's
+separate go-ahead. Problem statement (Nick, 2026-12-16): the
+Polish candidate pool is poor — few options, duplicates, crowd-sourced
+hand-held/cluttered photos, wrong generic matches. "If I have to snap a
+photo I will, but it has to be able to look good." Goal: every food Nick
+logs regularly can get a clean, instantly recognizable icon in under a
+minute, from the picker or his own camera, and the result looks deliberate
+next to every other row.
+
+### Workstreams, in order
+
+1. **Candidate pool expansion (server):**
+   - **FatSecret sibling search:** search FatSecret by food name (+ brand)
+     and offer images from top similar results as candidates, labeled
+     `FatSecret · <matched food name>`. Cache/surface the **large** image
+     size, never the thumb, for the food's own image and siblings.
+   - **OFF multi-image:** for exact UPC, offer all product images (front,
+     other contributors' front shots), not first match. For name search,
+     offer front images from top ~8 strong-overlap results, labeled
+     `OFF · <matched product name>`, flagged as name-matched.
+   - **Walmart pack shots:** look up Walmart catalog image by UPC, then by
+     brand+name, as candidates labeled `Walmart`. Professional
+     white-background pack shots; covers Great Value staples. Respect
+     rate limits; cache chosen image locally like other candidates.
+   - **Dedupe + rank:** collapse identical/near-identical candidates
+     (URL + perceptual hash) — explicitly including the current
+     "Current cached photo" vs "FatSecret photo" pair when they are the
+     same image (seen on Bananas 2026-12-16); one entry, labeled with
+     both sources if needed, never two identical tiles. Rank by cheap heuristics only — dimensions,
+     brightness, near-white background ratio, edge density — clean pack
+     shots first, hand/clutter last. Ranking only; nothing auto-rejected
+     (quality scoring stays de-scoped per Phase 14 decision).
+   - Candidate cap ~12, grouped by source in picker; every candidate
+     labeled with source + matched name so wrong-product picks are obvious.
+
+2. **Snap-a-photo flow that looks good (client + server):**
+   - In Polish editor and per-food Customize: **Take photo** (camera
+     capture, not just library upload) with framing guide overlay:
+     square crop guide, "fill the frame, plain background, good light"
+     hints, tap-to-focus where supported. Library upload also offered.
+   - **Crop ANY photo source, not just new uploads** (Nick clarified
+     2026-12-16): the food's already-saved photo and every candidate
+     photo in the picker can be opened in the crop editor — e.g. pinch/
+     zoom into the exact part of a label he wants from an existing
+     product shot, without re-photographing anything.
+   - **Guided crop:** pinch/drag/zoom sample box (not sliders only),
+     rotate 90°, live preview at actual 56px row size AND 48px Today
+     size, on both light tile and dark row background. Cropping a
+     candidate saves the cropped result as his manual override; the
+     uncropped candidate remains available.
+   - **Server normalization on save (sharp already in tree):**
+     auto-trim uniform borders, center subject, pad to square on
+     `#FAF8F5` tile, mild contrast/saturation/sharpen, store 360×360
+     master + serve downscaled. Optional background cleanup: if corners
+     are near-uniform, flood-fill replace background with tile color.
+     Never destructive: original upload retained, re-crop possible.
+   - Photo becomes manual override (`isManual`), survives refresh,
+     shown everywhere including attributes panel and favorites.
+
+3. **Generic icon set expansion + correctness (fruit first):**
+   - **Replace/augment the 40 hand-drawn SVGs with a real icon set** if
+     that gets far more coverage (Nick approved changing sets
+     2026-12-16). Evaluate Fluent Emoji flat (MIT) and OpenMoji
+     (CC BY-SA) food subsets; pick one style, ship assets in repo
+     (zero CDN), light-tile presentation consistent with photos.
+     Existing `generic:<slug>` overrides must keep resolving — map old
+     slugs to new assets, never break a saved override.
+   - **Fruit coverage is the priority and must be exhaustive** for
+     common fruit, each its own icon (not one "berries"/"citrus"
+     bucket): watermelon, cantaloupe, honeydew, pineapple, mango,
+     peach, nectarine, plum, pear, kiwi, grapes (red/green if set
+     allows), strawberry, blueberry, raspberry, blackberry, cherry,
+     orange, clementine/mandarin, grapefruit, lemon, lime, apple
+     (red/green), banana, avocado, coconut, pomegranate, fig, date,
+     raisin, dried cranberry, dragon fruit, papaya, passion fruit.
+     Watermelon specifically must never fall back to apple glyph.
+   - Then vegetables, proteins, dairy, grains, drinks, snacks,
+     condiments at similar breadth where the set allows (pickle,
+     half & half, hummus, yogurt, tuna, chicken breast, cottage
+     cheese, syrup, dressing included).
+   - **Browse/search generic picker:** searchable grid grouped by
+     category (Fruit / Vegetables / Protein / Dairy / Grains /
+     Drinks / Snacks / Condiments), not a flat list; keyword aliases
+     include varieties (Honeycrisp→apple, Hass→avocado,
+     seedless→watermelon).
+   - Tighten keyword matching: specificity order, word boundaries,
+     false-friend exclusions (burger ≠ burrito/sandwich, bread ≠ chicken,
+     beans ≠ hummus, berries ≠ strawberry yogurt). A wrong icon is worse
+     than a glyph; when unsure, glyph.
+   - Glyph fallback tile light-tile consistent with photo/generic tiles
+     (currently dark, reads as broken).
+   - Generic-vs-photo preference: curated generic beats search-matched
+     OFF/FatSecret-sibling photos for generic foods; exact-UPC and
+     Walmart pack shots still win for branded.
+
+4. **Polish queue quality-of-life:**
+   - "Current" candidate explicitly marked; duplicate candidates gone.
+   - Keyboard/flow: Save & Next advances without scroll jump; progress
+     persists; queue re-sorts polished to bottom.
+   - Foods/Add/Today/Search all render chosen icon identically
+     (no surface-specific fallback divergence).
+
+### Exit criteria
+
+- For Nick's top 25 logged foods, Polish offers ≥4 distinct, correctly
+  labeled candidates each (or generic + photo options where no product
+  image exists), ranked clean-first, zero duplicates.
+- Snap-a-photo: Nick photographs one staple (e.g. half & half carton) in
+  under a minute; resulting icon at 56px is centered, tile-consistent,
+  and recognizable next to pack-shot rows. Before/after screenshots
+  reported.
+- No wrong-generic icons in Foods list for logged foods; glyph tiles
+  light-consistent. Fruit test: watermelon, cantaloupe, pineapple,
+  mango, peach, kiwi, cherry, avocado each resolve to their own icon
+  in search, Add, and Polish browse; saved pre-Phase-15 generic
+  overrides still render.
+- Tests: candidate aggregation/dedupe/ranking unit tests with fixture
+  responses (FatSecret siblings, OFF multi, Walmart), normalization
+  pipeline test (trim/center/tile), generic matcher false-friend tests.
+  `npm test` (calories_test), typecheck, build, deploy with live-commit
+  assertion, live tap-through of Polish + Customize + camera flow,
+  Nick's phone sign-off.
+
+### Explicitly out
+
+- ML image quality scoring / auto-rejection (de-scoped Phase 14).
+- Generated/AI icon set (separate decision; revisit only if candidate
+  pool + photo flow still leaves staples ugly).
+- Lazy async icon backfill for search results (out since Phase 14).
+
+### Icon set evaluation (2026-12-16, Muse)
+All emoji sets are capped by Unicode Food & Drink (132 total, ~30 fruit):
+no honeydew, nectarine, plum, raspberry, blackberry, pomegranate, fig,
+date, papaya, passion fruit, dragon fruit in ANY emoji set. Melon emoji
+covers cantaloupe. Non-Unicode fruit needs a handful of custom/recolored
+icons regardless of set.
+- Fluent Emoji Flat (Microsoft): MIT, SVG, 130/132 food. Clean flat
+  style, best license. RECOMMENDED primary.
+- Noto Emoji (Google): Apache 2.0, SVG, 132/132 food. Slightly more
+  detailed/gradient; heavier files (128 viewBox, Illustrator cruft).
+- Twemoji: CC BY 4.0 graphics (attribution), 131/132. Flat, familiar.
+- OpenMoji Color: CC BY-SA 4.0 (attribution + share-alike on modified
+  icons), 131/132 + extras beyond Unicode (only ~17 food extras).
+  Outlined style clashes most with pack photos.
+Decision: Fluent Flat primary + custom supplement for non-Unicode fruit
+(honeydew = recolored melon, raspberry/blackberry, plum, nectarine,
+pomegranate, fig, date, papaya, passion fruit, dragon fruit) in matching
+flat style. Keep MIT notice in repo.
+Update same day: 132 is only the emoji ceiling. Iconito
+(github.com/iconi-to/free-food) is 120 color food icons, MIT, fills
+vegetable/pantry/dish gaps emoji lacks (zucchini, kale, spinach, lettuce,
+tuna, yogurt, maple syrup, tofu, quinoa, tortilla). Nick declined paid
+packs (Flaticon/Icons8/itch) 2026-12-16 — no paid, repo stays public.
+Final: Fluent Flat + Iconito (both MIT, ~215 distinct) + ~15 custom
+for remaining fruit/veg gaps, in matching flat style.
