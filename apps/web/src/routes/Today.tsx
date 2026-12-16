@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { CopySheet } from '../components/CopySheet.tsx';
 import { SourceBadge } from '../components/SourceBadge.tsx';
+import { SourceCredit } from '../components/SourceCredit.tsx';
 import { DayTimeline } from '../components/DayTimeline.tsx';
 import { EntrySheet } from '../components/EntrySheet.tsx';
 import {
@@ -623,6 +624,11 @@ export function Today() {
           }
           onClose={() => setApplyingFavorite(null)}
         />
+      )}
+      {day.data?.slots.some((s) => s.entries.some((e) => e.food.source === 'fatsecret')) && (
+        <div className="pt-2 text-center">
+          <SourceCredit source="fatsecret" />
+        </div>
       )}
     </div>
   );

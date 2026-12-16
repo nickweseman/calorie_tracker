@@ -1,22 +1,16 @@
 import type { FoodSource } from '@eats/shared';
 
 /**
- * Where a food's numbers come from, said small. FatSecret's Basic tier
- * requires visible attribution wherever its data is listed or shown, with a
- * link back; USDA asks for none but deserves the credit.
+ * Official FatSecret Platform API HTML Attribution Snippet (unmodified, per
+ * https://platform.fatsecret.com/attribution and Terms of Use Clause 1.3):
+ *   <a href="https://platform.fatsecret.com">Powered by fatsecret Platform API</a>
+ * Styling is applied on the wrapper element so the anchor HTML stays exact.
  */
 export function SourceCredit({ source }: { source: FoodSource }) {
   if (source === 'fatsecret')
     return (
-      <p className="text-faint text-[11px]">
-        <a
-          href="https://www.fatsecret.com"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline underline-offset-2"
-        >
-          Powered by fatsecret
-        </a>
+      <p className="text-faint text-[11px] [&_a]:underline [&_a]:decoration-dotted [&_a]:underline-offset-2">
+        <a href="https://platform.fatsecret.com">Powered by fatsecret Platform API</a>
       </p>
     );
   if (source === 'usda')

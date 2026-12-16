@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api.ts';
 import { keys } from '../lib/queries.ts';
 import { Button, ErrorNote, Field } from '../components/ui.tsx';
+import { SourceCredit } from '../components/SourceCredit.tsx';
 
 /**
  * Only same-origin paths are followed. `next` arrives in a URL anyone can
@@ -123,18 +124,9 @@ export function Login() {
           : 'Already have an account?'}
       </button>
 
-      <p className="text-faint mt-8 text-center text-[11px]">
-        Nutrition data{' '}
-        <a
-          href="https://www.fatsecret.com"
-          target="_blank"
-          rel="noreferrer"
-          className="underline decoration-dotted underline-offset-2"
-        >
-          Powered by fatsecret
-        </a>
-        {' · '}USDA FoodData Central
-      </p>
+      <div className="mt-8 text-center">
+        <SourceCredit source="fatsecret" />
+      </div>
     </main>
   );
 }

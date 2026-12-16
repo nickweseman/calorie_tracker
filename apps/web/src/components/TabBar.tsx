@@ -1,5 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
+
+function isTextInputElement(el: Element | null): boolean {
+  if (!el) return false;
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+  return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range'].includes(type);
+}
 
 const TABS = [
   {
@@ -26,6 +34,31 @@ export function TabBar() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const ref = useRef<HTMLElement>(null);
+  const [inputFocused, setInputFocused] = useState(false);
+
+  // On iOS Safari/PWA, a fixed bottom-0 tab bar jumps to mid-screen above the
+  // virtual keyboard whenever a form field is focused. Hide it while typing.
+  useEffect(() => {
+    let blurTimer: number | undefined;
+    const onFocusIn = (e: FocusEvent) => {
+      if (blurTimer !== undefined) window.clearTimeout(blurTimer);
+      if (isTextInputElement(e.target as Element | null)) {
+        setInputFocused(true);
+      }
+    };
+    const onFocusOut = () => {
+      blurTimer = window.setTimeout(() => {
+        setInputFocused(isTextInputElement(document.activeElement));
+      }, 60);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      if (blurTimer !== undefined) window.clearTimeout(blurTimer);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  }, []);
 
   // Published rather than assumed: the bar above this one needs to clear it,
   // and its real height depends on the border, the safe-area inset and
@@ -76,7 +109,9 @@ export function TabBar() {
       // Edge to edge on a phone; on anything wider, docked under the
       // content column rather than stretched across the whole window.
       // Opaque, never blurred: see BottomBar for what a blur costs here.
-      className="bg-surface border-line fixed inset-x-0 bottom-0 z-20 mx-auto border-t sm:max-w-lg sm:border-x"
+      className={`bg-surface border-line fixed inset-x-0 bottom-0 z-20 mx-auto border-t sm:max-w-lg sm:border-x ${
+        inputFocused ? 'pointer-events-none hidden' : ''
+      }`}
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       <ul className="relative mx-auto flex max-w-lg">

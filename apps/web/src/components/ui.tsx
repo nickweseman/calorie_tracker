@@ -318,11 +318,11 @@ export function Field({
   }, [canSelect]);
 
   return (
-    <div className="block">
+    <div className="block min-w-0">
       <label htmlFor={id} className="text-muted mb-1.5 block text-[13px] font-medium">
         {label}
       </label>
-      <span className="relative block">
+      <span className="relative block min-w-0">
         <input
           {...props}
           ref={ref}
@@ -342,7 +342,8 @@ export function Field({
           aria-invalid={invalid || undefined}
           aria-describedby={hint ? hintId : undefined}
           className={cx(
-            'bg-raised border-line text-ink nums min-h-11 w-full rounded-2xl border px-3.5',
+            'bg-raised border-line text-ink nums h-11 min-h-11 w-full min-w-0 rounded-2xl border px-3.5',
+            props.type === 'date' && 'appearance-none',
             'placeholder:text-faint focus:border-accent focus:outline-none',
             invalid && 'border-danger',
             suffix && 'pr-12',

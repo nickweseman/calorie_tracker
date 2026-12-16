@@ -234,7 +234,7 @@ export function BiometricsCard({
             </ErrorNote>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-3">
             <Field
               label="Date"
               type="date"
@@ -278,7 +278,7 @@ export function BiometricsCard({
             </div>
 
             {method === 'jp3_men' ? (
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
                 <Field
                   label="Chest (mm)"
                   type="number"

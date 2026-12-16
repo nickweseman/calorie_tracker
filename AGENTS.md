@@ -321,21 +321,19 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        *Manual experiment pending for Nick:* ESF-551 scale-buffering check (stop `BodyTracker-ScaleListener`,
        weigh in twice at known times, restart listener, wait, check whether both readings arrive with
        original timestamps — record outcome here once tested).
-    7. **FatSecret attribution compaction (`FoodPicker.tsx`, `Login.tsx`):**
-       FatSecret Premier Free terms (platform.fatsecret.com/attribution, checked 2026-12-15) require
-       attribution on every surface displaying FatSecret content plus at least one pre-login surface.
-       Removed duplicate mid-list credits in `FoodPicker.tsx` and compacted to one single-line muted footer
-       at the bottom of search results (`Powered by fatsecret · USDA FoodData Central`), plus a subtle
-       pre-login footer on `Login.tsx` and full status in Settings → Food sources.
-    8. **Scanner music interruption fix (`scanner.ts`, `BarcodeScanner.tsx`):**
-       defaulted scan beep to Off (zero `AudioContext` created unless opted in via `Beep: Off/On`), reused
-       a single ambient `AudioContext` when enabled, re-asserted `navigator.audioSession.type = 'ambient'`
-       both before `getUserMedia` and before `video.play()`, and set `defaultMuted`, `muted`, `volume = 0`,
-       `playsInline`, and `disableRemotePlayback` on `<video>`.
-       *iPhone test matrix to verify with Nick:* (PWA vs. Bluefy) × (YouTube vs. Apple Music/Podcasts) across
-       open → single scan → continuous scan → close. Note: YouTube background playback on iOS can pause on
-       any `AVCaptureSession` camera activation regardless of `audio: false` / `audioSession = 'ambient'`;
-       testing a second audio app distinguishes YouTube policy from WebKit/shell behavior.
+    7. **FatSecret attribution compaction & full surface audit (`SourceCredit.tsx`, `FoodPicker.tsx`, `Today.tsx`, `EntrySheet.tsx`, `Foods.tsx`, `Login.tsx`, `Settings.tsx`, `mcp.ts`):**
+       - **Verified verbatim terms (2026-12-15):**
+         - `https://platform.fatsecret.com/terms` **Clause 1.3:** *"You must clearly attribute in every place that Content is provided or displayed through your Application (such as a web page or application screen), that fatsecret is the source of such Content and comply with the fatsecret Platform API Attribution Policy."*
+         - `https://platform.fatsecret.com/attribution` **Guideline A(a)–(b):** *"A) Inside your Application where Content is provided or displayed... a) The fatsecret Web Badge image or Attribution Snippet must be added. b) In addition if you require users to log in to your Application there must be fatsecret attribution in at least one place that is accessible without a user logging in."*
+         - `https://platform.fatsecret.com/attribution` **Attribution Snippet (unmodified HTML):** `<a href="https://platform.fatsecret.com">Powered by fatsecret Platform API</a>` (*"You must not modify the HTML of the Attribution snippet in any way."*).
+       - **Implementation:** `SourceCredit.tsx` emits the exact unmodified official HTML Attribution Snippet (text-only is explicitly permitted by A(a) as "Web Badge image or Attribution Snippet"). Removed duplicate mid-list credits in `FoodPicker.tsx` and placed a single compact footer at the bottom of search results. Audited and covered every surface displaying FatSecret content: Add search/autocomplete (`FoodPicker.tsx`), food detail & barcode/conflict sheet (`QuantitySheet`), Today screen (`Today.tsx`, when any entry is FatSecret-sourced), Entry detail (`EntrySheet.tsx`), Foods list (`Foods.tsx`), Login pre-login screen (`Login.tsx`), Settings → Food sources (`Settings.tsx`), and MCP `search_foods`/`get_food`/`lookup_barcode` (`mcp.ts`).
+    8. **Scanner music interruption (CLOSED 2026-12-15 — verified on iPhone):**
+       - Defaulted scan beep to Off (zero `AudioContext` created unless opted in via `Beep: Off/On`), reused a single ambient `AudioContext` when enabled, re-asserted `navigator.audioSession.type = 'ambient'` before `getUserMedia` and `video.play()`, and set `defaultMuted`, `muted`, `volume = 0`, `playsInline`, and `disableRemotePlayback` on `<video>`.
+       - **Verified iPhone test matrix (2026-12-15):**
+         - **Apple Podcasts** + installed PWA: **keeps playing** through open → scan → close.
+         - **Apple Podcasts** + Bluefy: **keeps playing** through open → scan → close.
+         - **YouTube** + installed PWA / Bluefy / **native iOS Camera app**: **pauses on camera open** in all three.
+       - **Conclusion:** YouTube's iOS background-audio policy pauses on any `AVCaptureSession` camera activation (even Apple's native Camera app); standard audio/podcast apps continue playing cleanly in both PWA and Bluefy. Nothing further to change.
 - **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops
   visibility): SPEC ONLY, added 2026-12-15, rewritten same evening. Do NOT implement until Nick gives
   the go-ahead.** From a three-pass whole-code review refocused on ordinary daily use, not attacker

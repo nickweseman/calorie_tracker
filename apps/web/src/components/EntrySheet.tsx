@@ -14,6 +14,7 @@ import { Sheet } from './Sheet.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
 import { SourceBadge } from './SourceBadge.tsx';
+import { SourceCredit } from './SourceCredit.tsx';
 import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Toggle } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { removeEntry } from '../lib/pendingRemoval.ts';
@@ -384,6 +385,11 @@ export function EntrySheet({
           >
             {entry.fromDefault ? 'Remove from this day' : 'Remove from the log'}
           </Button>
+          {entry.food.source === 'fatsecret' && (
+            <div className="pt-1 text-center">
+              <SourceCredit source="fatsecret" />
+            </div>
+          )}
         </div>
       </div>
     </Sheet>

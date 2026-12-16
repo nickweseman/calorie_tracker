@@ -783,24 +783,14 @@ function SearchResults({
         cleanSuggestions.length > 0 ||
         kept.some((f) => f.source === 'fatsecret') ||
         usda.length > 0) && (
-        <p className="text-faint pt-1 text-center text-[10px]">
+        <div className="flex flex-wrap items-center justify-center gap-x-2 pt-1 text-center">
           {(fatsecret.length > 0 ||
             cleanSuggestions.length > 0 ||
             kept.some((f) => f.source === 'fatsecret')) && (
-            <>
-              <a
-                href="https://www.fatsecret.com"
-                target="_blank"
-                rel="noreferrer"
-                className="underline decoration-dotted underline-offset-2"
-              >
-                Powered by fatsecret
-              </a>
-              {usda.length > 0 ? ' · ' : ''}
-            </>
+            <SourceCredit source="fatsecret" />
           )}
-          {usda.length > 0 && 'USDA FoodData Central'}
-        </p>
+          {usda.length > 0 && <SourceCredit source="usda" />}
+        </div>
       )}
     </div>
   );
@@ -1276,6 +1266,10 @@ function QuantitySheet({
           </p>
           <div className="text-center">
             <SourceCredit source={food.source} />
+            {food.source !== 'fatsecret' &&
+              conflicts?.some((c) => c.food.source === 'fatsecret') && (
+                <SourceCredit source="fatsecret" />
+              )}
           </div>
         </div>
 

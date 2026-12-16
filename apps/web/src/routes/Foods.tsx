@@ -547,6 +547,12 @@ export function Foods() {
         </>
       )}
 
+      {shown.some((f) => f.source === 'fatsecret') && (
+        <div className="pt-4 text-center">
+          <SourceCredit source="fatsecret" />
+        </div>
+      )}
+
       {selected && (
         <>
           <BottomBarSpacer />

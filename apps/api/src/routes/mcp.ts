@@ -1447,7 +1447,7 @@ export function describeFood(f: FoodResponse): string {
 /** FatSecret Basic requires attribution wherever its data is shown. */
 const attribution = (f: FoodResponse): string =>
   f.source === 'fatsecret'
-    ? '\nPowered by fatsecret (https://www.fatsecret.com).'
+    ? '\nPowered by fatsecret Platform API (https://platform.fatsecret.com).'
     : f.source === 'usda'
       ? '\nData: USDA FoodData Central.'
       : '';
@@ -1516,7 +1516,7 @@ export async function callTool(
           hits.join('\n')
         : '',
       external?.fatsecret.length || found.some((f) => f.source === 'fatsecret')
-        ? 'FatSecret data: Powered by fatsecret (https://www.fatsecret.com).'
+        ? 'Powered by fatsecret Platform API (https://platform.fatsecret.com).'
         : '',
       down.length ? `${down.join(', ')} did not answer; try again later for more.` : '',
     ];
