@@ -68,6 +68,7 @@ const fatsecret =
     ? createFatSecretClient({
         clientId: env.FATSECRET_CLIENT_ID,
         clientSecret: env.FATSECRET_CLIENT_SECRET,
+        premier: env.FATSECRET_PREMIER ?? true,
       })
     : null;
 
@@ -95,8 +96,22 @@ const app = await buildApp({
 });
 
 if (!usda) app.log.info('USDA_API_KEY not set: USDA FoodData Central is left out of search');
-if (!fatsecret)
+if (!fatsecret) {
   app.log.info('FATSECRET_CLIENT_ID/SECRET not set: FatSecret is left out of search');
+} else {
+  void fatsecret.probe().then((st) => {
+    app.log.info(
+      {
+        edition: st.edition,
+        scopes: st.scopes,
+        barcode: st.barcodeEnabled,
+        autocomplete: st.autocompleteEnabled,
+        error: st.lastError,
+      },
+      `FatSecret ready (${st.edition}; scopes: ${st.scopes.join(', ')})`,
+    );
+  });
+}
 if (labelReader) {
   app.log.info(`Nutrition label reader enabled (${labelReader.provider})`);
 } else {

@@ -1,5 +1,7 @@
 import {
   ACTIVITY_LEVEL_KEYS,
+  ALLERGEN_KEYS,
+  ALLERGEN_LABELS,
   addDays,
   cmToFtIn,
   defaultGoalKind,
@@ -12,6 +14,7 @@ import {
   SEXES,
   toDateKey,
   WEIGHT_GOALS,
+  type AllergenKey,
   type WeightGoal,
   type ActivityLevel,
   type GoalKind,
@@ -353,6 +356,7 @@ type SourcePatch = {
   useOffBarcode?: boolean;
   useUsda?: boolean;
   useFatsecret?: boolean;
+  avoidAllergens?: AllergenKey[];
 };
 
 function FoodSourcesCard() {
@@ -387,8 +391,21 @@ function FoodSourcesCard() {
   const useOffBarcode = profile.data?.useOffBarcode ?? true;
   const useUsda = profile.data?.useUsda ?? true;
   const useFatsecret = profile.data?.useFatsecret ?? true;
+  const avoidAllergens = profile.data?.avoidAllergens ?? [];
+  const fsStatus = useQuery({
+    queryKey: keys.fatsecretStatus,
+    queryFn: api.fatsecretStatus,
+    staleTime: 60_000,
+  });
   const on = [useUsda, useFatsecret, useOff, useOffBarcode].filter(Boolean).length;
   const busy = !profile.data || save.isPending;
+
+  const toggleAllergen = (key: AllergenKey) => {
+    const next = avoidAllergens.includes(key)
+      ? avoidAllergens.filter((k) => k !== key)
+      : [...avoidAllergens, key];
+    save.mutate({ avoidAllergens: next });
+  };
 
   return (
     <Disclosure
@@ -424,23 +441,85 @@ function FoodSourcesCard() {
       <div className="space-y-1">
         <Toggle
           label="Open Food Facts"
-          hint="Looks the barcode up there. Off means only products already stored here are found; anything else goes to manual entry."
+          hint="Fallback after your foods, FatSecret, and USDA. Off means only products already stored here are found; anything else goes to manual entry."
           checked={useOffBarcode}
           disabled={busy}
           onChange={(next) => save.mutate({ useOffBarcode: next })}
         />
       </div>
+
+      {fsStatus.data && (
+        <div className="bg-surface border-line mt-4 space-y-1 rounded-xl border p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted font-medium">FatSecret API status</span>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                fsStatus.data.edition === 'premier'
+                  ? 'bg-lean/15 text-lean border-lean/30'
+                  : fsStatus.data.edition === 'basic'
+                    ? 'bg-warn/15 text-warn border-warn/30'
+                    : 'bg-raised text-faint border-line'
+              }`}
+            >
+              {fsStatus.data.edition === 'premier'
+                ? 'Premier Free'
+                : fsStatus.data.edition === 'basic'
+                  ? 'Basic'
+                  : 'Disabled'}
+            </span>
+          </div>
+          {fsStatus.data.configured && (
+            <p className="text-faint text-[11px]">
+              Scopes: {fsStatus.data.scopes.join(', ') || 'none'} · Barcode{' '}
+              {fsStatus.data.barcodeEnabled ? 'on' : 'off'} · Autocomplete{' '}
+              {fsStatus.data.autocompleteEnabled ? 'on' : 'off'}
+            </p>
+          )}
+          {fsStatus.data.lastError && (
+            <p className="text-danger text-[11px]">{fsStatus.data.lastError}</p>
+          )}
+        </div>
+      )}
+
+      <div className="border-line mt-4 border-t pt-3">
+        <p className="text-muted mb-1 text-[13px] font-medium">Allergens to highlight</p>
+        <p className="text-faint mb-2 text-[11px]">
+          Selected allergens show a warning badge on matching foods and an unknown badge
+          when a food hasn't verified them.
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {ALLERGEN_KEYS.map((key) => {
+            const active = avoidAllergens.includes(key);
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={busy}
+                aria-pressed={active}
+                onClick={() => toggleAllergen(key)}
+                className={`min-h-8 rounded-full border px-2.5 text-[12px] transition-colors ${
+                  active
+                    ? 'border-danger/50 bg-danger/15 text-danger font-medium'
+                    : 'border-line bg-surface text-muted'
+                }`}
+              >
+                {ALLERGEN_LABELS[key]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <p className="text-faint mt-3 text-[11px]">
-        External data from{' '}
         <a
           href="https://www.fatsecret.com"
           target="_blank"
           rel="noreferrer noopener"
           className="underline underline-offset-2"
         >
-          FatSecret
+          Powered by fatsecret
         </a>
-        ,{' '}
+        {' · '}
         <a
           href="https://fdc.nal.usda.gov/"
           target="_blank"
@@ -449,7 +528,7 @@ function FoodSourcesCard() {
         >
           USDA FoodData Central
         </a>
-        , and{' '}
+        {' · '}
         <a
           href="https://world.openfoodfacts.org/"
           target="_blank"
@@ -458,7 +537,6 @@ function FoodSourcesCard() {
         >
           Open Food Facts
         </a>
-        .
       </p>
       {save.error instanceof ApiError && (
         <p className="mt-3">

@@ -18,6 +18,12 @@ import {
   SEXES,
 } from './nutrition.ts';
 import { ORIGINS } from './origin.ts';
+import {
+  ALLERGEN_KEYS,
+  DIETARY_PREFERENCE_KEYS,
+  FOOD_FORMS,
+  TRI_STATES,
+} from './attributes.ts';
 
 /** YYYY-MM-DD, the form every date crosses the wire in. */
 export const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'expected YYYY-MM-DD');
@@ -97,6 +103,8 @@ export const profileBody = z.object({
    * planned until the day arrives.
    */
   defaultsAutoEaten: z.boolean().optional(),
+  /** Optional list of allergen keys to highlight/warn against on food rows & details. */
+  avoidAllergens: z.array(z.enum(ALLERGEN_KEYS)).max(20).optional(),
 });
 
 /* --------------------------------------------------------------- goals --- */
@@ -222,6 +230,29 @@ export type FoodSource = (typeof FOOD_SOURCES)[number];
 export const externalSource = z.enum(['usda', 'fatsecret']);
 export type ExternalSource = z.infer<typeof externalSource>;
 
+export const allergenKeySchema = z.enum(ALLERGEN_KEYS);
+export const dietaryPreferenceKeySchema = z.enum(DIETARY_PREFERENCE_KEYS);
+export const triStateSchema = z.enum(TRI_STATES);
+export const foodFormSchema = z.enum(FOOD_FORMS);
+
+export const foodImagesSchema = z.object({
+  thumb: z.string().nullable().optional(),
+  medium: z.string().nullable().optional(),
+  large: z.string().nullable().optional(),
+});
+
+export const foodAttributesSchema = z.object({
+  images: foodImagesSchema.nullable().optional(),
+  allergens: z.partialRecord(allergenKeySchema, triStateSchema).nullable().optional(),
+  preferences: z
+    .partialRecord(dietaryPreferenceKeySchema, triStateSchema)
+    .nullable()
+    .optional(),
+  categories: z.array(z.string()).nullable().optional(),
+  foodForm: foodFormSchema.nullable().optional(),
+  nutrientTags: z.array(z.string()).nullable().optional(),
+});
+
 export const foodResponse = nutrientsPer100gResponse.extend({
   id: z.string(),
   source: foodSource,
@@ -244,6 +275,8 @@ export const foodResponse = nutrientsPer100gResponse.extend({
   /** Who created it: the app, Claude, Gemini, Muse, the API. */
   origin: originSchema,
   servings: z.array(servingInput.extend({ id: z.string() })),
+  /** Enriched metadata (images, tri-state allergens/preferences, categories, form, tags). */
+  attributes: foodAttributesSchema.nullable().optional(),
   /**
    * How much of this you usually log: the median of your last few entries.
    * Only on lists meant for picking (recents, search, companions), and null
@@ -285,8 +318,30 @@ export const externalCandidate = z.object({
   summary: z.string().nullable(),
   /** A UPC/GTIN, when the source has one (USDA branded foods). */
   barcode: z.string().nullable(),
+  /** Optional enriched metadata (thumbnail, categories, allergens, tags) when the source returns it in search. */
+  attributes: foodAttributesSchema.nullable().optional(),
 });
 export type ExternalCandidate = z.infer<typeof externalCandidate>;
+
+export const foodAutocompleteQuery = z.object({
+  q: z.string().trim().min(2).max(100),
+  limit: z.coerce.number().int().min(1).max(15).default(8),
+});
+
+export const foodAutocompleteResponse = z.object({
+  suggestions: z.array(z.string()),
+});
+
+export const fatsecretStatusResponse = z.object({
+  configured: z.boolean(),
+  premierFlag: z.boolean(),
+  edition: z.enum(['premier', 'basic', 'disabled']),
+  scopes: z.array(z.string()),
+  barcodeEnabled: z.boolean(),
+  autocompleteEnabled: z.boolean(),
+  lastError: z.string().nullable(),
+});
+export type FatSecretStatus = z.infer<typeof fatsecretStatusResponse>;
 
 export const foodSearchResponse = z.object({
   /** Your own foods and anything already cached locally. */

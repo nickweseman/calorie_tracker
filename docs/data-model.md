@@ -57,10 +57,21 @@ calories verbatim.
 
 `food_source` enum: `custom` (Nick's own), `fatsecret`, `usda`, `off`. The Swedish `slv` source is
 removed. Search ranks in that order (own → FatSecret → USDA → OFF; SPEC → Approved decisions).
-Barcode lookup stays own → USDA Branded GTIN → OFF (FatSecret Basic has no barcode lookup). Each food
+Barcode lookup follows the locked Phase 11 order: **own → FatSecret → USDA Branded GTIN → Open Food Facts**
+(with `FATSECRET_PREMIER=false` or missing `barcode` scope degrading cleanly to own → USDA → OFF). Each food
 records `source` and `source_id` (USDA fdcId, FatSecret food_id, OFF barcode; null for custom) so
 numbers can be traced; unique on (source, source_id). External results are cached as foods when
 logged or opened, so repeats never hit the network.
+
+### Enriched food attributes (Phase 11, `0026_fatsecret_premier`)
+- `foods.attributes` (nullable `jsonb`): optional metadata populated from FatSecret Premier responses
+  when present: `images` (`thumb`/`medium`/`large` URLs), `allergens` (10 FatSecret allergens,
+  strictly tri-state: `'yes' | 'no' | 'unknown'`; missing is always `'unknown'`, never safe),
+  `preferences` (`vegetarian`/`vegan`, tri-state), `categories` (classification hierarchy /
+  sub-categories), `foodForm` (`solid | liquid | beverage`), and `nutrientTags` (FatSecret's own
+  threshold tags).
+- `users.avoid_allergens` (`text[]`, default `{}`): optional per-user allergen watch list that
+  highlights confirmed matches and unverified/unknown foods.
 
 ### Barcodes and scan history (Phase 3)
 `food_barcodes` holds one or more barcodes per food (pack sizes, regional codes), normalized by
@@ -78,12 +89,16 @@ up in `lib/sources.ts` (search, opening a hit, barcode order) for both REST and 
   vitamin D 328 (mcg), else 324 (IU / 40). The Branded label serving (g or ml) and FNDDS/SR portions
   become servings. Barcodes: exact gtinUpc match, tried as scanned and as 12/13/14 digits. A GTIN that
   USDA files under two fdcIds is kept on the first row only (barcodes stay unique per source).
-- FatSecret v4: calcium, iron, sodium, cholesterol, potassium in mg and vitamin D in mcg (checked
-  live: a Big Mac's calcium 120 / iron 4.00 match its label in mg). A metric serving of g, ml (as g)
-  or oz (28.35 g) gives per 100 g; error 21 (IP not on the key's allowlist) warns once and leaves
-  FatSecret out of search.
-- Searches (all three network sources) are cached in memory ~10 minutes per query; USDA barcode
-  misses ~5 minutes; foods opened are cached as rows and refreshed after 30 days.
+- FatSecret Premier Free (scopes `basic premier barcode`; `FATSECRET_PREMIER=true` by default,
+  auto-degrading to `basic` on 400 `invalid_scope` or runtime error 14): uses REST `foods/search/v6`,
+  `food/v6`, `food/barcode/find-by-id/v3` (GTIN-13), and `food/autocomplete/v2`, with Basic fallback to
+  `foods.search` + `food.get.v4`. Calcium, iron, sodium, cholesterol, potassium in mg and vitamin D in
+  mcg. A metric serving of g, ml (as g) or oz (28.35 g) gives per 100 g; error 21 (IP not on the key's
+  allowlist) warns once and leaves FatSecret out of search. Attribution ("Powered by fatsecret") is shown
+  on every FatSecret surface.
+- Caching (Phase 11 note): searches and autocomplete are cached in memory ~10 minutes per query; barcode
+  misses ~5 minutes; foods opened are cached as rows and refreshed after 30 days. These intervals are kept
+  unchanged until written confirmation from FatSecret of custom Premier Free storage permissions.
 - Per-user toggles `use_usda`, `use_fatsecret` (Settings → Food sources), like `use_off`.
 
 ### Foods with no gram weight (restaurant items)

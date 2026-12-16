@@ -1,4 +1,4 @@
-import type { ExternalCandidate, ExternalSource, Per100g } from '@eats/shared';
+import type { ExternalCandidate, ExternalSource, FoodAttributes, Per100g } from '@eats/shared';
 
 /**
  * What the USDA and FatSecret clients have in common: the food they hand back
@@ -21,6 +21,8 @@ export interface ExternalFood {
    */
   gramsUnknown: boolean;
   servings: { label: string; grams: number }[];
+  /** Optional enriched metadata (images, tri-state allergens/preferences, categories, form, tags). */
+  attributes?: FoodAttributes | null | undefined;
 }
 
 export type { ExternalCandidate };

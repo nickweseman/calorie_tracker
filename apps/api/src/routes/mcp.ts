@@ -1,8 +1,14 @@
 import {
+  ALLERGEN_KEYS,
+  ALLERGEN_LABELS,
+  DIETARY_PREFERENCE_KEYS,
+  DIETARY_PREFERENCE_LABELS,
   addDays,
+  allergenState,
   daysBetween,
   defaultGoalKind,
   DETAIL_NUTRIENTS,
+  type FoodAttributes,
   formatAmount,
   formatNutrient,
   GOAL_KINDS,
@@ -1369,6 +1375,48 @@ const SOURCE_NAMES: Record<FoodResponse['source'], string> = {
 };
 
 /**
+ * Format enriched food attributes for assistants. Allergens and dietary
+ * preferences are strictly tri-state: unknowns are stated explicitly and
+ * never treated as safe.
+ */
+export function describeAttributes(attrs: FoodAttributes | null | undefined): string {
+  if (!attrs) return '';
+  const parts: string[] = [];
+  if (attrs.categories && attrs.categories.length > 0) {
+    parts.push(`categories: ${attrs.categories.join(' > ')}`);
+  }
+  if (attrs.foodForm) {
+    parts.push(`form: ${attrs.foodForm}`);
+  }
+  if (attrs.allergens && Object.keys(attrs.allergens).length > 0) {
+    const contains: string[] = [];
+    const free: string[] = [];
+    const unknown: string[] = [];
+    for (const k of ALLERGEN_KEYS) {
+      const s = allergenState(attrs, k);
+      if (s === 'yes') contains.push(ALLERGEN_LABELS[k]);
+      else if (s === 'no') free.push(ALLERGEN_LABELS[k]);
+      else unknown.push(ALLERGEN_LABELS[k]);
+    }
+    const segs: string[] = [];
+    if (contains.length) segs.push(`contains ${contains.join(', ')}`);
+    if (free.length) segs.push(`free of ${free.join(', ')}`);
+    if (unknown.length) segs.push(`unknown: ${unknown.join(', ')}`);
+    if (segs.length) parts.push(`allergens (${segs.join('; ')})`);
+  }
+  if (attrs.preferences && Object.keys(attrs.preferences).length > 0) {
+    const prefs = DIETARY_PREFERENCE_KEYS.map(
+      (k) => `${DIETARY_PREFERENCE_LABELS[k]}: ${attrs.preferences?.[k] ?? 'unknown'}`,
+    );
+    parts.push(`dietary (${prefs.join(', ')})`);
+  }
+  if (attrs.nutrientTags && attrs.nutrientTags.length > 0) {
+    parts.push(`FatSecret tags: ${attrs.nutrientTags.join(', ')}`);
+  }
+  return parts.join(' — ');
+}
+
+/**
  * One food for an assistant: name, brand, id, where it came from, and its
  * nutrients -- per 100 g, or per serving when its weight is unknown, which
  * is said in so many words so grams are not taken literally.
@@ -1377,6 +1425,7 @@ export function describeFood(f: FoodResponse): string {
   const per100 = per100gNutrients(f);
   const details = describeDetails(per100);
   const portions = f.servings.filter((s) => !f.gramsUnknown);
+  const attrText = describeAttributes(f.attributes);
   return (
     `${f.name}${f.brand ? ` (${f.brand})` : ''} — id ${f.id} — ${SOURCE_NAMES[f.source]} — ` +
     (f.estimated ? 'values estimated — ' : '') +
@@ -1387,7 +1436,8 @@ export function describeFood(f: FoodResponse): string {
     (details ? `; ${details}` : '') +
     (portions.length
       ? ` — portions: ${portions.map((s) => `${s.label} ${s.grams}g`).join(', ')}`
-      : '')
+      : '') +
+    (attrText ? ` — ${attrText}` : '')
   );
 }
 
@@ -1424,11 +1474,15 @@ export async function callTool(
         })
       : null;
     const hits = [
-      ...(external?.fatsecret ?? []).map(
-        (c) =>
+      ...(external?.fatsecret ?? []).map((c) => {
+        const attrText = describeAttributes(c.attributes);
+        return (
           `${c.name}${c.brand ? ` (${c.brand})` : ''} — id fatsecret:${c.sourceId} — ` +
-          `${c.summary ?? ''} (get_food gives per-100g values and whether the weight is known)`,
-      ),
+          `${c.summary ?? ''}` +
+          (attrText ? ` — ${attrText}` : '') +
+          ' (get_food gives full nutrients and portions)'
+        );
+      }),
       ...(external?.usda ?? []).map(
         (c) => `${c.name}${c.brand ? ` (${c.brand})` : ''} — id usda:${c.sourceId} — ${c.summary ?? ''}`,
       ),
@@ -1523,7 +1577,7 @@ export async function callTool(
     }
     await recordBarcodeScan(db, owner.id, code, 'not_found', null);
     return text(
-      `No food with barcode ${code} in the user's foods, USDA or Open Food Facts. ` +
+      `No food with barcode ${code} in the user's foods, FatSecret, USDA or Open Food Facts. ` +
         'Read the nutrition label, or ask the user for it, and use log_food.',
     );
   }

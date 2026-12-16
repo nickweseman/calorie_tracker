@@ -7,6 +7,7 @@ import {
   round,
   usualAmount,
   formatAmount,
+  type AllergenKey,
   type BarcodeScanItem,
   type EntryStatus,
   type ExternalCandidate,
@@ -31,6 +32,11 @@ import { Sheet } from './Sheet.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
+import {
+  AvoidAllergenBadge,
+  FoodAttributesDetail,
+  FoodThumbnail,
+} from './FoodAttributes.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
 import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner, StepperField, selectInputContents } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
@@ -226,6 +232,14 @@ export function FoodPicker({
     queryFn: () => api.searchFoods(typed, 'remote'),
     enabled: asking && useRemote,
   });
+  const useFatsecret = profile.data?.useFatsecret ?? true;
+  const autocomplete = useQuery({
+    queryKey: keys.autocomplete(typed),
+    queryFn: () => api.autocompleteFoods(typed, 8),
+    enabled: asking && useFatsecret && !/^\d{6,14}$/.test(typed.replace(/[\s-]/g, '')),
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
   // Nothing from the device until the source switches are known, or a food
   // from a source switched off could flash up.
   const instant = useMemo(
@@ -393,13 +407,20 @@ export function FoodPicker({
 
   const results = searching ? (
     <SearchResults
+      query={typed}
       local={found}
       localPending={held.isPending}
       localFailed={held.isError}
       waiting={useRemote && (held.isPending || remote.isPending)}
       remote={remote}
+      suggestions={autocomplete.data?.suggestions ?? []}
+      avoidAllergens={profile.data?.avoidAllergens}
       typedBarcode={typedBarcode}
       onLookupBarcode={(code) => resolve.mutate(code)}
+      onPickSuggestion={(term) => {
+        setQuery(term);
+        searchRef.current?.focus();
+      }}
       onPickLocal={choose}
       onPickOff={(barcode) => resolve.mutate(barcode)}
       onPickExternal={(c) => openExternal.mutate(c)}
@@ -537,18 +558,23 @@ export function FoodPicker({
 }
 
 function SearchResults({
+  query,
   local,
   localPending,
   localFailed,
   waiting,
   remote,
+  suggestions,
+  avoidAllergens,
   typedBarcode,
   onLookupBarcode,
+  onPickSuggestion,
   onPickLocal,
   onPickOff,
   onPickExternal,
   onAddManually,
 }: {
+  query: string;
   local: FoodResponse[];
   localPending: boolean;
   localFailed: boolean;
@@ -556,9 +582,13 @@ function SearchResults({
   waiting: boolean;
   /** USDA, FatSecret and Open Food Facts, in that order. */
   remote: UseQueryResult<FoodSearchResponse>;
+  /** Autocomplete query suggestions from FatSecret Premier; empty in Basic mode. */
+  suggestions: string[];
+  avoidAllergens?: readonly AllergenKey[] | undefined;
   /** Non-null when the user typed 6–14 barcode digits into the search box. */
   typedBarcode: string | null;
   onLookupBarcode: (code: string) => void;
+  onPickSuggestion: (term: string) => void;
   onPickLocal: (f: FoodResponse) => void;
   onPickOff: (barcode: string) => void;
   onPickExternal: (c: ExternalCandidate) => void;
@@ -567,6 +597,30 @@ function SearchResults({
   // Only consulted when nothing was found: a search that worked does not
   // need to explain itself.
   const profile = useProfile();
+
+  const cleanSuggestions = useMemo(() => {
+    const qLower = query.trim().toLowerCase();
+    return suggestions.filter((s) => s.trim().toLowerCase() !== qLower).slice(0, 6);
+  }, [query, suggestions]);
+
+  const suggestionStrip =
+    cleanSuggestions.length > 0 ? (
+      <div className="space-y-1.5">
+        <p className="text-faint text-[11px] font-medium">Suggestions</p>
+        <div className="flex flex-wrap gap-1.5">
+          {cleanSuggestions.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => onPickSuggestion(s)}
+              className="bg-surface border-line text-muted active:bg-raised min-h-8 rounded-full border px-3 py-1 text-[12px]"
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : null;
 
   const barcodeBanner = typedBarcode ? (
     <Button
@@ -646,7 +700,12 @@ function SearchResults({
       {kept.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">Your foods</h2>
-          <FoodList foods={kept} onPick={onPickLocal} />
+          <FoodList
+            foods={kept}
+            onPick={onPickLocal}
+            showMacros
+            avoidAllergens={avoidAllergens}
+          />
           {kept.some((f) => f.source === 'fatsecret') && (
             <div className="mt-1 px-1">
               <SourceCredit source="fatsecret" />
@@ -654,19 +713,29 @@ function SearchResults({
           )}
         </section>
       )}
+      {suggestionStrip}
       {/* Only ever when nothing kept matched: the server sends them then. */}
       {dishes.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">
             Dishes you logged once
           </h2>
-          <FoodList foods={dishes} onPick={onPickLocal} />
+          <FoodList
+            foods={dishes}
+            onPick={onPickLocal}
+            showMacros
+            avoidAllergens={avoidAllergens}
+          />
         </section>
       )}
       {fatsecret.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">FatSecret</h2>
-          <CandidateList candidates={fatsecret} onPick={onPickExternal} />
+          <CandidateList
+            candidates={fatsecret}
+            onPick={onPickExternal}
+            avoidAllergens={avoidAllergens}
+          />
           <div className="mt-1 px-1">
             <SourceCredit source="fatsecret" />
           </div>
@@ -675,7 +744,11 @@ function SearchResults({
       {usda.length > 0 && (
         <section>
           <h2 className="text-muted mb-2 text-[13px] font-medium">USDA</h2>
-          <CandidateList candidates={usda} onPick={onPickExternal} />
+          <CandidateList
+            candidates={usda}
+            onPick={onPickExternal}
+            avoidAllergens={avoidAllergens}
+          />
           <div className="mt-1 px-1">
             <SourceCredit source="usda" />
           </div>
@@ -713,16 +786,40 @@ function SearchResults({
 function CandidateList({
   candidates,
   onPick,
+  avoidAllergens,
 }: {
   candidates: ExternalCandidate[];
   onPick: (c: ExternalCandidate) => void;
+  avoidAllergens?: readonly AllergenKey[] | undefined;
 }) {
   return (
     <ul className="divide-line divide-y">
       {candidates.map((c) => (
         <li key={`${c.source}:${c.sourceId}`}>
-          <button type="button" onClick={() => onPick(c)} className={ROW}>
-            <FoodName name={c.name} brand={c.brand} />
+          <button
+            type="button"
+            onClick={() => onPick(c)}
+            className={`${ROW} gap-3`}
+          >
+            <FoodThumbnail attributes={c.attributes} name={c.name} />
+            <span className="min-w-0 flex-1 space-y-0.5 text-left">
+              <span className="flex items-center gap-1.5">
+                <FoodName name={c.name} brand={c.brand} />
+              </span>
+              {c.summary && (
+                <span className="text-faint nums block truncate text-[11px]">
+                  {c.summary}
+                </span>
+              )}
+              {avoidAllergens && avoidAllergens.length > 0 && (
+                <span className="block pt-0.5">
+                  <AvoidAllergenBadge
+                    attributes={c.attributes}
+                    avoidAllergens={avoidAllergens}
+                  />
+                </span>
+              )}
+            </span>
           </button>
         </li>
       ))}
@@ -734,11 +831,16 @@ function FoodList({
   foods,
   onPick,
   showUsual = false,
+  showMacros = false,
+  avoidAllergens,
 }: {
   foods: FoodResponse[];
   onPick: (f: FoodResponse) => void;
   /** With weights waiting, how much you usually have, to match them against. */
   showUsual?: boolean;
+  /** Show compact per-100 g macro line in canonical order (calories, fat, carbs, protein). */
+  showMacros?: boolean;
+  avoidAllergens?: readonly AllergenKey[] | undefined;
 }) {
   return (
     <ul className="divide-line divide-y">
@@ -747,12 +849,30 @@ function FoodList({
         return (
           <li key={f.id}>
             <button type="button" onClick={() => onPick(f)} className={`${ROW} gap-3`}>
-              <FoodName
-                name={f.name}
-                brand={f.brand}
-                estimated={f.estimated}
-                oneOff={f.oneOff}
-              />
+              <FoodThumbnail attributes={f.attributes} name={f.name} />
+              <span className="min-w-0 flex-1 space-y-0.5 text-left">
+                <FoodName
+                  name={f.name}
+                  brand={f.brand}
+                  estimated={f.estimated}
+                  oneOff={f.oneOff}
+                />
+                {showMacros && (
+                  <span className="text-faint nums block truncate text-[11px]">
+                    {Math.round(adjustedKcalPer100g(f))} kcal · F {round(f.fat100g, 1)}g · C{' '}
+                    {round(f.carbs100g, 1)}g · P {round(f.protein100g, 1)}g
+                    {f.gramsUnknown ? ' / srv' : ' / 100 g'}
+                  </span>
+                )}
+                {avoidAllergens && avoidAllergens.length > 0 && (
+                  <span className="block pt-0.5">
+                    <AvoidAllergenBadge
+                      attributes={f.attributes}
+                      avoidAllergens={avoidAllergens}
+                    />
+                  </span>
+                )}
+              </span>
               {usual !== null && (
                 <span className="text-faint nums ml-auto shrink-0 text-[13px]">
                   ~{round(usual)} g
@@ -876,7 +996,14 @@ function QuantitySheet({
         {scannedBarcode && (
           <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">
             <span className="text-muted nums truncate">
-              Barcode {scannedBarcode}
+              Barcode {scannedBarcode} ·{' '}
+              {food.source === 'fatsecret'
+                ? 'FatSecret'
+                : food.source === 'usda'
+                  ? 'USDA'
+                  : food.source === 'off'
+                    ? 'Open Food Facts'
+                    : 'Your food'}
             </span>
             <button
               type="button"
@@ -1062,6 +1189,8 @@ function QuantitySheet({
             <SourceCredit source={food.source} />
           </div>
         </div>
+
+        <QuantityFoodAttributes food={food} />
 
         {add.error instanceof ApiError && <ErrorNote>{add.error.message}</ErrorNote>}
 
@@ -1306,6 +1435,17 @@ function ReassignBarcodeSheet({
         </Button>
       </div>
     </Sheet>
+  );
+}
+
+function QuantityFoodAttributes({ food }: { food: FoodResponse }) {
+  const profile = useProfile();
+  return (
+    <FoodAttributesDetail
+      attributes={food.attributes}
+      name={food.name}
+      avoidAllergens={profile.data?.avoidAllergens}
+    />
   );
 }
 

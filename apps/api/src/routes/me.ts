@@ -1,6 +1,7 @@
 import {
   activityLevelSchema,
   ageFrom,
+  allergenKeySchema,
   bmr,
   createWeightBody,
   dateKey,
@@ -49,6 +50,7 @@ const profileShape = z.object({
   useFatsecret: z.boolean(),
   agentHistory: z.boolean(),
   defaultsAutoEaten: z.boolean(),
+  avoidAllergens: z.array(allergenKeySchema),
 });
 
 export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
@@ -73,6 +75,7 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       useFatsecret: row.useFatsecret,
       agentHistory: row.agentHistory,
       defaultsAutoEaten: row.defaultsAutoEaten,
+      avoidAllergens: row.avoidAllergens ?? [],
     };
   });
 
@@ -111,6 +114,7 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         useFatsecret: row.useFatsecret,
         agentHistory: row.agentHistory,
         defaultsAutoEaten: row.defaultsAutoEaten,
+        avoidAllergens: row.avoidAllergens ?? [],
       };
     },
   );

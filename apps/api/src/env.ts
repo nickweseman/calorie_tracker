@@ -17,9 +17,18 @@ const envSchema = z.object({
   INVITE_BOOTSTRAP_CODE: z.string().min(1).optional(),
   /** USDA FoodData Central. Unset leaves USDA out of search and barcode lookups. */
   USDA_API_KEY: optionalKey,
-  /** FatSecret Platform (Basic). Either unset leaves FatSecret out of search. */
+  /** FatSecret Platform. Either unset leaves FatSecret out of search. */
   FATSECRET_CLIENT_ID: optionalKey,
   FATSECRET_CLIENT_SECRET: optionalKey,
+  /**
+   * Enable FatSecret Premier Free endpoints (barcode lookup, autocomplete,
+   * v6 search/get with enriched fields). Set to "false" to force Basic mode.
+   */
+  FATSECRET_PREMIER: z
+    .preprocess(
+      (v) => (v === '' || v === undefined ? undefined : v === 'true' || v === '1'),
+      z.boolean().optional(),
+    ),
   /** Vision API for reading nutrition labels (either key enables it). */
   GEMINI_API_KEY: optionalKey,
   GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash'),

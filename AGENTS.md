@@ -250,37 +250,38 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        pre-filtering and dry-run preview), `VeSync` / `Apple Health` badges in `WeightCard.tsx`, and
        synced Apple Health activity summary on `Trends.tsx`.
   - **Second profile dropped 2026-12-15 — single-user only.**
-- **Next — Phase 11 (FatSecret Premier Free + UI fixes): READY TO START.**
-  Full detail is SPEC.md → "Phase 11 detail" at the end of the spec; it starts only after Phases 9–10
-  unless Nick reorders it, and nothing in earlier phases changes. Summary of what was recorded:
-  - On 2026-12-14 FatSecret provisioned Nick's existing API key with free **Premier Free** access
-    (barcode scanning, auto-complete search, food categories, US dataset; attribution required once
-    live). Premier Free also includes unlimited API calls, allergens/dietary preferences, food images,
-    custom caching/storage permissions, and FatSecret MCP access. **Image recognition and NLP are paid
-    add-ons, NOT included** — gated behind scope confirmation, real pricing, Nick's explicit approval
-    for recurring cost, and a bake-off vs the existing Gemini vision path; never auto-log.
-  - Planned workstreams, in order: entitlement probe + client upgrade (scopes `basic premier barcode`
-    with fallback to `basic`, feature-flagged, Basic behavior preserved if the grant is revoked);
-    FatSecret barcode lookup; autocomplete + richer search rows; enriched food data (images, tri-state
-    allergens/preferences — unknown is never "safe" — classification, nutrient tags); caching revisit
-    only after written storage-permission confirmation from FatSecret; report-wrong-data feedback if
-    the scope is granted; optional read-only FatSecret MCP evaluation (logging stays in Body Tracker).
-  - **Barcode order is LOCKED by Nick (2026-12-15) for Phase 11:** own foods/assignments → **FatSecret**
-    → USDA Branded GTIN → Open Food Facts. Own assignments (including reassigned wrong matches) always
-    win. Until Phase 11 is implemented, the code still runs own → USDA Branded GTIN → OFF with FatSecret
-    absent from the barcode chain (Basic locked its barcode method). Scanner UX does not change.
-  - **Three UI fixes ride along in Phase 11 (requested 2026-12-15):** (1) barcode scanner must not stop
-    music/podcasts from another app (likely culprit: the beep's `AudioContext` claiming an exclusive
-    iOS audio session; declare ambient/mixable via `navigator.audioSession.type = 'ambient'` where
-    available, verify on Nick's iPhone in Bluefy + PWA); (2) satisfied goals turn **green** — all five
-    (calories, fat, net carbs, protein, fiber), number + meter + pill together; regression case:
-    2,416 kcal inside a 2,400–2,800 range must be green, not red, and over-maintenance must never
-    override goal status (`Macros.tsx` `alarmed` state is the likely cause); (3) long-press (~500 ms) a
-    Today entry tile → "Remove <food>?" confirm → delete + totals update, without fighting
-    drag-to-reorder; virtual default-meal items keep skip/override, and the entry-sheet delete stays.
-  - Explicitly not adopting: FatSecret recipes, diary/weight/exercise sync, non-US datasets/languages,
-    white labelling, SLA, database-edit requests, deprecated/OAuth1-only methods, data exports.
-  - Spec additions are synced and pushed on `master`; no code has been written for Phase 11 yet.
+- **Phase 11 (FatSecret Premier Free + UI fixes): IMPLEMENTED 2026-12-15, awaiting phone sign-off.**
+  - **Current baseline (2026-12-15):** latest migration is `0026_fatsecret_premier.sql` (next is `0027_...`),
+    **339 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Live entitlement probe (2026-12-15):** `basic premier barcode` granted (`foods/search/v6`, `food/v6`,
+    `food/barcode/find-by-id/v3`, `food/autocomplete/v2` all HTTP 200 OK; `food_sub_categories` returned on
+    v6; `food_images`/`food_attributes`/`food_classification`/`nutrient_content_tags` parsed whenever
+    present and absent gracefully when omitted). `feedback` scope returned `invalid_scope` → Workstream 6
+    dropped per spec. FatSecret's own read-only MCP server evaluated as unnecessary (Body Tracker's MCP
+    already serves FatSecret Premier v6 search, barcode, and attributes directly with logging in one place).
+    Caching intervals kept unchanged (10-min search / 30-day food refresh) pending written storage confirmation.
+  - **Implemented:**
+    1. **FatSecret Premier client + fallback (`apps/api/src/lib/fatsecret.ts`, `env.ts`):** `FATSECRET_PREMIER`
+       toggle (default `true`), `basic premier barcode` scope negotiation with automatic silent fallback to
+       `basic` on 400 `invalid_scope` or runtime error 14, startup probe log, and `GET /api/foods/fatsecret/status`
+       surfaced in Settings → Food sources.
+    2. **Locked barcode chain (`apps/api/src/lib/sources.ts`):** **own → FatSecret → USDA Branded GTIN → OFF**
+       with GTIN-13 normalization and source label on scanned barcode results.
+    3. **Autocomplete + richer search (`routes/foods.ts`, `FoodPicker.tsx`):** `GET /api/foods/autocomplete`
+       merged under Your foods as tap-to-search chips; FatSecret/USDA/local search rows now display canonical
+       macro summary lines (`kcal · F · C · P`), thumbnails, and avoid-allergen badges.
+    4. **Enriched food data (`0026_fatsecret_premier.sql`, `packages/shared/src/attributes.ts`,
+       `FoodAttributes.tsx`, `Foods.tsx`, `Settings.tsx`, `mcp.ts`):** nullable `foods.attributes` jsonb +
+       `users.avoid_allergens` (`text[]`), strictly tri-state allergen/preference handling (unknown is never
+       treated as safe), category & allergen filters in Foods, avoid-allergens picker in Settings, and
+       enriched MCP `search_foods`/`get_food` output with FatSecret attribution.
+    5. **Three UI fixes:** (a) `ensureAmbientAudioSession()` (`navigator.audioSession.type = 'ambient'`)
+       before camera start and scan beep in `scanner.ts` / `BarcodeScanner.tsx` so music/podcasts keep
+       playing; (b) `evaluateGoalStatus` in `packages/shared/src/goals.ts` + `Macros.tsx` turning all five
+       Today tiles (calories, fat, net carbs, protein, fiber) green (number + meter + pill) when satisfied
+       with maintenance never overriding goal status (regression-tested at 2,416 in 2,400–2,800); (c)
+       stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
+       "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
 - **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): SPEC ONLY, finalized
   2026-12-15. Do NOT implement until Nick gives the go-ahead** (spec writing was approved separately).
   Full detail SPEC.md → "Phase 12 detail". In: weekly budget headline (one blown day must show as

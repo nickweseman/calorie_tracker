@@ -67,6 +67,7 @@ export function toFoodResponse(
     origin: food.origin,
     ...per100gFields(food),
     sugarAlcoholFactor: food.sugarAlcoholFactor,
+    attributes: food.attributes ?? null,
     servings: servings.map((s) => ({ id: s.id, label: s.label, grams: s.grams })),
   };
 }
@@ -782,6 +783,7 @@ export async function upsertExternalFood(
     barcode,
     ...food.per100g,
     gramsUnknown: food.gramsUnknown,
+    ...(food.attributes !== undefined ? { attributes: food.attributes } : {}),
     offFetchedAt: new Date(),
   };
   const [row] = await db

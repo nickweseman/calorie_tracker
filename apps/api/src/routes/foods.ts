@@ -6,6 +6,9 @@ import {
   myFoodResponse,
   createFoodBody,
   errorResponse,
+  fatsecretStatusResponse,
+  foodAutocompleteQuery,
+  foodAutocompleteResponse,
   foodResponse,
   foodSearchQuery,
   duplicateGroupResponse,
@@ -135,6 +138,47 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         req.log,
       );
       return { local, ...external };
+    },
+  );
+
+  /** FatSecret autocomplete suggestions (Premier Free); returns [] in Basic mode or on error. */
+  r.get(
+    '/autocomplete',
+    {
+      config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+      schema: {
+        querystring: foodAutocompleteQuery,
+        response: { 200: foodAutocompleteResponse },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      if (!fatsecret) return { suggestions: [] };
+      const sources = await foodSources(db, user.id);
+      if (!sources.useFatsecret) return { suggestions: [] };
+      const suggestions = await fatsecret.autocomplete(req.query.q, req.query.limit);
+      return { suggestions };
+    },
+  );
+
+  /** FatSecret edition & scope status (for Settings visibility). */
+  r.get(
+    '/fatsecret/status',
+    { schema: { response: { 200: fatsecretStatusResponse } } },
+    async (req) => {
+      await requireUser(req);
+      if (!fatsecret) {
+        return {
+          configured: false,
+          premierFlag: false,
+          edition: 'disabled' as const,
+          scopes: [],
+          barcodeEnabled: false,
+          autocompleteEnabled: false,
+          lastError: null,
+        };
+      }
+      return fatsecret.status();
     },
   );
 

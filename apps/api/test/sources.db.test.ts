@@ -105,13 +105,30 @@ describe('US food sources against the database', { skip }, () => {
       asked.fsSearch++;
       return [
         { ...toCandidate(bigMac), summary: 'Per 1 serving - Calories: 580kcal' },
-        // Same name and brand as a USDA hit: USDA's copy wins.
+        // Same name and brand as a USDA hit: FatSecret's copy wins (FatSecret > USDA).
         { ...toCandidate(usdaOther), source: 'fatsecret', sourceId: ID(4) },
       ];
     },
     async food(id: string) {
       asked.fsFood++;
       return id === bigMac.sourceId ? bigMac : null;
+    },
+    async byBarcode() {
+      return null;
+    },
+    async autocomplete() {
+      return [];
+    },
+    status() {
+      return {
+        configured: true,
+        premierFlag: true,
+        edition: 'premier' as const,
+        scopes: ['barcode', 'basic', 'premier'],
+        barcodeEnabled: true,
+        autocompleteEnabled: true,
+        lastError: null,
+      };
     },
   } as unknown as FatSecretClient;
   // Open Food Facts must not be reached: every test here stays off the network.

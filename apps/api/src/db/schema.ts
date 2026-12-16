@@ -1,4 +1,11 @@
-import { HEALTH_METRIC_TYPES, ORIGINS, type GoalTargets } from '@eats/shared';
+import {
+  HEALTH_METRIC_TYPES,
+  ORIGINS,
+  type AllergenKey,
+  type FoodAttributes,
+  type GoalTargets,
+} from '@eats/shared';
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   date,
@@ -64,6 +71,12 @@ export const users = pgTable('users', {
   agentHistory: boolean('agent_history').notNull().default(false),
   /** Default meals count as eaten automatically on today and past days (on by default). */
   defaultsAutoEaten: boolean('defaults_auto_eaten').notNull().default(true),
+  /** Optional list of allergen keys to highlight/warn against on food rows & details. */
+  avoidAllergens: text('avoid_allergens')
+    .array()
+    .$type<AllergenKey[]>()
+    .notNull()
+    .default(sql`'{}'::text[]`),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -180,6 +193,11 @@ export const foods = pgTable(
     oneOff: boolean('one_off').notNull().default(false),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     origin: originEnum('origin').notNull().default('web'),
+    /**
+     * Enriched metadata (images, tri-state allergens & dietary preferences,
+     * classification/categories, food form, nutrient content tags). Nullable.
+     */
+    attributes: jsonb('attributes').$type<FoodAttributes | null>(),
     /**
      * When this was last pulled from its source (Open Food Facts, USDA,
      * FatSecret); null for custom foods. Named for OFF, which came first.

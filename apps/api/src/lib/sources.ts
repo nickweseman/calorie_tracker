@@ -185,9 +185,10 @@ export type BarcodeResult =
 const offMisses = new TtlCache<true>(MISS_TTL_MS, 500);
 
 /**
- * A scanned or typed barcode, looked up in the SPEC's order: your own foods,
- * then USDA Branded (by GTIN/UPC), then Open Food Facts. Whatever is found
- * at a source is stored, so the next scan is answered from here.
+ * A scanned or typed barcode, looked up in the SPEC's locked Phase 11 order:
+ * your own foods/assignments, then FatSecret (Premier barcode), then USDA
+ * Branded (by GTIN/UPC), then Open Food Facts. Whatever is found at a source
+ * is stored, so the next scan is answered from here.
  */
 export async function lookupBarcode(
   db: Database,
@@ -200,7 +201,22 @@ export async function lookupBarcode(
   const own = await findOwnByBarcode(db, userId, code);
   if (own) return { status: 'ok', food: await withItsServings(db, own) };
 
-  // USDA: a fresh held copy, else asked live. A held copy is used even with
+  // FatSecret (slot 2): a fresh held copy, else asked live (when Premier barcode is active).
+  const fsHeld = await findByBarcode(db, code, 'fatsecret');
+  if (fsHeld && !isStale(fsHeld.offFetchedAt))
+    return { status: 'ok', food: await withItsServings(db, fsHeld) };
+  if (clients.fatsecret && sources.useFatsecret) {
+    try {
+      const found = await clients.fatsecret.byBarcode(code);
+      if (found) return { status: 'ok', food: await upsertExternalFood(db, found, origin) };
+    } catch (err) {
+      if (!(err instanceof ExternalUnavailableError)) throw err;
+      // Not fatal: a stale copy, USDA, or Open Food Facts can still answer.
+    }
+  }
+  if (fsHeld) return { status: 'ok', food: await withItsServings(db, fsHeld) };
+
+  // USDA (slot 3): a fresh held copy, else asked live. A held copy is used even with
   // USDA switched off, as with Open Food Facts below: it is already here.
   const usdaHeld = await findByBarcode(db, code, 'usda');
   if (usdaHeld && !isStale(usdaHeld.offFetchedAt))

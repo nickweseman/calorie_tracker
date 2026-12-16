@@ -183,6 +183,13 @@
       "when": 1797363315032,
       "tag": "0025_apple_health",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797383197000,
+      "tag": "0026_fatsecret_premier",
+      "breakpoints": true
     }
   ]
 }

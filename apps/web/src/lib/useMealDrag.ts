@@ -2,8 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** Long enough not to fire while you are starting a scroll or a day swipe. */
 const LONG_PRESS_MS = 350;
+/** Holding stationary this long (without dragging away) triggers long-press remove. */
+const HOLD_REMOVE_MS = 550;
 /** Move further than this before the press lands and it was never a drag. */
 const MOVE_TOLERANCE = 8;
+/** Move further than this once dragging starts and it is a drag, not a stationary hold. */
+const DRAG_MOVE_TOLERANCE = 12;
 /** Within this of a screen edge, the page creeps so off-screen meals are reachable. */
 const EDGE = 72;
 const EDGE_SPEED = 12;
@@ -18,7 +22,10 @@ export interface MealDragState {
 /**
  * Drag an entry from one meal slot to another.
  */
-export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
+export function useMealDrag(
+  onDrop: (entryId: string, slotId: string) => void,
+  onLongPress?: (entryId: string) => void,
+) {
   const [state, setState] = useState<MealDragState | null>(null);
   const live = useRef<MealDragState | null>(null);
   const sections = useRef(new Map<string, { slotId: string; el: HTMLElement }>());
@@ -73,7 +80,7 @@ export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
 
   const start = (
     e: React.PointerEvent,
-    entry: { id: string; label: string; slotId: string },
+    entry: { id: string; label: string; slotId: string; canLongPress?: boolean },
   ) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const startX = e.clientX;
@@ -81,11 +88,16 @@ export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
     let dragging = false;
     let lastY = startY;
     let raf = 0;
+    let holdTimer: number | undefined;
 
     const blockMenu = (ev: Event) => ev.preventDefault();
 
     const cleanup = () => {
       clearTimeout(timer);
+      if (holdTimer !== undefined) {
+        clearTimeout(holdTimer);
+        holdTimer = undefined;
+      }
       cancelAnimationFrame(raf);
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
@@ -134,6 +146,14 @@ export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
         return;
       }
       if (live.current) {
+        if (
+          holdTimer !== undefined &&
+          (Math.abs(ev.clientX - startX) > DRAG_MOVE_TOLERANCE ||
+            Math.abs(ev.clientY - startY) > DRAG_MOVE_TOLERANCE)
+        ) {
+          clearTimeout(holdTimer);
+          holdTimer = undefined;
+        }
         at.current = { x: ev.clientX, y: ev.clientY };
         place();
         hover(mealAt(ev.clientY));
@@ -160,6 +180,20 @@ export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
     };
 
     const timer = window.setTimeout(begin, LONG_PRESS_MS);
+    if (onLongPress && entry.canLongPress !== false) {
+      holdTimer = window.setTimeout(() => {
+        holdTimer = undefined;
+        cleanup();
+        apply(null);
+        // Suppress the tap/click that follows lifting the finger.
+        dragged.current = true;
+        setTimeout(() => {
+          dragged.current = false;
+        }, 400);
+        navigator.vibrate?.(16);
+        onLongPress(entry.id);
+      }, HOLD_REMOVE_MS);
+    }
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onUp);
@@ -171,7 +205,12 @@ export function useMealDrag(onDrop: (entryId: string, slotId: string) => void) {
     ghost,
     register,
     /** Spread onto the row that should be draggable. */
-    rowProps: (entry: { id: string; label: string; slotId: string }) => ({
+    rowProps: (entry: {
+      id: string;
+      label: string;
+      slotId: string;
+      canLongPress?: boolean;
+    }) => ({
       onPointerDown: (e: React.PointerEvent) => start(e, entry),
     }),
     /** True once per drag, so the click it ends with can be ignored. */

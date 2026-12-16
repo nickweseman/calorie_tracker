@@ -143,3 +143,56 @@ export function goalHits(
   }
   return out;
 }
+
+/**
+ * Visual status tone for Today's goal tiles (Phase 11 — all five tiles turn
+ * green when satisfied):
+ *  - 'ok'    (green): range inside [min, amount] inclusive; target >= amount; limit <= amount
+ *  - 'under' (amber): range < min; target < amount
+ *  - 'over'  (red):   range > amount; limit > amount
+ *
+ * Maintenance calories never override this status.
+ */
+export type GoalTone = 'ok' | 'under' | 'over';
+
+export interface GoalStatusResult {
+  label: string;
+  tone: GoalTone;
+}
+
+export function evaluateGoalStatus(
+  value: number,
+  goal: GoalTarget | null,
+  unit: string,
+  verbose = false,
+): GoalStatusResult | null {
+  if (!goal) return null;
+  const u = unit === 'kcal' ? (verbose ? ' kcal' : '') : ` ${unit}`;
+  if (goal.kind === 'range' && goal.min !== undefined) {
+    if (value > goal.amount) {
+      const over = Math.round(value - goal.amount).toLocaleString('en-US');
+      return { label: `+${over}${u} over`, tone: 'over' };
+    }
+    if (value < goal.min) {
+      const need = Math.round(goal.min - value).toLocaleString('en-US');
+      return { label: `${need}${u} to min`, tone: 'under' };
+    }
+    const left = Math.round(goal.amount - value).toLocaleString('en-US');
+    return {
+      label: verbose ? `In range · ${left}${u} left` : 'In range',
+      tone: 'ok',
+    };
+  }
+  if (goal.kind === 'target') {
+    const left = Math.round(goal.amount - value);
+    if (value >= goal.amount || left <= 0) return { label: 'Met ✓', tone: 'ok' };
+    return { label: `${left.toLocaleString('en-US')}${u} to go`, tone: 'under' };
+  }
+  // Limit: satisfied (green) when at or under the limit; red when over.
+  if (value > goal.amount) {
+    const over = Math.round(value - goal.amount).toLocaleString('en-US');
+    return { label: `+${over}${u} over`, tone: 'over' };
+  }
+  const left = Math.round(goal.amount - value);
+  return { label: `${left.toLocaleString('en-US')}${u} left`, tone: 'ok' };
+}

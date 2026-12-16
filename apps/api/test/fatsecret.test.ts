@@ -237,7 +237,7 @@ describe('fatsecret client', () => {
         },
       };
     });
-    const c = createFatSecretClient({ clientId: 'i', clientSecret: 's', fetchImpl });
+    const c = createFatSecretClient({ clientId: 'i', clientSecret: 's', premier: false, fetchImpl });
     const hits = await c.search('big mac');
     assert.deepEqual(hits, [
       {
@@ -270,7 +270,7 @@ describe('fatsecret client', () => {
 
   it('reads "invalid ID" as no such food', async () => {
     const { fetchImpl } = fakeFatSecret(() => ({ error: { code: 106, message: 'Invalid ID' } }));
-    const c = createFatSecretClient({ clientId: 'i', clientSecret: 's', fetchImpl });
+    const c = createFatSecretClient({ clientId: 'i', clientSecret: 's', premier: false, fetchImpl });
     assert.equal(await c.food('999'), null);
   });
 });

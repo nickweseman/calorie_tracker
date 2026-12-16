@@ -18,6 +18,7 @@ import type {
   DefaultOverrideBody,
   DuplicateGroupResponse,
   EntryStatus,
+  FatSecretStatus,
   FoodResponse,
   FoodSearchResponse,
   GoalBody,
@@ -251,6 +252,11 @@ export const api = {
   assignBarcode: (code: string, foodId: string) =>
     send<FoodResponse>('PUT', `/foods/barcode/${code}`, { foodId }),
   barcodeScans: () => get<BarcodeScanItem[]>('/foods/scans'),
+  autocompleteFoods: (q: string, limit = 8) =>
+    get<{ suggestions: string[] }>(
+      `/foods/autocomplete?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+  fatsecretStatus: () => get<FatSecretStatus>('/foods/fatsecret/status'),
   labelStatus: () =>
     get<{ enabled: boolean; provider: 'gemini' | 'anthropic' | null }>(
       '/foods/label/status',

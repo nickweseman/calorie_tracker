@@ -82,7 +82,7 @@ export function Today() {
   const date = params.date ?? today;
   const day = useDay(date);
   const maintenance = useMaintenance();
-  const { update, confirmSlot, overrideDefault, materializeDefault, setDayNote } =
+  const { update, remove, confirmSlot, overrideDefault, materializeDefault, setDayNote } =
     useLogMutations(date);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -109,23 +109,34 @@ export function Today() {
     },
   });
 
-  const drag = useMealDrag((entryId, targetSlotId) => {
-    const entry = day.data?.slots
-      .flatMap((s) => s.entries)
-      .find((e) => e.id === entryId);
-    if (!entry) return;
-    if (entry.fromDefault && entry.defaultItemId) {
-      materializeDefault.mutate({
-        slotId: entry.slotId,
-        date,
-        defaultItemId: entry.defaultItemId,
-        action: 'update',
-        targetSlotId,
-      });
-    } else {
-      update.mutate({ id: entryId, grams: entry.grams, slotId: targetSlotId, loggedOn: date });
-    }
-  });
+  const [confirmRemove, setConfirmRemove] = useState<LogEntryResponse | null>(null);
+
+  const drag = useMealDrag(
+    (entryId, targetSlotId) => {
+      const entry = day.data?.slots
+        .flatMap((s) => s.entries)
+        .find((e) => e.id === entryId);
+      if (!entry) return;
+      if (entry.fromDefault && entry.defaultItemId) {
+        materializeDefault.mutate({
+          slotId: entry.slotId,
+          date,
+          defaultItemId: entry.defaultItemId,
+          action: 'update',
+          targetSlotId,
+        });
+      } else {
+        update.mutate({ id: entryId, grams: entry.grams, slotId: targetSlotId, loggedOn: date });
+      }
+    },
+    (entryId) => {
+      const entry = day.data?.slots
+        .flatMap((s) => s.entries)
+        .find((e) => e.id === entryId);
+      if (!entry || entry.fromDefault) return;
+      setConfirmRemove(entry);
+    },
+  );
 
   usePrefetchAdjacentDays(date);
 
@@ -466,6 +477,7 @@ export function Today() {
                               id: entry.id,
                               label: entry.food.name,
                               slotId: slot.id,
+                              canLongPress: !entry.fromDefault,
                             })}
                             onMarkEaten={() => markItemEaten(entry)}
                             onOpen={() => {
@@ -526,6 +538,55 @@ export function Today() {
 
       {editing && (
         <EntrySheet entry={editing} date={date} onClose={() => setEditing(null)} />
+      )}
+
+      {confirmRemove && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-remove-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setConfirmRemove(null)}
+        >
+          <div
+            className="bg-card border-line w-full max-w-xs space-y-4 rounded-2xl border p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h2
+                id="confirm-remove-title"
+                className="text-ink text-base font-semibold"
+              >
+                Remove {confirmRemove.food.name}?
+              </h2>
+              <p className="text-muted text-[13px]">
+                {formatAmount(confirmRemove.grams, confirmRemove.food.gramsUnknown)} ·{' '}
+                {Math.round(confirmRemove.kcal)} kcal
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRemove(null)}
+                className="border-line text-muted active:bg-surface min-h-11 flex-1 rounded-xl border text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={remove.isPending}
+                onClick={() => {
+                  const id = confirmRemove.id;
+                  setConfirmRemove(null);
+                  remove.mutate(id);
+                }}
+                className="bg-danger text-surface min-h-11 flex-1 rounded-xl text-sm font-semibold disabled:opacity-50"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {copyTarget && day.data && (

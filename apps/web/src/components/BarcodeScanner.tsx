@@ -8,6 +8,7 @@ import { keys } from '../lib/queries.ts';
 import {
   detectBarcodeFromFile,
   detectLoop,
+  ensureAmbientAudioSession,
   ScanError,
   setTorch,
   startCamera,
@@ -23,9 +24,14 @@ interface ContinuousHit {
   message?: string;
 }
 
-/** Short soft confirmation tone on a continuous scan hit; silent if blocked. */
+/**
+ * Short soft confirmation tone on a continuous scan hit; silent if blocked.
+ * Declares an ambient audio session first so iOS mixes with background music
+ * or podcasts instead of pausing them.
+ */
 function beep() {
   try {
+    ensureAmbientAudioSession();
     const Ctx = window.AudioContext;
     if (!Ctx) return;
     const ctx = new Ctx();

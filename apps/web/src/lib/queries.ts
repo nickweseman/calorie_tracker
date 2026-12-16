@@ -46,6 +46,8 @@ export const keys = {
   brands: ['brands'] as const,
   myFoods: ['foods', 'mine'] as const,
   barcodeScans: ['foods', 'scans'] as const,
+  fatsecretStatus: ['foods', 'fatsecret', 'status'] as const,
+  autocomplete: (q: string) => ['foods', 'autocomplete', q] as const,
   labelStatus: ['foods', 'label', 'status'] as const,
   search: (q: string, part: 'local' | 'remote') => ['search', q, part] as const,
   goals: ['goals'] as const,

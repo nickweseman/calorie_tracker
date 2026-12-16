@@ -1,10 +1,11 @@
 import {
+  evaluateGoalStatus,
   formatNutrient,
   goalRemaining,
   NUTRIENTS,
-  round,
   type GoalTarget,
   type GoalTargets,
+  type GoalTone,
   type NutrientKey,
 } from '@eats/shared';
 
@@ -172,55 +173,7 @@ export function goalSubtitle(goal: GoalTarget | null, unit?: string): string {
   return `≤ ${Math.round(goal.amount).toLocaleString('en-US')}${u}`;
 }
 
-type StatusTone = 'under' | 'ok' | 'over' | 'muted';
-
-interface GoalStatus {
-  label: string;
-  tone: StatusTone;
-}
-
-/**
- * Evaluate a planned total against its goal (range, target, or limit).
- * - Range: clearly distinguishes under-min (warn/amber), in-range (ok/green), over-max (over/red).
- * - Target (minimum): clearly distinguishes under-target (muted) vs met (ok/green).
- * - Limit (maximum): under-limit (muted) vs over-limit (over/red).
- */
-function goalStatus(
-  value: number,
-  goal: GoalTarget | null,
-  unit: string,
-  verbose = false,
-): GoalStatus | null {
-  if (!goal) return null;
-  const u = unit === 'kcal' ? (verbose ? ' kcal' : '') : ` ${unit}`;
-  if (goal.kind === 'range' && goal.min !== undefined) {
-    if (value > goal.amount) {
-      const over = Math.round(value - goal.amount).toLocaleString('en-US');
-      return { label: `+${over}${u} over`, tone: 'over' };
-    }
-    if (value < goal.min) {
-      const need = Math.round(goal.min - value).toLocaleString('en-US');
-      return { label: `${need}${u} to min`, tone: 'under' };
-    }
-    const left = Math.round(goal.amount - value).toLocaleString('en-US');
-    return {
-      label: verbose ? `In range · ${left}${u} left` : `In range`,
-      tone: 'ok',
-    };
-  }
-  if (goal.kind === 'target') {
-    const left = Math.round(goal.amount - value);
-    if (left <= 0) return { label: 'Met ✓', tone: 'ok' };
-    return { label: `${left.toLocaleString('en-US')}${u} to go`, tone: 'muted' };
-  }
-  const left = Math.round(goal.amount - value);
-  if (left < 0) {
-    return { label: `+${Math.abs(left).toLocaleString('en-US')}${u} over`, tone: 'over' };
-  }
-  return { label: `${left.toLocaleString('en-US')}${u} left`, tone: 'muted' };
-}
-
-function statusPillClasses(tone: StatusTone): string {
+function statusPillClasses(tone: GoalTone): string {
   switch (tone) {
     case 'ok':
       return 'bg-lean/15 text-lean border-lean/30';
@@ -228,13 +181,17 @@ function statusPillClasses(tone: StatusTone): string {
       return 'bg-danger/15 text-danger border-danger/35';
     case 'under':
       return 'bg-warn/15 text-warn border-warn/30';
-    case 'muted':
-      return 'bg-raised text-muted border-line';
   }
 }
 
-function barColorFor(tone: StatusTone | undefined, baseColor: string, forceOver?: boolean): string {
-  if (forceOver || tone === 'over') return 'var(--color-danger)';
+function numberColorClass(tone: GoalTone | undefined): string {
+  if (tone === 'ok') return 'text-lean';
+  if (tone === 'over') return 'text-danger';
+  return 'text-ink';
+}
+
+function barColorFor(tone: GoalTone | undefined, baseColor: string): string {
+  if (tone === 'over') return 'var(--color-danger)';
   if (tone === 'ok') return 'var(--color-lean)';
   return baseColor;
 }
@@ -294,7 +251,7 @@ function MacroCard({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const status = goalStatus(planned, goal, unit);
+  const status = evaluateGoalStatus(planned, goal, unit);
   const geom = meterGeometry(eaten, planned, goal, fallbackScale);
   const barColor = barColorFor(status?.tone, color);
   const planRounded = Math.round(planned);
@@ -343,9 +300,7 @@ function MacroCard({
 
       <div className="mb-2 flex items-baseline justify-between gap-1.5">
         <span
-          className={`figure text-[21px] leading-none font-bold ${
-            status?.tone === 'over' ? 'text-danger' : 'text-ink'
-          }`}
+          className={`figure text-[21px] leading-none font-bold ${numberColorClass(status?.tone)}`}
         >
           {planRounded.toLocaleString('en-US')}
           <span className="text-faint ml-0.5 text-[11px] font-normal">{unit}</span>
@@ -422,13 +377,9 @@ export function DaySummary({
   const targets = goal?.targets ?? {};
   const left = goalRemaining(targets, planned);
   const kcalGoal = targets.kcal ?? null;
-  const kcalStatus = goalStatus(kcalPlan, kcalGoal, 'kcal', true);
-  const overGoal =
-    (kcalGoal?.kind === 'limit' || kcalGoal?.kind === 'range') &&
-    kcalGoal !== null &&
-    kcalPlan > kcalGoal.amount;
+  const kcalStatus = evaluateGoalStatus(kcalPlan, kcalGoal, 'kcal', true);
+  const overGoal = kcalStatus?.tone === 'over';
   const overMaintenance = maintenance !== null && kcalPlan > maintenance;
-  const alarmed = maintenance === null ? overGoal : overMaintenance;
   const kcalGeom = meterGeometry(kcalEaten, kcalPlan, kcalGoal, Math.max(kcalPlan, 2000));
 
   const carbGoal = targets.netCarbsG ?? targets.carbsG ?? null;
@@ -489,9 +440,7 @@ export function DaySummary({
             </span>
             <div className="figure mt-1 flex items-baseline gap-1.5">
               <span
-                className={`text-[30px] leading-none font-bold ${
-                  alarmed || kcalStatus?.tone === 'over' ? 'text-danger' : 'text-ink'
-                }`}
+                className={`text-[30px] leading-none font-bold ${numberColorClass(kcalStatus?.tone)}`}
               >
                 {kcalPlan.toLocaleString('en-US')}
               </span>
@@ -502,7 +451,7 @@ export function DaySummary({
           <div className="flex flex-col items-end gap-1">
             {kcalStatus && (
               <span
-                className={`figure rounded-full border px-2.5 py-1 text-[11px] leading-none font-semibold ${statusPillClasses(alarmed ? 'over' : kcalStatus.tone)}`}
+                className={`figure rounded-full border px-2.5 py-1 text-[11px] leading-none font-semibold ${statusPillClasses(kcalStatus.tone)}`}
               >
                 {kcalStatus.label}
               </span>
@@ -518,7 +467,7 @@ export function DaySummary({
         <Meter
           eatenFill={kcalGeom.eatenFill}
           plannedFill={kcalGeom.plannedFill}
-          color={barColorFor(kcalStatus?.tone, MACRO_META.kcal.color, alarmed)}
+          color={barColorFor(kcalStatus?.tone, MACRO_META.kcal.color)}
           minMark={kcalGeom.minMark}
           maxMark={kcalGeom.maxMark}
           className="h-2.5"
@@ -533,7 +482,7 @@ export function DaySummary({
               </span>
             )}
             {overGoal && maintenance !== null && (
-              <span className={`ml-auto ${overMaintenance ? 'text-danger' : 'text-faint'}`}>
+              <span className="text-faint ml-auto">
                 {overMaintenance
                   ? `${(kcalPlan - maintenance).toLocaleString('en-US')} over maintenance`
                   : `${(maintenance - kcalPlan).toLocaleString('en-US')} under maintenance`}

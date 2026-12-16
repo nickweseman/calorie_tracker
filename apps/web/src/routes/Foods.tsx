@@ -1,20 +1,25 @@
 import {
+  ALLERGEN_KEYS,
+  ALLERGEN_LABELS,
+  allergenState,
   searchWords,
+  type AllergenKey,
   type BulkFoodsBody,
   type FoodResponse,
   type MyFoodResponse,
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useDeferredValue, useLayoutEffect, useRef, useState } from 'react';
+import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { BottomBar, BottomBarSpacer } from '../components/BottomBar.tsx';
 import { DuplicatesCard } from '../components/DuplicatesCard.tsx';
+import { AvoidAllergenBadge, FoodThumbnail } from '../components/FoodAttributes.tsx';
 import { SourceCredit } from '../components/SourceCredit.tsx';
 import { FoodName, ROW } from '../components/FoodRow.tsx';
 import { Sheet } from '../components/Sheet.tsx';
 import { Button, Empty, ErrorNote, Spinner, StatusIcon } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
-import { keys } from '../lib/queries.ts';
+import { keys, useProfile } from '../lib/queries.ts';
 
 const isShared = (f: MyFoodResponse) => f.source !== 'custom';
 
@@ -126,7 +131,11 @@ export function Foods() {
     () => localStorage,
   );
   const [query, setQuery] = useRemembered('eats.foods.query', '', () => sessionStorage);
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [allergenFilter, setAllergenFilter] = useState<AllergenKey | ''>('');
   const mine = useQuery({ queryKey: keys.myFoods, queryFn: api.myFoods });
+  const profile = useProfile();
+  const avoidAllergens = profile.data?.avoidAllergens ?? [];
 
   /** Select mode: null when off, else the foods ticked so far. */
   const [selected, setSelected] = useState<Set<string> | null>(null);
@@ -232,7 +241,30 @@ export function Foods() {
   );
   const nudgeKey = habits.map((f) => f.id).join(',');
   const nudge = !guessing && habits.length > 0 && nudgeSeen !== nudgeKey;
-  const shown = foods.filter((f) => keep(f) && matches(f, words)).sort(order.compare);
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of foods) {
+      for (const cat of f.attributes?.categories ?? []) {
+        counts.set(cat, (counts.get(cat) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([c]) => c);
+  }, [foods]);
+
+  const shown = foods
+    .filter((f) => {
+      if (!keep(f) || !matches(f, words)) return false;
+      if (categoryFilter && !(f.attributes?.categories ?? []).includes(categoryFilter)) {
+        return false;
+      }
+      if (allergenFilter && allergenState(f.attributes, allergenFilter) === 'yes') {
+        return false;
+      }
+      return true;
+    })
+    .sort(order.compare);
   const picked = foods.filter((f) => selected?.has(f.id));
 
   return (
@@ -402,6 +434,39 @@ export function Foods() {
             )}
           </div>
 
+          {(categories.length > 0 || avoidAllergens.length > 0) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              {categories.length > 0 && (
+                <select
+                  aria-label="Filter by category"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="bg-raised border-line text-ink focus:border-accent min-h-9 rounded-full border px-3 text-[12px] focus:outline-none"
+                >
+                  <option value="">All categories</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                aria-label="Hide foods containing allergen"
+                value={allergenFilter}
+                onChange={(e) => setAllergenFilter(e.target.value as AllergenKey | '')}
+                className="bg-raised border-line text-ink focus:border-accent min-h-9 rounded-full border px-3 text-[12px] focus:outline-none"
+              >
+                <option value="">Allergen filter…</option>
+                {ALLERGEN_KEYS.map((k) => (
+                  <option key={k} value={k}>
+                    Hide confirmed {ALLERGEN_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {notice && (
             <p role="status" className="text-muted mb-2 text-[13px]">
               <span className="text-accent" aria-hidden>
@@ -443,13 +508,24 @@ export function Foods() {
                     className={`${ROW} gap-3`}
                   >
                     {selected && <Tick on={selected.has(f.id)} />}
-                    <FoodName
-                      name={f.name}
-                      brand={f.brand}
-                      estimated={f.estimated}
-                      shared={isShared(f)}
-                      hidden={f.hidden}
-                    />
+                    <FoodThumbnail attributes={f.attributes} name={f.name} />
+                    <span className="min-w-0 flex-1 space-y-0.5 text-left">
+                      <FoodName
+                        name={f.name}
+                        brand={f.brand}
+                        estimated={f.estimated}
+                        shared={isShared(f)}
+                        hidden={f.hidden}
+                      />
+                      {avoidAllergens.length > 0 && (
+                        <span className="block pt-0.5">
+                          <AvoidAllergenBadge
+                            attributes={f.attributes}
+                            avoidAllergens={avoidAllergens}
+                          />
+                        </span>
+                      )}
+                    </span>
                     {f.entries > 0 && (
                       <span className="text-faint nums ml-auto shrink-0 text-[13px]">
                         <span aria-hidden>{f.entries}×</span>

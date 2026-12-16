@@ -50,7 +50,26 @@ function getDetector(): Promise<Detector> {
   return detectorPromise;
 }
 
+/**
+ * Request an ambient/mixable audio session on iOS Safari 16.4+ so opening the
+ * camera or playing the scan confirmation beep never pauses music or podcasts
+ * playing from another app.
+ */
+export function ensureAmbientAudioSession(): void {
+  try {
+    const nav = navigator as Navigator & {
+      audioSession?: { type: string };
+    };
+    if (nav.audioSession && nav.audioSession.type !== 'ambient') {
+      nav.audioSession.type = 'ambient';
+    }
+  } catch {
+    // Browser lacks AudioSession API or rejected the hint.
+  }
+}
+
 export async function startCamera(video: HTMLVideoElement): Promise<MediaStream> {
+  ensureAmbientAudioSession();
   if (!window.isSecureContext) {
     throw new ScanError(
       'insecure-context',
@@ -93,6 +112,8 @@ export async function startCamera(video: HTMLVideoElement): Promise<MediaStream>
     throw new ScanError('unsupported', "The camera couldn't be started.");
   }
 
+  video.muted = true;
+  video.playsInline = true;
   video.srcObject = stream;
   await video.play();
   return stream;
