@@ -16,6 +16,9 @@ if (-not (Test-Path $pythonExe)) {
 $logsDir = Join-Path $repoRoot 'logs'
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
+. (Join-Path $PSScriptRoot 'JobObject.ps1')
+$jobHandle = [BodyTracker.ProcessJob]::CreateKillOnCloseJob()
+
 $supervisorLog = Join-Path $logsDir 'scale-supervisor.log'
 
 function Write-SupervisorLog {
@@ -72,6 +75,10 @@ try {
             -RedirectStandardError $errLog `
             -PassThru
 
+        $null = $proc.Handle
+        if ($jobHandle -ne [IntPtr]::Zero) {
+            [void][BodyTracker.ProcessJob]::Assign($jobHandle, $proc.Handle)
+        }
         Write-SupervisorLog "Started body_scale_service.py (pid=$($proc.Id))"
         $proc.WaitForExit()
         $exitCode = $proc.ExitCode
@@ -93,4 +100,5 @@ try {
         Write-SupervisorLog "Supervisor stopping; terminating body_scale_service.py (pid=$($proc.Id))"
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     }
+    [BodyTracker.ProcessJob]::Close($jobHandle)
 }

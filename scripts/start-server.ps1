@@ -22,6 +22,9 @@ if (-not (Test-Path $webDist)) {
 $logsDir = Join-Path $repoRoot 'logs'
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
+. (Join-Path $PSScriptRoot 'JobObject.ps1')
+$jobHandle = [BodyTracker.ProcessJob]::CreateKillOnCloseJob()
+
 $supervisorLog = Join-Path $logsDir 'supervisor.log'
 
 function Write-SupervisorLog {
@@ -90,6 +93,9 @@ try {
 
         # Accessing .Handle in Windows PowerShell 5.1 ensures .ExitCode is populated after exit.
         $null = $proc.Handle
+        if ($jobHandle -ne [IntPtr]::Zero) {
+            [void][BodyTracker.ProcessJob]::Assign($jobHandle, $proc.Handle)
+        }
         Write-SupervisorLog "Started node.exe (pid=$($proc.Id))"
 
         $healthFailures = 0
@@ -138,4 +144,5 @@ try {
         Write-SupervisorLog "Supervisor stopping; terminating node.exe (pid=$($proc.Id))"
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     }
+    [BodyTracker.ProcessJob]::Close($jobHandle)
 }
