@@ -345,9 +345,16 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        Health export; added `GET /api/weights?all=true`, `DELETE /api/weights/id/:id`, and a collapsible
        **Weigh-in history** list in `WeightCard` with time, origin, body fat %, `Canonical` badge, and
        two-tap delete + confirm (promoting the next reading automatically).
+    10. **Supervisor Job Object fix (`scripts/JobObject.ps1`, `start-scale-listener.ps1`, `start-server.ps1`):**
+        child/grandchild processes are assigned to a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+        so `Stop-ScheduledTask` terminates the entire process tree with zero orphaned `python.exe` or `node.exe`
+        processes.
 - **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops
-  visibility): SPEC ONLY, added 2026-12-15, rewritten same evening. Do NOT implement until Nick gives
-  the go-ahead.** From a three-pass whole-code review refocused on ordinary daily use, not attacker
+  visibility): NEXT UP (SPEC ONLY, added 2026-12-15, rewritten same evening). Ready to start when Nick
+  says "proceed with phase 13".** *(Note: WS5's multi-row weights, first-of-day canonical, and per-row
+  delete/history are ALREADY DONE in `0029_multi_weights.sql` — do not duplicate; remaining WS5 items are
+  derived scale window, manual overwrite confirm / >5 lb sanity warn, vesync-origin exclusion from Apple
+  Health export, and weight chart trend/direction polish.)* From a three-pass whole-code review refocused on ordinary daily use, not attacker
   scenarios (deprioritized; only loopback bind + log redaction kept), plus Nick's VeSync-referenced
   redesign. Full detail SPEC.md → "Phase 13 detail"; workstreams 1–4 land first. Headlines: VeSync-style
   Add screen (search at top, star for favorite meals, no suggestion sections/tabs/staging list, recents
@@ -385,23 +392,26 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`, `foodScale.ts` (ESN00 BLE
     decoder), `units.ts` (`g | oz | lb:oz | mL | mL milk` conversion), `reports.ts` (streaks, best/worst
     days, Sun–Sat weekly & monthly rollups, RFC 4180 CSV, shareable summary), `attributes.ts` (tri-state
-    allergens/dietary preferences, images, categories, food form, nutrient tags).
+    allergens/dietary preferences, images, categories, food form, nutrient tags), `weeklyBudget.ts`
+    (Sun–Sat weekly budget & per-remaining-day pace), `biometrics.ts` (waist in/cm, JP3 + 1-site caliper
+    BF%), `expenditure.ts` (read-only 28-day adaptive maintenance), `conflicts.ts` (>15% cross-source check).
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0026_fatsecret_premier`),
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0029_multi_weights`),
     `lib/` (foods, log, meals, meal-photo, apple-health, planning, weights, sources, usda, fatsecret,
     off, label, oauth, tokens, dedupe, client-ip),
-    `routes/` (REST under `/api`, `planning.ts`, `health-sync.ts`, `export.ts` JSON v5 +
+    `routes/` (REST under `/api`, `planning.ts`, `biometrics.ts`, `health-sync.ts`, `export.ts` JSON v5 +
     `/api/export/csv`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
   - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Week, Defaults, Favorites, Add,
     NewFood, Foods, Trends, Settings, Login; `components/` including `BarcodeScanner.tsx`,
-    `MealPhotoSheet.tsx`, `AppleHealthCard.tsx`, `FoodAttributes.tsx`, `FoodPicker.tsx`,
+    `MealPhotoSheet.tsx`, `QuickAddSheet.tsx`, `AdaptiveExpenditureCard.tsx`, `BiometricsCard.tsx`,
+    `AppleHealthCard.tsx`, `SourceBadge.tsx`, `SourceCredit.tsx`, `FoodAttributes.tsx`, `FoodPicker.tsx`,
     `AmountUnitInput.tsx`, `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`,
     `FavoriteMealSheets.tsx`; `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill +
     ambient audio session, `lib/foodScale.ts` Web Bluetooth singleton, `lib/useMealDrag.ts` drag-to-move
     + long-press-to-remove, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
-    against the local Postgres dev DB with throwaway users).
-- `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`,
+    against the local Postgres dev DB with throwaway users; 351 tests passing).
+- `scripts/`: PowerShell hosting scripts (`JobObject.ps1`, `start-server.ps1`, `restart-server.ps1`,
   `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, `install-tasks.ps1`). Logs go to git-ignored
   `logs/`; nightly dumps go to git-ignored `backups/`.
 - `listener/`: Python Bluetooth scripts (`scan.py`, `read_body.py`, `read_food.py` with decoded ESN00
