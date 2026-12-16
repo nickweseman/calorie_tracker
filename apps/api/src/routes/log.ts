@@ -56,6 +56,7 @@ import {
   resolveDay,
   resolveSlot,
   setDefaultOverride,
+  slotActiveOnDate,
 } from '../lib/planning.ts';
 
 const idParam = z.object({ id: z.uuid() });
@@ -482,11 +483,15 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           return { body: { copied: 0, entryIds: [], fromDate, replacedDefault: false } };
         }
 
-        const shouldSkipDefault = Boolean(replaceDefault && curSlot?.defaultState === 'active');
-
         const foodIds = [...new Set(sourceEntries.map((e) => e.food.id))];
         const foodRows = await db.select().from(foods).where(inArray(foods.id, foodIds));
         const foodById = new Map(foodRows.map((f) => [f.id, f]));
+        const validEntries = sourceEntries.filter((e) => foodById.has(e.food.id));
+        if (validEntries.length === 0) {
+          return { body: { copied: 0, entryIds: [], fromDate, replacedDefault: false } };
+        }
+
+        const shouldSkipDefault = Boolean(replaceDefault && curSlot?.defaultState === 'active');
         const today = toDateKey();
         const status = date > today ? ('planned' as const) : ('eaten' as const);
         const eatenAt = new Date();
@@ -506,9 +511,8 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
                 set: { mode: 'skip' },
               });
           }
-          for (const src of sourceEntries) {
-            const food = foodById.get(src.food.id);
-            if (!food) continue;
+          for (const src of validEntries) {
+            const food = foodById.get(src.food.id)!;
             const [row] = await tx
               .insert(logEntries)
               .values({
@@ -582,7 +586,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         entryConds.push(inArray(logEntries.slotId, filterSlotIds));
       }
 
-      const [realDates, allDefaults, overrides] = await Promise.all([
+      const [realDates, allDefaults, overrides, userSlots] = await Promise.all([
         db
           .selectDistinct({ date: logEntries.loggedOn })
           .from(logEntries)
@@ -609,9 +613,11 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               between(defaultMealOverrides.date, from, to),
             ),
           ),
+        db.select().from(mealSlots).where(eq(mealSlots.userId, user.id)),
       ]);
 
       const occupied = new Set<string>(realDates.map((r) => r.date));
+      const slotById = new Map(userSlots.map((s) => [s.id, s]));
 
       const filteredDefaults = filterSlotIds
         ? allDefaults.filter((d) => filterSlotIds.includes(d.slotId))
@@ -640,6 +646,8 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           const d = addDays(from, i);
           if (occupied.has(d)) continue;
           for (const [sid, versions] of bySlot) {
+            const slotRow = slotById.get(sid);
+            if (!slotRow || !slotActiveOnDate(slotRow, d)) continue;
             let active: { id: string; effectiveFrom: string } | null = null;
             for (const v of versions) {
               if (v.effectiveFrom <= d) active = v;

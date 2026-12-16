@@ -153,6 +153,7 @@ export function MealPhotoSheet({
   const [manualQuery, setManualQuery] = useState('');
   const [manualHits, setManualHits] = useState<MealPhotoCandidate[]>([]);
   const [manualSearching, setManualSearching] = useState(false);
+  const manualSearchAbortRef = useRef<AbortController | null>(null);
   const [hydratingRef, setHydratingRef] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -330,12 +331,15 @@ export function MealPhotoSheet({
   const runManualSearch = async (query: string) => {
     const q = query.trim();
     if (q.length < 2) return;
+    manualSearchAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualSearchAbortRef.current = controller;
     setManualSearching(true);
     setLocalError(null);
     try {
       const [localRes, remoteRes] = await Promise.all([
-        api.searchFoods(q, 'local'),
-        api.searchFoods(q, 'remote'),
+        api.searchFoods(q, 'local', controller.signal),
+        api.searchFoods(q, 'remote', controller.signal),
       ]);
       const hits: MealPhotoCandidate[] = [
         ...localRes.local.slice(0, 4).map((f) => ({

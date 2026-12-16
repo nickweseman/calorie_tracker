@@ -900,6 +900,8 @@ export const updateFoodPrefsBody = z.object({
   iconOverride: z.string().trim().max(500).nullable().optional(),
   /** Stamp curatedAt = now (true) or clear (false). */
   curated: z.boolean().optional(),
+  /** Optional cropped photo data URL to upload atomically with prefs in one transaction. */
+  photoDataUrl: z.string().min(20).max(300_000).optional(),
 });
 export type UpdateFoodPrefsBody = z.infer<typeof updateFoodPrefsBody>;
 
@@ -1061,6 +1063,8 @@ export const daySummaryResponse = z.object({
   planned: nutrientsResponse.nullable(),
   /** True when at least one unconfirmed planned entry exists on this day. */
   hasPlanned: z.boolean(),
+  /** True only when an explicit (non-virtual-default) planned entry exists on this day. */
+  hasExplicitPlanned: z.boolean().optional(),
   /** True when at least one active default meal filled this day. */
   hasDefaults: z.boolean(),
   /** Goal judged against eaten totals (used by Trends). */

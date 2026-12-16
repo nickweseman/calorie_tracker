@@ -101,6 +101,27 @@ export function Today() {
     entryIds: string[];
     replacedDefaultSlotId?: string;
   } | null>(null);
+  const undoRepeat = useMutation({
+    mutationFn: async (target: NonNullable<typeof repeatUndo>) => {
+      for (const id of target.entryIds) {
+        await api.deleteEntry(id);
+      }
+      if (target.replacedDefaultSlotId) {
+        await api.overrideDefault({
+          slotId: target.replacedDefaultSlotId,
+          date,
+          mode: 'restore',
+        });
+      }
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.day(date) });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+      void qc.invalidateQueries({ queryKey: ['recent'] });
+      setRepeatUndo(null);
+      setNotice(null);
+    },
+  });
   const [confirmRepeatSlot, setConfirmRepeatSlot] = useState<DaySlotResponse | null>(null);
   const repeatYesterday = useMutation({
     mutationFn: (vars: { slotId: string; replaceDefault?: boolean }) =>
@@ -162,10 +183,12 @@ export function Today() {
     enabled: date === today,
     staleTime: 5 * 60_000,
   });
-  const stalePlannedDays = (recentPastSummary.data ?? []).filter((d) => Boolean(d.hasPlanned));
+  const stalePlannedDays = (recentPastSummary.data ?? []).filter((d) =>
+    Boolean(d.hasExplicitPlanned),
+  );
 
   const latestWeights = useQuery({
-    queryKey: ['weights-latest'],
+    queryKey: ['weights', 'latest'],
     queryFn: ({ signal }) => api.latestWeightDates(signal),
     enabled: date === today,
     staleTime: 5 * 60_000,
@@ -366,20 +389,11 @@ export function Today() {
             {repeatUndo && repeatUndo.entryIds.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  for (const id of repeatUndo.entryIds) remove.mutate(id);
-                  if (repeatUndo.replacedDefaultSlotId) {
-                    overrideDefault.mutate({
-                      slotId: repeatUndo.replacedDefaultSlotId,
-                      mode: 'restore',
-                    });
-                  }
-                  setRepeatUndo(null);
-                  setNotice(null);
-                }}
-                className="underline underline-offset-4"
+                disabled={undoRepeat.isPending}
+                onClick={() => undoRepeat.mutate(repeatUndo)}
+                className="underline underline-offset-4 disabled:opacity-50"
               >
-                Undo
+                {undoRepeat.isPending ? 'Undoing…' : 'Undo'}
               </button>
             )}
           </div>

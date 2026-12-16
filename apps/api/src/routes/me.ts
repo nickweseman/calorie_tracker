@@ -23,7 +23,7 @@ import {
   weightEntryResponse,
   withDefaultKinds,
 } from '@eats/shared';
-import { and, asc, between, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, between, desc, eq, lte, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -452,17 +452,24 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req) => {
       const user = await requireUser(req);
+      const today = toDateKey();
       const [[anyRow], [scaleRow]] = await Promise.all([
         db
           .select({ measuredOn: weights.measuredOn })
           .from(weights)
-          .where(eq(weights.userId, user.id))
+          .where(and(eq(weights.userId, user.id), lte(weights.measuredOn, today)))
           .orderBy(desc(weights.measuredOn))
           .limit(1),
         db
           .select({ measuredOn: weights.measuredOn })
           .from(weights)
-          .where(and(eq(weights.userId, user.id), eq(weights.origin, 'scale')))
+          .where(
+            and(
+              eq(weights.userId, user.id),
+              eq(weights.origin, 'scale'),
+              lte(weights.measuredOn, today),
+            ),
+          )
           .orderBy(desc(weights.measuredOn))
           .limit(1),
       ]);

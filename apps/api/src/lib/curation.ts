@@ -11,6 +11,7 @@ import {
 } from '@eats/shared';
 import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
+type Executor = Database | Parameters<Parameters<Database['transaction']>[0]>[0];
 import { foodPhotos, foods, logEntries, userFoodPrefs } from '../db/schema.ts';
 import { forPicking, recentFoods, visibleTo } from './foods.ts';
 import { fetchOffImageByBarcode, fetchOffImageBySearch } from './icons.ts';
@@ -47,7 +48,7 @@ export function applyFoodPref(food: FoodResponse, pref: FoodPrefRow | undefined)
 
 /** Update per-user display name, pin state, icon override, and/or curation flag for any food. */
 export async function updateFoodPrefs(
-  db: Database,
+  db: Executor,
   userId: string,
   foodId: string,
   body: UpdateFoodPrefsBody,

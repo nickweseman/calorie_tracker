@@ -39,7 +39,7 @@ export function FoodCurationEditor({
     queryFn: () => api.food(food.id),
     staleTime: 0,
   });
-  const hydrated = !freshFoodQuery.isPending;
+  const hydrated = freshFoodQuery.isSuccess && freshFoodQuery.data?.id === food.id;
   const sourceFood = freshFoodQuery.data ?? food;
 
   const [displayName, setDisplayName] = useState(sourceFood.name);
@@ -123,10 +123,6 @@ export function FoodCurationEditor({
 
   const savePrefs = useMutation({
     mutationFn: async (opts: { curate?: boolean }) => {
-      // Upload staged cropped photo only on Save so Cancel never leaves a photo live.
-      if (stagedPhotoDataUrl && selectedOverride === 'photo') {
-        await api.uploadFoodPhoto(food.id, stagedPhotoDataUrl);
-      }
       const trimmed = displayName.trim();
       const origName = sourceFood.originalName ?? sourceFood.name;
       const body: Parameters<typeof api.updateFoodPrefs>[1] = {};
@@ -138,6 +134,10 @@ export function FoodCurationEditor({
       }
       if (dirtyIcon) {
         body.iconOverride = selectedOverride;
+      }
+      if (stagedPhotoDataUrl && selectedOverride === 'photo') {
+        // Sent atomically with prefs so a failed Save never leaves a new photo live.
+        body.photoDataUrl = stagedPhotoDataUrl;
       }
       if (opts.curate) {
         body.curated = true;
@@ -504,6 +504,21 @@ export function FoodCurationEditor({
           </div>
         )}
       </div>
+
+      {freshFoodQuery.isError && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12px]">
+          <span className="text-danger">
+            Couldn&apos;t load latest settings — retry before saving.
+          </span>
+          <button
+            type="button"
+            onClick={() => void freshFoodQuery.refetch()}
+            className="text-accent shrink-0 font-medium underline underline-offset-4"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {savePrefs.error instanceof ApiError && (
         <ErrorNote>{savePrefs.error.message}</ErrorNote>

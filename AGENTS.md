@@ -445,7 +445,8 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   user's personal food/weight data. Secrets go in `.env`; `.env.example` lists the names.
 - `captures/` (Bluetooth scans, readings) is git-ignored: device addresses and real weights.
 - **Before calling work done:** `npm test`, `npm run typecheck`, `npm run build` all pass. Add node:test
-  tests for new logic.
+  tests for new logic. **Always live-verify changed UI surfaces in the browser (tap through and inspect
+  screenshots against the freshly deployed build) before reporting done.**
 - **Schema changes:** edit `apps/api/src/db/schema.ts`, run `npm run db:generate`, rename the migration
   to a readable name (and its tag in `migrations/meta/_journal.json`, keeping the trailing newline),
   then `npm run db:migrate`. A second `db:generate` must report no changes. Never edit applied migrations.

@@ -379,7 +379,7 @@ export async function saveDefaultMeal(
 }
 
 /** Whether a slot's virtual default applies on a given date (taking archive date into account). */
-function slotActiveOnDate(slot: SlotRow, date: string): boolean {
+export function slotActiveOnDate(slot: SlotRow, date: string): boolean {
   if (!slot.archivedAt) return true;
   return toDateKey(slot.archivedAt) > date;
 }
@@ -1314,6 +1314,7 @@ export async function daySummariesWithDefaults(
       ...eatenOut,
       planned: plannedOut,
       hasPlanned,
+      hasExplicitPlanned: realPlanned !== null,
       hasDefaults,
       goal: applicableGoal
         ? summaryGoalOf(applicableGoal, eatenOut, eatenMap !== null)

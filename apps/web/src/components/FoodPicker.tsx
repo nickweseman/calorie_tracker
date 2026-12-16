@@ -200,18 +200,33 @@ export function FoodPicker({
     );
   };
 
-  /** Not what you meant: off the log. */
+  /** Not what you meant: off the log. Sequentially deletes entries BEFORE restoring any skipped default. */
+  const undoMutation = useMutation({
+    mutationFn: async (target: NonNullable<typeof last>) => {
+      for (const id of target.entryIds) {
+        await api.deleteEntry(id);
+      }
+      if (target.replacedDefaultSlotId) {
+        await api.overrideDefault({
+          slotId: target.replacedDefaultSlotId,
+          date,
+          mode: 'restore',
+        });
+      }
+      return target;
+    },
+    onSuccess: (target) => {
+      void qc.invalidateQueries({ queryKey: keys.day(date) });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+      void qc.invalidateQueries({ queryKey: ['recent'] });
+      if (target.slots) weighIn.restore(target.slots);
+      setLast(null);
+    },
+  });
+
   const undo = () => {
-    if (!last) return;
-    for (const id of last.entryIds) remove.mutate(id);
-    if (last.replacedDefaultSlotId) {
-      overrideDefault.mutate({
-        slotId: last.replacedDefaultSlotId,
-        mode: 'restore',
-      });
-    }
-    if (last.slots) weighIn.restore(last.slots);
-    setLast(null);
+    if (!last || undoMutation.isPending) return;
+    undoMutation.mutate(last);
   };
 
   const guesses = new Map<string, FoodResponse>();
@@ -664,56 +679,7 @@ export function FoodPicker({
                 <div
                   key={f.id}
                   data-pin-id={f.id}
-                  onPointerDown={
-                    reorderingPins
-                      ? (e) => {
-                          if ((e.target as HTMLElement).closest('button[data-pin-step]')) return;
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                          setDragPinId(f.id);
-                          setDragOverPinId(f.id);
-                        }
-                      : undefined
-                  }
-                  onPointerMove={
-                    reorderingPins
-                      ? (e) => {
-                          if (dragPinId !== f.id) return;
-                          const hit = document
-                            .elementFromPoint(e.clientX, e.clientY)
-                            ?.closest<HTMLElement>('[data-pin-id]');
-                          const overId = hit?.dataset.pinId ?? null;
-                          if (overId && overId !== dragOverPinId) {
-                            setDragOverPinId(overId);
-                          }
-                        }
-                      : undefined
-                  }
-                  onPointerUp={
-                    reorderingPins
-                      ? (e) => {
-                          if (dragPinId !== f.id) return;
-                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                            e.currentTarget.releasePointerCapture(e.pointerId);
-                          }
-                          if (dragOverPinId && dragOverPinId !== f.id) {
-                            dropPinOn(f.id, dragOverPinId);
-                          }
-                          setDragPinId(null);
-                          setDragOverPinId(null);
-                        }
-                      : undefined
-                  }
-                  onPointerCancel={
-                    reorderingPins
-                      ? () => {
-                          setDragPinId(null);
-                          setDragOverPinId(null);
-                        }
-                      : undefined
-                  }
                   className={`bg-card relative flex items-center gap-2 rounded-2xl border p-2 transition-colors ${
-                    reorderingPins ? 'touch-none select-none cursor-grab' : ''
-                  } ${
                     isDropTarget
                       ? 'border-accent bg-accent-soft'
                       : dragPinId === f.id
@@ -746,27 +712,71 @@ export function FoodPicker({
                     </span>
                   </button>
                   {reorderingPins ? (
-                    <div className="flex shrink-0 flex-col gap-0.5">
-                      <button
-                        type="button"
-                        data-pin-step
-                        disabled={idx === 0 || reorderPins.isPending}
-                        onClick={() => movePin(idx, -1)}
-                        aria-label={`Move ${f.name} earlier`}
-                        className="border-line text-muted grid size-6 place-items-center rounded border text-[11px] disabled:opacity-30"
+                    <div className="flex shrink-0 items-center gap-1">
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Drag to reorder ${f.name}`}
+                        onPointerDown={(e) => {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          setDragPinId(f.id);
+                          setDragOverPinId(f.id);
+                        }}
+                        onPointerMove={(e) => {
+                          if (dragPinId !== f.id) return;
+                          const hit = document
+                            .elementFromPoint(e.clientX, e.clientY)
+                            ?.closest<HTMLElement>('[data-pin-id]');
+                          const overId = hit?.dataset.pinId ?? null;
+                          if (overId && overId !== dragOverPinId) {
+                            setDragOverPinId(overId);
+                          }
+                        }}
+                        onPointerUp={(e) => {
+                          if (dragPinId !== f.id) return;
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                          const hit = document
+                            .elementFromPoint(e.clientX, e.clientY)
+                            ?.closest<HTMLElement>('[data-pin-id]');
+                          const finalOverId = hit?.dataset.pinId ?? dragOverPinId;
+                          if (finalOverId && finalOverId !== f.id) {
+                            dropPinOn(f.id, finalOverId);
+                          }
+                          setDragPinId(null);
+                          setDragOverPinId(null);
+                        }}
+                        onPointerCancel={() => {
+                          setDragPinId(null);
+                          setDragOverPinId(null);
+                        }}
+                        className="text-muted grid h-11 w-6 touch-none select-none cursor-grab place-items-center rounded text-base active:cursor-grabbing"
                       >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        data-pin-step
-                        disabled={idx === pinnedList.length - 1 || reorderPins.isPending}
-                        onClick={() => movePin(idx, 1)}
-                        aria-label={`Move ${f.name} later`}
-                        className="border-line text-muted grid size-6 place-items-center rounded border text-[11px] disabled:opacity-30"
-                      >
-                        ↓
-                      </button>
+                        ⠿
+                      </span>
+                      <div className="flex flex-col gap-0.5">
+                        <button
+                          type="button"
+                          data-pin-step
+                          disabled={idx === 0 || reorderPins.isPending}
+                          onClick={() => movePin(idx, -1)}
+                          aria-label={`Move ${f.name} earlier`}
+                          className="border-line text-muted grid size-6 place-items-center rounded border text-[11px] disabled:opacity-30"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          data-pin-step
+                          disabled={idx === pinnedList.length - 1 || reorderPins.isPending}
+                          onClick={() => movePin(idx, 1)}
+                          aria-label={`Move ${f.name} later`}
+                          className="border-line text-muted grid size-6 place-items-center rounded border text-[11px] disabled:opacity-30"
+                        >
+                          ↓
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <button

@@ -285,13 +285,16 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         limit !== undefined || offset > 0 ? myFoodsCount(db, user.id) : Promise.resolve(-1),
       ]);
       const totalCount = total >= 0 ? total : page.length;
-      // Lightweight ETag revalidation (Phase 13 WS10) so warm polls return 304.
-      const sig = `${totalCount}:${offset}:${page.length}:${page.reduce((a, f) => a + f.entries, 0)}:${page.filter((f) => f.hasPhoto).length}`;
-      const etag = `W/"mine-${sig}"`;
-      if (req.headers['if-none-match'] === etag) {
-        return reply.status(304).send(null);
+      // Lightweight ETag revalidation on full unpaginated fetches only (paginated
+      // slices omit ETag so off-page edits cannot cause a stale 304).
+      if (limit === undefined && offset === 0) {
+        const sig = `${totalCount}:${page.reduce((a, f) => a + f.entries, 0)}:${page.filter((f) => f.hasPhoto).length}`;
+        const etag = `W/"mine-${sig}"`;
+        if (req.headers['if-none-match'] === etag) {
+          return reply.status(304).send(null);
+        }
+        reply.header('ETag', etag);
       }
-      reply.header('ETag', etag);
       reply.header('X-Total-Count', String(totalCount));
       return page;
     },
@@ -754,15 +757,33 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       schema: {
         params: idParam,
         body: updateFoodPrefsBody,
-        response: { 200: foodResponse, 404: errorResponse },
+        response: { 200: foodResponse, 400: errorResponse, 404: errorResponse },
       },
     },
     async (req, reply) => {
       const user = await requireUser(req);
+      let parsedPhoto: { mime: string; dataBase64: string } | null = null;
+      if (req.body.photoDataUrl !== undefined) {
+        const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+          req.body.photoDataUrl.trim(),
+        );
+        if (!m) {
+          return reply
+            .status(400)
+            .send({ error: 'Photo must be a JPEG, PNG, or WebP data URL.' });
+        }
+        const mime = m[1]!;
+        const dataBase64 = m[2]!;
+        if (Buffer.byteLength(dataBase64, 'base64') > 200_000) {
+          return reply.status(400).send({ error: 'Photo is too large (max 200 KB).' });
+        }
+        parsedPhoto = { mime, dataBase64 };
+      }
+
       let effectiveOverride = req.body.iconOverride;
       // When the user picks a remote candidate URL, cache it locally into food_photos
       // with isManual=true so it loads fast, works offline, and survives refresh.
-      if (effectiveOverride && effectiveOverride.startsWith('url:')) {
+      if (!parsedPhoto && effectiveOverride && effectiveOverride.startsWith('url:')) {
         const remoteUrl = effectiveOverride.slice(4);
         const cached = await cacheFoodPhotoFromUrl(
           db,
@@ -774,9 +795,39 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         );
         if (cached) effectiveOverride = 'photo';
       }
-      const updated = await updateFoodPrefs(db, user.id, req.params.id, {
-        ...req.body,
-        ...(effectiveOverride !== undefined ? { iconOverride: effectiveOverride } : {}),
+
+      const updated = await db.transaction(async (tx) => {
+        if (parsedPhoto) {
+          const [foodRow] = await tx
+            .select({ id: foods.id })
+            .from(foods)
+            .where(eq(foods.id, req.params.id))
+            .limit(1);
+          if (!foodRow) return null;
+          await tx
+            .insert(foodPhotos)
+            .values({
+              foodId: req.params.id,
+              mime: parsedPhoto.mime,
+              dataBase64: parsedPhoto.dataBase64,
+              isManual: true,
+              updatedAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: foodPhotos.foodId,
+              set: {
+                mime: parsedPhoto.mime,
+                dataBase64: parsedPhoto.dataBase64,
+                isManual: true,
+                updatedAt: new Date(),
+              },
+            });
+          effectiveOverride = 'photo';
+        }
+        return updateFoodPrefs(tx, user.id, req.params.id, {
+          ...req.body,
+          ...(effectiveOverride !== undefined ? { iconOverride: effectiveOverride } : {}),
+        });
       });
       if (!updated) return reply.status(404).send({ error: 'No such food.' });
 

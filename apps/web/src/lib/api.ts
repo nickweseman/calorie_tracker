@@ -131,6 +131,20 @@ async function request<T>(
   init: RequestInit = {},
   timeoutMs = TIMEOUT_MS,
 ): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    path !== '/auth/login' &&
+    path !== '/auth/register' &&
+    path !== '/auth/logout' &&
+    isOfflineReadOnly()
+  ) {
+    throw new ApiError(
+      'Offline — viewing a cached snapshot (read-only). Reconnect to save changes.',
+      0,
+    );
+  }
   let res: Response;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal =
@@ -201,27 +215,12 @@ function newIdempotencyKey(): string {
 
 const get = <T>(path: string, signal?: AbortSignal) =>
   request<T>(path, signal ? { signal } : {});
-const send = <T>(method: string, path: string, body?: unknown, idempotencyKey?: string) => {
-  if (
-    method !== 'GET' &&
-    path !== '/auth/login' &&
-    path !== '/auth/register' &&
-    path !== '/auth/logout' &&
-    isOfflineReadOnly()
-  ) {
-    return Promise.reject(
-      new ApiError(
-        'Offline — viewing a cached snapshot (read-only). Reconnect to save changes.',
-        0,
-      ),
-    );
-  }
-  return request<T>(path, {
+const send = <T>(method: string, path: string, body?: unknown, idempotencyKey?: string) =>
+  request<T>(path, {
     method,
     headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-};
 async function sendIdempotent<T>(method: string, path: string, body?: unknown): Promise<T> {
   const sig = `${method}:${path}:${body === undefined ? '' : JSON.stringify(body)}`;
   const key = pendingIdempotencyKeys.get(sig) ?? newIdempotencyKey();
@@ -254,8 +253,8 @@ export const api = {
     }
   },
   login: async (body: { email: string; password: string }) => {
-    clearOfflineSnapshots();
     const user = await send<UserResponse>('POST', '/auth/login', body);
+    clearOfflineSnapshots();
     saveMeSnapshot(user);
     return user;
   },
@@ -265,8 +264,8 @@ export const api = {
     displayName: string;
     inviteCode: string;
   }) => {
-    clearOfflineSnapshots();
     const user = await send<UserResponse>('POST', '/auth/register', body);
+    clearOfflineSnapshots();
     saveMeSnapshot(user);
     return user;
   },

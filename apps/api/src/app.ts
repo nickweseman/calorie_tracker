@@ -57,10 +57,7 @@ export interface AppDeps {
   mealPhotoReader?: MealPhotoReader | null;
 }
 
-let cachedVersion: { version: string; commit: string } | null = null;
-
-export function getServerVersion(): { version: string; commit: string } {
-  if (cachedVersion) return cachedVersion;
+function computeServerVersion(): { version: string; commit: string } {
   const apiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const repoRoot = resolve(apiRoot, '../..');
   let version = 'unknown';
@@ -101,8 +98,14 @@ export function getServerVersion(): { version: string; commit: string } {
   } catch {
     // ignore
   }
-  cachedVersion = { version, commit };
-  return cachedVersion;
+  return { version, commit };
+}
+
+/** Captured eagerly at process startup so a surviving old process can never report a newer git HEAD. */
+const BOOT_VERSION = computeServerVersion();
+
+export function getServerVersion(): { version: string; commit: string } {
+  return BOOT_VERSION;
 }
 
 /** 401 unless a valid session cookie resolved to a user. */

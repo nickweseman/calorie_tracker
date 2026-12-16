@@ -386,11 +386,14 @@ async def run_service(args: argparse.Namespace) -> int:
     reading_queue: asyncio.Queue[ScaleData] = asyncio.Queue()
     hb_status = "ok"
     hb_error: str | None = None
+    hb_error_at: float | None = None
+    ERROR_AGE_OUT_SEC = 15 * 60.0
 
     def set_heartbeat(status: str, error: str | None = None) -> None:
-        nonlocal hb_status, hb_error
+        nonlocal hb_status, hb_error, hb_error_at
         hb_status = status
         hb_error = error
+        hb_error_at = time.monotonic() if status != "ok" else None
         write_heartbeat(status, error)
 
     def on_reading(data: ScaleData) -> None:
@@ -399,8 +402,16 @@ async def run_service(args: argparse.Namespace) -> int:
     async def process_readings() -> None:
         nonlocal last_sent
         while not stop_event.is_set():
-            # Refresh timestamp without overwriting an active error/warning status
-            write_heartbeat(hb_status, hb_error)
+            # Age out transient errors/warnings after 15 min of healthy idle if queue is empty
+            if (
+                hb_status != "ok"
+                and hb_error_at is not None
+                and not PENDING_QUEUE.is_file()
+                and (time.monotonic() - hb_error_at) >= ERROR_AGE_OUT_SEC
+            ):
+                set_heartbeat("ok")
+            else:
+                write_heartbeat(hb_status, hb_error)
             try:
                 data = await asyncio.wait_for(reading_queue.get(), timeout=PENDING_FLUSH_INTERVAL_SEC)
             except asyncio.TimeoutError:

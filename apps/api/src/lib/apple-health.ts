@@ -233,21 +233,26 @@ export async function importHealthData(
     const itemsToUpsert = [...staged.values()];
     if (itemsToUpsert.length > 0) {
       const dedupeKeys = [...new Set(itemsToUpsert.map((i) => i.dedupeKey))];
-      const existingRows = await db
-        .select({
-          metricType: healthMetrics.metricType,
-          dedupeKey: healthMetrics.dedupeKey,
-        })
-        .from(healthMetrics)
-        .where(
-          and(
-            eq(healthMetrics.userId, userId),
-            inArray(healthMetrics.dedupeKey, dedupeKeys),
-          ),
-        );
-      const existingSet = new Set(
-        existingRows.map((r) => `${r.metricType}\0${r.dedupeKey}`),
-      );
+      const existingSet = new Set<string>();
+      const KEY_CHUNK = 500;
+      for (let i = 0; i < dedupeKeys.length; i += KEY_CHUNK) {
+        const keySlice = dedupeKeys.slice(i, i + KEY_CHUNK);
+        const existingRows = await db
+          .select({
+            metricType: healthMetrics.metricType,
+            dedupeKey: healthMetrics.dedupeKey,
+          })
+          .from(healthMetrics)
+          .where(
+            and(
+              eq(healthMetrics.userId, userId),
+              inArray(healthMetrics.dedupeKey, keySlice),
+            ),
+          );
+        for (const r of existingRows) {
+          existingSet.add(`${r.metricType}\0${r.dedupeKey}`);
+        }
+      }
 
       for (const item of itemsToUpsert) {
         if (existingSet.has(`${item.metricType}\0${item.dedupeKey}`)) {

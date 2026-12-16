@@ -320,12 +320,12 @@ function FavoriteMealEditor({
   const asking = debounced.length >= 2;
   const localSearch = useQuery({
     queryKey: keys.search(debounced, 'local'),
-    queryFn: () => api.searchFoods(debounced, 'local'),
+    queryFn: ({ signal }) => api.searchFoods(debounced, 'local', signal),
     enabled: asking,
   });
   const remoteSearch = useQuery({
     queryKey: keys.search(debounced, 'remote'),
-    queryFn: () => api.searchFoods(debounced, 'remote'),
+    queryFn: ({ signal }) => api.searchFoods(debounced, 'remote', signal),
     enabled: asking,
   });
 
