@@ -406,17 +406,26 @@ export async function lastLoggedGramsMap(
   return new Map(rows.map((r) => [r.foodId, Number(r.grams)]));
 }
 
+/** Map of foodId -> isManual for foods that have a row in `food_photos`. */
+export async function foodPhotoMap(
+  db: Database,
+  foodIds: string[],
+): Promise<Map<string, boolean>> {
+  if (foodIds.length === 0) return new Map();
+  const rows = await db
+    .select({ foodId: foodPhotos.foodId, isManual: foodPhotos.isManual })
+    .from(foodPhotos)
+    .where(inArray(foodPhotos.foodId, foodIds));
+  return new Map(rows.map((r) => [r.foodId, Boolean(r.isManual)]));
+}
+
 /** Which food IDs have an uploaded custom photo in `food_photos`. */
 export async function foodPhotoSet(
   db: Database,
   foodIds: string[],
 ): Promise<Set<string>> {
-  if (foodIds.length === 0) return new Set();
-  const rows = await db
-    .select({ foodId: foodPhotos.foodId })
-    .from(foodPhotos)
-    .where(inArray(foodPhotos.foodId, foodIds));
-  return new Set(rows.map((r) => r.foodId));
+  const m = await foodPhotoMap(db, foodIds);
+  return new Set(m.keys());
 }
 
 /** This user put away this shared food. Table names spelled out, as below. */
@@ -512,11 +521,11 @@ export async function forPicking(
   rows: FoodRow[],
 ): Promise<FoodResponse[]> {
   const ids = rows.map((r) => r.id);
-  const [withS, usual, lastLogged, photos, prefs] = await Promise.all([
+  const [withS, usual, lastLogged, photoMap, prefs] = await Promise.all([
     withServings(db, rows),
     usualGrams(db, userId, ids),
     lastLoggedGramsMap(db, userId, ids),
-    foodPhotoSet(db, ids),
+    foodPhotoMap(db, ids),
     foodPrefsMap(db, userId, ids),
   ]);
   return withS.map((f) =>
@@ -525,7 +534,8 @@ export async function forPicking(
         ...f,
         usualGrams: usual.get(f.id) ?? null,
         lastLoggedGrams: lastLogged.get(f.id) ?? null,
-        hasPhoto: photos.has(f.id),
+        hasPhoto: photoMap.has(f.id),
+        hasManualPhoto: photoMap.get(f.id) === true,
       },
       prefs.get(f.id),
     ),

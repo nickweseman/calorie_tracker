@@ -91,10 +91,12 @@ import {
   getCurationQueue,
   getIconCandidates,
   getUsualsAndPinned,
+  invalidateIconCandidatesCache,
   reorderPinnedFoods,
   updateFoodPrefs,
 } from '../lib/curation.ts';
 import { downscalePhoto, normalizeFoodPhoto } from '../lib/photoNormalize.ts';
+import { fetchSafeRemoteImage, UnsafeImageUrlError } from '../lib/safeImageFetch.ts';
 import { cacheFoodPhotoFromUrl } from '../lib/icons.ts';
 import { lookupBarcode, openExternal, searchExternal } from '../lib/sources.ts';
 
@@ -735,9 +737,10 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   );
 
   /**
-   * Authenticated image proxy for the client crop editor (Phase 15 WS2) so any
-   * remote candidate photo (FatSecret, Walmart, OFF) can be cropped on canvas
-   * without CORS taint. Rejects non-HTTPS and private/loopback addresses.
+   * Authenticated image proxy for the client crop editor (Phase 15 WS2, audited):
+   * Restricted to known food-image hosts (OFF, FatSecret, Walmart) with DNS private-IP
+   * checks, manual redirect validation, streaming byte cap, raster-only MIME allowlist,
+   * and X-Content-Type-Options: nosniff.
    */
   r.get(
     '/icon-proxy',
@@ -748,46 +751,22 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       await requireUser(req);
-      let parsed: URL;
       try {
-        parsed = new URL(req.query.url);
-      } catch {
-        return reply.status(400).send({ error: 'Invalid image URL.' });
-      }
-      if (parsed.protocol !== 'https:') {
-        return reply.status(400).send({ error: 'Only HTTPS image URLs are allowed.' });
-      }
-      const host = parsed.hostname.toLowerCase();
-      if (
-        host === 'localhost' ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal') ||
-        /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|::1|fc|fd|fe80)/i.test(
-          host,
-        )
-      ) {
-        return reply.status(400).send({ error: 'Private host not allowed.' });
-      }
-      try {
-        const res = await fetch(parsed.toString(), {
-          headers: { 'User-Agent': 'BodyTracker/1.0' },
-          signal: AbortSignal.timeout(8_000),
+        const fetched = await fetchSafeRemoteImage(req.query.url, {
+          maxBytes: 4_000_000,
+          minBytes: 100,
+          timeoutMs: 8_000,
         });
-        if (!res.ok) return reply.status(502).send({ error: 'Could not load remote image.' });
-        const rawMime = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-        const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-        if (!mime.startsWith('image/')) {
-          return reply.status(400).send({ error: 'Remote URL is not an image.' });
-        }
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.byteLength > 4_000_000) {
-          return reply.status(400).send({ error: 'Remote image too large.' });
-        }
         return reply
-          .header('Content-Type', mime)
+          .header('Content-Type', fetched.mime)
+          .header('X-Content-Type-Options', 'nosniff')
+          .header('Content-Security-Policy', "default-src 'none'")
           .header('Cache-Control', 'private, max-age=3600')
-          .send(buf);
-      } catch {
+          .send(fetched.buffer);
+      } catch (err) {
+        if (err instanceof UnsafeImageUrlError) {
+          return reply.status(err.statusCode).send({ error: err.message });
+        }
         return reply.status(502).send({ error: 'Could not fetch remote image.' });
       }
     },
@@ -841,32 +820,58 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       let normalizedPhoto: {
         mime: string;
         dataBase64: string;
-        originalMime: string | null;
-        originalDataBase64: string | null;
+        /** undefined = preserve existing original (re-crop); string = replace original */
+        originalMime?: string;
+        originalDataBase64?: string;
+        keepExistingOriginal?: boolean;
       } | null = null;
 
       if (req.body.photoDataUrl !== undefined) {
         const parsed = parseDataUrl(req.body.photoDataUrl, 2_500_000);
         if ('error' in parsed) return reply.status(400).send({ error: parsed.error });
 
-        let originalMime: string | null = parsed.mime;
-        let originalDataBase64: string | null = parsed.buf.toString('base64');
-        if (req.body.originalPhotoDataUrl !== undefined) {
-          const orig = parseDataUrl(req.body.originalPhotoDataUrl, 4_000_000);
-          if ('error' in orig) return reply.status(400).send({ error: orig.error });
-          originalMime = orig.mime;
-          originalDataBase64 = orig.buf.toString('base64');
+        let originalMime: string | undefined;
+        let originalDataBase64: string | undefined;
+        const keepExistingOriginal = Boolean(req.body.keepExistingOriginal);
+
+        if (!keepExistingOriginal) {
+          if (req.body.originalPhotoDataUrl !== undefined) {
+            const orig = parseDataUrl(req.body.originalPhotoDataUrl, 4_000_000);
+            if ('error' in orig) return reply.status(400).send({ error: orig.error });
+            originalMime = orig.mime;
+            originalDataBase64 = orig.buf.toString('base64');
+          } else if (req.body.originalSourceUrl !== undefined) {
+            try {
+              const fetchedOrig = await fetchSafeRemoteImage(req.body.originalSourceUrl, {
+                maxBytes: 4_000_000,
+                minBytes: 100,
+              });
+              originalMime = fetchedOrig.mime;
+              originalDataBase64 = fetchedOrig.buffer.toString('base64');
+            } catch (err) {
+              const msg =
+                err instanceof UnsafeImageUrlError
+                  ? err.message
+                  : 'Could not download original candidate image.';
+              return reply.status(400).send({ error: msg });
+            }
+          } else {
+            originalMime = parsed.mime;
+            originalDataBase64 = parsed.buf.toString('base64');
+          }
         }
 
         try {
           const norm = await normalizeFoodPhoto(parsed.buf, {
             cleanupBackground: req.body.cleanupBackground !== false,
+            skipReframe: Boolean(req.body.croppedByUser),
           });
           normalizedPhoto = {
             mime: norm.mime,
             dataBase64: norm.buffer.toString('base64'),
-            originalMime,
-            originalDataBase64,
+            ...(keepExistingOriginal
+              ? { keepExistingOriginal: true }
+              : { originalMime, originalDataBase64 }),
           };
         } catch {
           // Graceful fallback if sharp fails on an unusual image: store as-is if small enough
@@ -876,15 +881,17 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           normalizedPhoto = {
             mime: parsed.mime,
             dataBase64: parsed.buf.toString('base64'),
-            originalMime,
-            originalDataBase64,
+            ...(keepExistingOriginal
+              ? { keepExistingOriginal: true }
+              : { originalMime, originalDataBase64 }),
           };
         }
       }
 
       let effectiveOverride = req.body.iconOverride;
-      // When the user picks a remote candidate URL, cache it locally into food_photos
-      // with isManual=true so it loads fast, works offline, and survives refresh.
+      // Uncropped remote candidate pick (`url:...`): fetch through strict allowlist,
+      // normalize to 360x360 WebP master, replace original with raw fetched bytes,
+      // and NEVER leave an uncached `url:` hotlink on failure.
       if (!normalizedPhoto && effectiveOverride && effectiveOverride.startsWith('url:')) {
         const remoteUrl = effectiveOverride.slice(4);
         const cached = await cacheFoodPhotoFromUrl(
@@ -895,7 +902,12 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           fetch,
           { manual: true },
         );
-        if (cached) effectiveOverride = 'photo';
+        if (!cached) {
+          return reply.status(400).send({
+            error: 'Could not download that candidate image. Try another option or upload a photo.',
+          });
+        }
+        effectiveOverride = 'photo';
       }
 
       const updated = await db.transaction(async (tx) => {
@@ -906,40 +918,91 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             .where(eq(foods.id, req.params.id))
             .limit(1);
           if (!foodRow) return null;
-          await tx
-            .insert(foodPhotos)
-            .values({
-              foodId: req.params.id,
-              mime: normalizedPhoto.mime,
-              dataBase64: normalizedPhoto.dataBase64,
-              originalMime: normalizedPhoto.originalMime,
-              originalDataBase64: normalizedPhoto.originalDataBase64,
-              isManual: true,
-              updatedAt: new Date(),
-            })
-            .onConflictDoUpdate({
-              target: foodPhotos.foodId,
-              set: {
+
+          if (normalizedPhoto.keepExistingOriginal) {
+            const [existingPhoto] = await tx
+              .select({
+                mime: foodPhotos.mime,
+                dataBase64: foodPhotos.dataBase64,
+                originalMime: foodPhotos.originalMime,
+                originalDataBase64: foodPhotos.originalDataBase64,
+              })
+              .from(foodPhotos)
+              .where(eq(foodPhotos.foodId, req.params.id))
+              .limit(1);
+
+            // Preserve existing true original; if legacy photo lacked original columns,
+            // promote pre-crop bytes into original columns so re-cropping stays non-destructive.
+            const retainedOrigMime =
+              existingPhoto?.originalMime ?? existingPhoto?.mime ?? normalizedPhoto.mime;
+            const retainedOrigBase64 =
+              existingPhoto?.originalDataBase64 ??
+              existingPhoto?.dataBase64 ??
+              normalizedPhoto.dataBase64;
+
+            await tx
+              .insert(foodPhotos)
+              .values({
+                foodId: req.params.id,
                 mime: normalizedPhoto.mime,
                 dataBase64: normalizedPhoto.dataBase64,
-                ...(normalizedPhoto.originalDataBase64
-                  ? {
-                      originalMime: normalizedPhoto.originalMime,
-                      originalDataBase64: normalizedPhoto.originalDataBase64,
-                    }
-                  : {}),
+                originalMime: retainedOrigMime,
+                originalDataBase64: retainedOrigBase64,
                 isManual: true,
                 updatedAt: new Date(),
-              },
-            });
+              })
+              .onConflictDoUpdate({
+                target: foodPhotos.foodId,
+                set: {
+                  mime: normalizedPhoto.mime,
+                  dataBase64: normalizedPhoto.dataBase64,
+                  originalMime: retainedOrigMime,
+                  originalDataBase64: retainedOrigBase64,
+                  isManual: true,
+                  updatedAt: new Date(),
+                },
+              });
+          } else {
+            await tx
+              .insert(foodPhotos)
+              .values({
+                foodId: req.params.id,
+                mime: normalizedPhoto.mime,
+                dataBase64: normalizedPhoto.dataBase64,
+                originalMime: normalizedPhoto.originalMime ?? null,
+                originalDataBase64: normalizedPhoto.originalDataBase64 ?? null,
+                isManual: true,
+                updatedAt: new Date(),
+              })
+              .onConflictDoUpdate({
+                target: foodPhotos.foodId,
+                set: {
+                  mime: normalizedPhoto.mime,
+                  dataBase64: normalizedPhoto.dataBase64,
+                  originalMime: normalizedPhoto.originalMime ?? null,
+                  originalDataBase64: normalizedPhoto.originalDataBase64 ?? null,
+                  isManual: true,
+                  updatedAt: new Date(),
+                },
+              });
+          }
           effectiveOverride = 'photo';
+        } else if (effectiveOverride === 'photo') {
+          // User explicitly picked the auto-cached Current photo -> flip isManual = true
+          // so background auto-caching never overwrites it.
+          await tx
+            .update(foodPhotos)
+            .set({ isManual: true, updatedAt: new Date() })
+            .where(eq(foodPhotos.foodId, req.params.id));
         }
+
         return updateFoodPrefs(tx, user.id, req.params.id, {
           ...req.body,
           ...(effectiveOverride !== undefined ? { iconOverride: effectiveOverride } : {}),
         });
       });
       if (!updated) return reply.status(404).send({ error: 'No such food.' });
+      invalidateIconCandidatesCache(req.params.id);
 
       const [row] = await db
         .select()
@@ -1229,6 +1292,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           },
         });
       await updateFoodPrefs(db, user.id, food.id, { iconOverride: 'photo' });
+      invalidateIconCandidatesCache(food.id);
       return { ok: true as const };
     },
   );
@@ -1245,6 +1309,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     async (req) => {
       await requireUser(req);
       await db.delete(foodPhotos).where(eq(foodPhotos.foodId, req.params.id));
+      invalidateIconCandidatesCache(req.params.id);
       return { ok: true as const };
     },
   );

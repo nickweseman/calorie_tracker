@@ -293,16 +293,21 @@ export interface NormalizedPhoto {
 }
 
 /**
- * Server-side photo normalization pipeline (Phase 15 WS2):
- *  1. Optional uniform-corner flood-fill background cleanup to `#FAF8F5`
- *  2. Auto-trim uniform borders (with safe fallback if image is uniform)
- *  3. Center subject & pad to 360x360 square on `#FAF8F5` tile
- *  4. Mild contrast / saturation / sharpen polish
- *  5. Encode crisp 360x360 WebP master
+ * Server-side photo normalization pipeline (Phase 15 WS2, audited):
+ *  - When `skipReframe: true` (user explicitly cropped in GuidedCropEditor):
+ *    preserves the user's exact framing 1:1 (NO auto-trim/re-center/rescale),
+ *    optionally runs uniform-corner background cleanup to `#FAF8F5`, resizes
+ *    to 360x360, and applies mild sharpen without shifting `#FAF8F5` tile color.
+ *  - When `skipReframe: false` (uncropped remote pick or raw upload):
+ *    1. Optional uniform-corner flood-fill background cleanup to `#FAF8F5`
+ *    2. Auto-trim uniform borders (with safe fallback if image is uniform)
+ *    3. Resize subject to 324x324 and apply mild contrast/saturation/sharpen
+ *       BEFORE padding so `#FAF8F5` tile border is never color-shifted
+ *    4. Center & extend onto exact 360x360 `#FAF8F5` tile
  */
 export async function normalizeFoodPhoto(
   input: Buffer,
-  opts?: { cleanupBackground?: boolean },
+  opts?: { cleanupBackground?: boolean; skipReframe?: boolean },
 ): Promise<NormalizedPhoto> {
   const shouldClean = opts?.cleanupBackground !== false;
   let working = input;
@@ -315,7 +320,25 @@ export async function normalizeFoodPhoto(
     }
   }
 
-  // Flatten alpha onto #FAF8F5 and auto-trim uniform borders.
+  if (opts?.skipReframe) {
+    // Preserve user's exact crop framing 1:1 without trimming or shifting #FAF8F5 tile color.
+    const master = await sharp(working)
+      .rotate()
+      .flatten({ background: TILE_BG })
+      .resize(MASTER_SIZE, MASTER_SIZE, { fit: 'cover' })
+      .sharpen({ sigma: 0.5 })
+      .webp({ quality: 88 })
+      .toBuffer();
+
+    return {
+      buffer: master,
+      mime: 'image/webp',
+      width: MASTER_SIZE,
+      height: MASTER_SIZE,
+    };
+  }
+
+  // Uncropped source: flatten alpha onto #FAF8F5 and auto-trim uniform borders.
   let trimmed: Buffer;
   try {
     trimmed = await sharp(working)
@@ -333,23 +356,25 @@ export async function normalizeFoodPhoto(
       .toBuffer();
   }
 
-  // Resize subject to fit inside SUBJECT_BOX (324x324) preserving aspect ratio.
-  const resized = await sharp(trimmed)
+  // Resize subject to fit inside SUBJECT_BOX (324x324) and polish SUBJECT BEFORE extending
+  // so the #FAF8F5 tile padding is never color-shifted by linear()/modulate().
+  const polishedSubject = await sharp(trimmed)
     .resize(SUBJECT_BOX, SUBJECT_BOX, { fit: 'inside' })
+    .modulate({ saturation: 1.05 })
+    .linear(1.03, -3)
+    .sharpen({ sigma: 0.6 })
+    .png()
     .toBuffer({ resolveWithObject: true });
 
-  const padX = Math.max(0, MASTER_SIZE - resized.info.width);
-  const padY = Math.max(0, MASTER_SIZE - resized.info.height);
+  const padX = Math.max(0, MASTER_SIZE - polishedSubject.info.width);
+  const padY = Math.max(0, MASTER_SIZE - polishedSubject.info.height);
   const left = Math.floor(padX / 2);
   const right = padX - left;
   const top = Math.floor(padY / 2);
   const bottom = padY - top;
 
-  const master = await sharp(resized.data)
+  const master = await sharp(polishedSubject.data)
     .extend({ top, bottom, left, right, background: TILE_BG })
-    .modulate({ saturation: 1.06 })
-    .linear(1.04, -4)
-    .sharpen({ sigma: 0.6 })
     .webp({ quality: 86 })
     .toBuffer();
 

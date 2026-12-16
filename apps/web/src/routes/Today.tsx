@@ -1032,6 +1032,8 @@ function EntryTile({
             size="xs"
             foodId={entry.food.id}
             hasPhoto={entry.food.hasPhoto}
+            hasManualPhoto={entry.food.hasManualPhoto}
+            barcode={entry.food.barcode}
             iconOverride={entry.food.iconOverride}
             attributes={entry.food.attributes}
             name={entry.food.name}

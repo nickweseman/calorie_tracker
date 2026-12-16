@@ -102,9 +102,10 @@ type SlotInfo = Pick<typeof mealSlots.$inferSelect, 'id' | 'slug' | 'name'>;
 export function toEntryResponse(
   entry: EntryRow,
   food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'source' | 'estimated' | 'oneOff'> &
-    Partial<Pick<FoodRow, 'gramsUnknown' | 'attributes'>>,
+    Partial<Pick<FoodRow, 'gramsUnknown' | 'attributes' | 'barcode'>>,
   slot: SlotInfo,
   hasPhoto?: boolean,
+  hasManualPhoto?: boolean,
 ): LogEntryResponse {
   return {
     ...pickNutrients(entry),
@@ -133,7 +134,9 @@ export function toEntryResponse(
       estimated: food.estimated,
       oneOff: food.oneOff,
       gramsUnknown: food.gramsUnknown ?? false,
+      ...(food.barcode !== undefined ? { barcode: food.barcode } : {}),
       ...(hasPhoto !== undefined ? { hasPhoto } : {}),
+      ...(hasManualPhoto !== undefined ? { hasManualPhoto } : {}),
       ...(food.attributes ? { attributes: food.attributes } : {}),
     },
   };

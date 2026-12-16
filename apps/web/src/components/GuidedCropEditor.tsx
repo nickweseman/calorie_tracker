@@ -23,6 +23,7 @@ export function GuidedCropEditor({
     cleanupBackground: boolean;
   }) => void;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
@@ -42,6 +43,8 @@ export function GuidedCropEditor({
     setOffsetY(0);
     setRotation(0);
     setError(null);
+    // Scroll cropper into view so it never opens off-screen when triggered from lower tiles.
+    containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [src]);
 
   const clampZoom = (z: number) => Math.max(0.5, Math.min(4, z));
@@ -159,7 +162,10 @@ export function GuidedCropEditor({
   };
 
   return (
-    <div className="border-accent/40 bg-surface space-y-3 rounded-2xl border p-3">
+    <div
+      ref={containerRef}
+      className="border-accent/40 bg-surface space-y-3 rounded-2xl border p-3"
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="text-ink text-[13px] font-semibold">Crop &amp; frame icon</p>

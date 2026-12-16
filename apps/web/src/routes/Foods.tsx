@@ -502,6 +502,8 @@ export function Foods() {
                     <FoodIcon
                       foodId={f.id}
                       hasPhoto={f.hasPhoto}
+                      hasManualPhoto={f.hasManualPhoto}
+                      barcode={f.barcode}
                       iconOverride={f.iconOverride}
                       attributes={f.attributes}
                       name={f.name}

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { FoodCurationEditor } from '../components/FoodCurationEditor.tsx';
 import { FoodIcon } from '../components/FoodIcon.tsx';
@@ -23,6 +23,7 @@ export function Curation() {
   const [onlyUnpolished, setOnlyUnpolished] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showList, setShowList] = useState(false);
+  const editorCardRef = useRef<HTMLDivElement>(null);
 
   const allItems = queue.data?.items ?? [];
   const visibleItems = onlyUnpolished
@@ -39,9 +40,13 @@ export function Curation() {
 
   const selectAndAnchor = (id: string | null) => {
     setSelectedId(id);
-    // Prevent scroll jump when advancing from a long candidate list to the next food.
-    if (typeof window !== 'undefined' && window.scrollY > 120) {
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    // Keep the editor card header cleanly in view without a jarring jump to page top.
+    const el = editorCardRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight * 0.45) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     }
   };
 
@@ -142,6 +147,8 @@ export function Curation() {
                   <FoodIcon
                     foodId={f.id}
                     hasPhoto={f.hasPhoto}
+                    hasManualPhoto={f.hasManualPhoto}
+                    barcode={f.barcode}
                     iconOverride={f.iconOverride}
                     attributes={f.attributes}
                     name={f.name}
@@ -178,7 +185,8 @@ export function Curation() {
       )}
 
       {activeFood && (
-        <Card>
+        <div ref={editorCardRef}>
+          <Card>
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="bg-surface text-muted nums rounded-full px-2.5 py-0.5 text-[11px] font-medium">
@@ -223,7 +231,8 @@ export function Curation() {
               }
             }}
           />
-        </Card>
+          </Card>
+        </div>
       )}
     </div>
   );

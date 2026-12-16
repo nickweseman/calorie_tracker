@@ -300,8 +300,10 @@ export const foodResponse = nutrientsPer100gResponse.extend({
   usualGrams: z.number().nullable().optional(),
   /** Most recent logged amount in grams (Phase 13 Add-screen inline + amount). */
   lastLoggedGrams: z.number().nullable().optional(),
-  /** True when the user uploaded a custom icon/photo for this food. */
+  /** True when the food has a cached or uploaded photo in food_photos. */
   hasPhoto: z.boolean().optional(),
+  /** True when the photo in food_photos was manually uploaded or explicitly picked by the user. */
+  hasManualPhoto: z.boolean().optional(),
   /** Original source name when the user has set a custom display name override. */
   originalName: z.string().nullable().optional(),
   /** Non-null when pinned to the staples grid at top of Add (0-indexed order). */
@@ -803,7 +805,9 @@ export const defaultMealItemResponse = nutrientsResponse.extend({
     estimated: z.boolean(),
     oneOff: z.boolean(),
     gramsUnknown: z.boolean().optional(),
+    barcode: z.string().nullable().optional(),
     hasPhoto: z.boolean().optional(),
+    hasManualPhoto: z.boolean().optional(),
     iconOverride: z.string().nullable().optional(),
     attributes: foodAttributesSchema.nullable().optional(),
   }),
@@ -884,7 +888,9 @@ export const logEntryResponse = nutrientsResponse.extend({
     oneOff: z.boolean(),
     /** Logged by servings: grams / 100 is the number of servings. */
     gramsUnknown: z.boolean().optional(),
+    barcode: z.string().nullable().optional(),
     hasPhoto: z.boolean().optional(),
+    hasManualPhoto: z.boolean().optional(),
     originalName: z.string().nullable().optional(),
     iconOverride: z.string().nullable().optional(),
     attributes: foodAttributesSchema.nullable().optional(),
@@ -904,6 +910,12 @@ export const updateFoodPrefsBody = z.object({
   photoDataUrl: z.string().min(20).max(3_000_000).optional(),
   /** Optional uncropped original upload data URL retained non-destructively for re-cropping. */
   originalPhotoDataUrl: z.string().min(20).max(5_000_000).optional(),
+  /** When true, preserve the existing stored original_data_base64 (re-cropping saved photo). */
+  keepExistingOriginal: z.boolean().optional(),
+  /** When cropping a remote candidate, pass its allowlisted URL so server retains the true uncropped original. */
+  originalSourceUrl: z.string().min(10).max(1500).optional(),
+  /** True when photoDataUrl was explicitly framed/cropped in GuidedCropEditor (server skips auto-trim/reframe). */
+  croppedByUser: z.boolean().optional(),
   /** Whether to apply near-uniform corner background cleanup on server normalization (default true). */
   cleanupBackground: z.boolean().optional(),
 });

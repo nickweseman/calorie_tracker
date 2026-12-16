@@ -8,6 +8,8 @@ import {
 import { eq } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { foodPhotos, foods } from '../db/schema.ts';
+import { normalizeFoodPhoto } from './photoNormalize.ts';
+import { fetchSafeRemoteImage } from './safeImageFetch.ts';
 
 const MIN_PHOTO_BYTES = 1_500;
 const MAX_PHOTO_BYTES = 2_000_000;
@@ -277,8 +279,11 @@ export async function fetchOffImageBySearch(
 }
 
 /**
- * Download a remote thumbnail URL and store it locally in `food_photos`
- * (Phase 13 WS1: local cached thumbnails, zero hotlinking).
+ * Download a remote food image safely (allowlisted hosts, DNS private-IP check,
+ * manual redirects, streaming byte cap, raster-only MIME) and store it locally
+ * in `food_photos`. When `manual: true` (uncropped remote candidate pick),
+ * normalizes to 360x360 WebP master and stores raw fetched bytes in
+ * `original_data_base64` / `original_mime` (replacing any stale previous original).
  */
 export async function cacheFoodPhotoFromUrl(
   db: Database,
@@ -286,7 +291,7 @@ export async function cacheFoodPhotoFromUrl(
   imageUrl: string,
   userAgent = 'BodyTracker/1.0',
   fetchImpl: typeof fetch = fetch,
-  opts?: { manual?: boolean },
+  opts?: { manual?: boolean; skipDnsForTest?: boolean },
 ): Promise<boolean> {
   try {
     if (!opts?.manual) {
@@ -297,32 +302,52 @@ export async function cacheFoodPhotoFromUrl(
         .limit(1);
       if (existing?.isManual) return false;
     }
-    const res = await fetchImpl(imageUrl, {
-      headers: { 'User-Agent': userAgent },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+
+    const fetched = await fetchSafeRemoteImage(imageUrl, {
+      minBytes: MIN_PHOTO_BYTES,
+      maxBytes: MAX_PHOTO_BYTES,
+      timeoutMs: FETCH_TIMEOUT_MS,
+      userAgent,
+      fetchImpl,
+      skipDnsForTest: opts?.skipDnsForTest ?? fetchImpl !== fetch,
     });
-    if (!res.ok) return false;
-    const rawMime = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-    if (!ALLOWED_MIME.has(mime)) return false;
-    const buf = Buffer.from(await res.arrayBuffer());
-    // Reject tiny/placeholder thumbnails (<1.5 KB) or oversized blobs (>2 MB).
-    if (buf.byteLength < MIN_PHOTO_BYTES || buf.byteLength > MAX_PHOTO_BYTES) return false;
+
+    let storeMime: string = fetched.mime;
+    let storeBase64 = fetched.buffer.toString('base64');
+    const originalMime = fetched.mime;
+    const originalDataBase64 = storeBase64;
+
+    if (opts?.manual) {
+      try {
+        const norm = await normalizeFoodPhoto(fetched.buffer, {
+          cleanupBackground: true,
+          skipReframe: false,
+        });
+        storeMime = norm.mime;
+        storeBase64 = norm.buffer.toString('base64');
+      } catch {
+        // Fall back to raw fetched raster bytes if sharp cannot decode
+      }
+    }
 
     await db
       .insert(foodPhotos)
       .values({
         foodId,
-        mime,
-        dataBase64: buf.toString('base64'),
+        mime: storeMime,
+        dataBase64: storeBase64,
+        originalMime,
+        originalDataBase64,
         isManual: Boolean(opts?.manual),
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: foodPhotos.foodId,
         set: {
-          mime,
-          dataBase64: buf.toString('base64'),
+          mime: storeMime,
+          dataBase64: storeBase64,
+          originalMime,
+          originalDataBase64,
           ...(opts?.manual ? { isManual: true } : {}),
           updatedAt: new Date(),
         },

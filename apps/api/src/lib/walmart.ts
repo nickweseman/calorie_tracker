@@ -2,11 +2,14 @@ import { barcodeKey } from '@eats/shared';
 import { TtlCache } from './external.ts';
 
 /**
- * Walmart pack-shot candidate lookup (Phase 15 WS1).
+ * Walmart pack-shot candidate lookup (Phase 15 WS1, audited).
  *
- * Looks up clean white-background Walmart catalog pack shots by UPC first,
- * then by brand + name, respecting rate limits and failing silently on any
- * block/challenge/timeout so the Polish picker is never slowed down.
+ * Looks up Walmart catalog pack-shot images directly from Walmart search:
+ *   1. By UPC (verifying returned item UPC/GTIN or name/brand match — never blindly accepting unverified results)
+ *   2. Falling back to brand + name when UPC yields no verified hits
+ *
+ * No third-party trial APIs (e.g. upcitemdb) are used. Respects rate limits and
+ * fails silently on bot-challenges/timeouts so the Polish picker is never slowed down.
  */
 
 const FETCH_TIMEOUT_MS = 6_000;
@@ -17,6 +20,12 @@ export interface WalmartImageCandidate {
   url: string;
   matchedName: string;
   byUpc: boolean;
+}
+
+interface ExtractedWalmartItem {
+  name: string;
+  image: string;
+  upcs: string[];
 }
 
 let walmartCache = new TtlCache<WalmartImageCandidate[]>(CACHE_TTL_MS);
@@ -50,14 +59,14 @@ export function normalizeWalmartImageUrl(raw: string): string | null {
       u.searchParams.set('odnBg', 'FFFFFF');
       return u.toString();
     }
-    return trimmed;
+    return null;
   } catch {
     return null;
   }
 }
 
 /** Extract product items from Walmart's `__NEXT_DATA__` JSON or search payload. */
-export function parseWalmartSearchHtml(html: string): { name: string; image: string }[] {
+export function parseWalmartSearchHtml(html: string): ExtractedWalmartItem[] {
   const m = /<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i.exec(html);
   if (!m?.[1]) return [];
   try {
@@ -68,9 +77,9 @@ export function parseWalmartSearchHtml(html: string): { name: string; image: str
   }
 }
 
-/** Recursively extract Walmart product `{ name, image }` entries from a JSON structure. */
-export function extractWalmartItemsFromJson(root: unknown): { name: string; image: string }[] {
-  const results: { name: string; image: string }[] = [];
+/** Recursively extract Walmart product `{ name, image, upcs }` entries from a JSON structure. */
+export function extractWalmartItemsFromJson(root: unknown): ExtractedWalmartItem[] {
+  const results: ExtractedWalmartItem[] = [];
   const seen = new Set<string>();
 
   const walk = (node: unknown, depth: number) => {
@@ -86,7 +95,9 @@ export function extractWalmartItemsFromJson(root: unknown): { name: string; imag
         : typeof obj.title === 'string'
           ? obj.title.trim()
           : '';
-    const imageInfo = obj.imageInfo as { thumbnailUrl?: string; allImages?: { url?: string }[] } | undefined;
+    const imageInfo = obj.imageInfo as
+      | { thumbnailUrl?: string; allImages?: { url?: string }[] }
+      | undefined;
     const rawUrl =
       (typeof obj.image === 'string' && obj.image) ||
       (typeof imageInfo?.thumbnailUrl === 'string' && imageInfo.thumbnailUrl) ||
@@ -98,7 +109,14 @@ export function extractWalmartItemsFromJson(root: unknown): { name: string; imag
       const normalized = normalizeWalmartImageUrl(rawUrl);
       if (normalized && !seen.has(normalized)) {
         seen.add(normalized);
-        results.push({ name, image: normalized });
+        const upcs: string[] = [];
+        for (const k of ['upc', 'gtin', 'gtin13', 'barcode']) {
+          const val = obj[k];
+          if (typeof val === 'string' && /\d{6,14}/.test(val)) {
+            upcs.push(val.replace(/\D/g, ''));
+          }
+        }
+        results.push({ name, image: normalized, upcs });
       }
     }
 
@@ -109,34 +127,6 @@ export function extractWalmartItemsFromJson(root: unknown): { name: string; imag
 
   walk(root, 0);
   return results;
-}
-
-/**
- * Parse UPCitemdb trial response, prioritizing Walmart CDN (`walmartimages.com`)
- * pack shots when present.
- */
-export function parseUpcItemDbResponse(body: unknown): WalmartImageCandidate[] {
-  if (!body || typeof body !== 'object') return [];
-  const items = (body as { items?: unknown[] }).items;
-  if (!Array.isArray(items)) return [];
-
-  const out: WalmartImageCandidate[] = [];
-  const seen = new Set<string>();
-  for (const raw of items) {
-    if (!raw || typeof raw !== 'object') continue;
-    const item = raw as { title?: unknown; images?: unknown[] };
-    const title = typeof item.title === 'string' ? item.title.trim() : '';
-    const images = Array.isArray(item.images) ? item.images : [];
-    for (const img of images) {
-      if (typeof img !== 'string') continue;
-      if (!/walmartimages\.com/i.test(img)) continue;
-      const url = normalizeWalmartImageUrl(img);
-      if (!url || seen.has(url)) continue;
-      seen.add(url);
-      out.push({ url, matchedName: title || 'Walmart product', byUpc: true });
-    }
-  }
-  return out;
 }
 
 const STOP_WORDS = new Set([
@@ -176,8 +166,43 @@ function matchesQuery(candidateName: string, queryName: string, brand: string | 
   return true;
 }
 
+function itemMatchesBarcode(item: ExtractedWalmartItem, barcode: string): boolean {
+  const targetKey = barcodeKey(barcode);
+  if (!targetKey) return false;
+  return item.upcs.some((u) => barcodeKey(u) === targetKey);
+}
+
+async function queryWalmartSearch(
+  query: string,
+  fetchImpl: typeof fetch,
+  skipWait: boolean,
+): Promise<ExtractedWalmartItem[]> {
+  if (query.length < 3) return [];
+  try {
+    await rateLimitPause(skipWait);
+    const res = await fetchImpl(
+      `https://www.walmart.com/search?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          'User-Agent': 'BodyTracker/1.0',
+          Accept: 'text/html,application/json',
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+    );
+    if (!res.ok) return [];
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    return ct.includes('json')
+      ? extractWalmartItemsFromJson(await res.json())
+      : parseWalmartSearchHtml(await res.text());
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Look up Walmart catalog pack-shot images by UPC first, then by brand+name.
+ * Look up Walmart catalog pack-shot images by UPC first (verifying UPC or name/brand),
+ * then falling back to brand + name when UPC yields no verified hits.
  * Gracefully returns [] if rate-limited, challenged, or unreachable.
  */
 export async function fetchWalmartImages(
@@ -193,6 +218,8 @@ export async function fetchWalmartImages(
   if (cached) return cached;
 
   const isCustomFetch = fetchImpl !== fetch;
+  const cleanName = opts.name.replace(/\(.*?\)/g, ' ').replace(/,/g, ' ').trim();
+  const cleanBrand = (opts.brand ?? '').replace(/\(.*?\)/g, ' ').trim();
   const out: WalmartImageCandidate[] = [];
   const seen = new Set<string>();
 
@@ -202,71 +229,35 @@ export async function fetchWalmartImages(
     out.push(c);
   };
 
-  // 1. UPC lookup via public UPCitemdb (returns Walmart CDN pack shots for Great Value & US retail UPCs)
-  if (opts.barcode) {
-    const digits = opts.barcode.replace(/\D/g, '');
-    const upc12 = digits.length >= 12 ? digits.slice(-12) : barcodeKey(digits).padStart(12, '0');
-    if (upc12.length === 12) {
-      try {
-        await rateLimitPause(isCustomFetch);
-        const res = await fetchImpl(
-          `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(upc12)}`,
-          {
-            headers: { Accept: 'application/json', 'User-Agent': 'BodyTracker/1.0' },
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-          },
-        );
-        if (res.ok) {
-          const body = await res.json();
-          for (const hit of parseUpcItemDbResponse(body)) {
-            push(hit);
-          }
-        }
-      } catch {
-        // ignore transient errors
+  // 1. Try UPC query first when barcode is present — verify UPC match or name/brand match
+  const digits = (opts.barcode ?? '').replace(/\D/g, '');
+  if (digits.length >= 6) {
+    const items = await queryWalmartSearch(digits, fetchImpl, isCustomFetch);
+    for (const item of items) {
+      const exactUpc = itemMatchesBarcode(item, digits);
+      if (exactUpc || matchesQuery(item.name, cleanName, cleanBrand || null)) {
+        push({
+          url: item.image,
+          matchedName: item.name,
+          byUpc: exactUpc,
+        });
+        if (out.length >= 4) break;
       }
     }
   }
 
-  // 2. Walmart search fallback by UPC or brand+name (fails silently if blocked/challenged)
+  // 2. Fall back to brand + name when no verified UPC hit was found
   if (out.length === 0) {
-    const cleanName = opts.name.replace(/\(.*?\)/g, ' ').replace(/,/g, ' ').trim();
-    const cleanBrand = (opts.brand ?? '').replace(/\(.*?\)/g, ' ').trim();
-    const query = opts.barcode
-      ? opts.barcode.replace(/\D/g, '')
-      : `${cleanBrand} ${cleanName}`.trim();
-
-    if (query.length >= 3) {
-      try {
-        await rateLimitPause(isCustomFetch);
-        const res = await fetchImpl(
-          `https://www.walmart.com/search?q=${encodeURIComponent(query)}`,
-          {
-            headers: {
-              'User-Agent': 'BodyTracker/1.0',
-              Accept: 'text/html,application/json',
-            },
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-          },
-        );
-        if (res.ok) {
-          const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-          const items = ct.includes('json')
-            ? extractWalmartItemsFromJson(await res.json())
-            : parseWalmartSearchHtml(await res.text());
-          for (const item of items) {
-            if (opts.barcode || matchesQuery(item.name, cleanName, cleanBrand || null)) {
-              push({
-                url: item.image,
-                matchedName: item.name,
-                byUpc: Boolean(opts.barcode),
-              });
-              if (out.length >= 4) break;
-            }
-          }
-        }
-      } catch {
-        // ignore bot-block / timeout / network errors gracefully
+    const nameQuery = `${cleanBrand} ${cleanName}`.trim();
+    const items = await queryWalmartSearch(nameQuery, fetchImpl, isCustomFetch);
+    for (const item of items) {
+      if (matchesQuery(item.name, cleanName, cleanBrand || null)) {
+        push({
+          url: item.image,
+          matchedName: item.name,
+          byUpc: false,
+        });
+        if (out.length >= 4) break;
       }
     }
   }

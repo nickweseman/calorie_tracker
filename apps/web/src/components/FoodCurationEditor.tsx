@@ -15,40 +15,70 @@ import { GuidedCropEditor } from './GuidedCropEditor.tsx';
 import { PhotoCaptureModal } from './PhotoCaptureModal.tsx';
 import { Button, ErrorNote, Field } from './ui.tsx';
 
-type CandidateGroupKey = 'uploaded' | 'walmart' | 'fatsecret' | 'off' | 'generic';
-
-const GROUP_LABELS: Record<CandidateGroupKey, string> = {
-  uploaded: 'Current & Uploaded',
-  walmart: 'Walmart pack shots',
-  fatsecret: 'FatSecret',
-  off: 'Open Food Facts',
-  generic: 'Curated generic',
-};
-
-const GROUP_ORDER: readonly CandidateGroupKey[] = [
-  'uploaded',
-  'walmart',
-  'fatsecret',
-  'off',
-  'generic',
-];
-
-function groupOfCandidate(c: IconCandidate): CandidateGroupKey {
-  if (c.source === 'uploaded') return 'uploaded';
-  if (c.source === 'walmart') return 'walmart';
-  if (c.source === 'fatsecret' || c.source === 'fatsecret_sibling') return 'fatsecret';
-  if (c.source === 'off_upc' || c.source === 'off_search') return 'off';
-  return 'generic';
+function sourceBadgeLabel(source: IconCandidate['source']): string {
+  switch (source) {
+    case 'uploaded':
+      return 'Saved';
+    case 'walmart':
+      return 'Walmart';
+    case 'fatsecret':
+    case 'fatsecret_sibling':
+      return 'FatSecret';
+    case 'off_upc':
+    case 'off_search':
+      return 'OFF';
+    case 'generic':
+      return 'Generic';
+  }
 }
 
 /**
- * Per-food manual curation editor (Phase 14 WS3 + Phase 15 WS1–WS4):
+ * Normalize an uploaded/captured File or data URL to a bounded JPEG (max 1200px)
+ * so large >4 MB phone photos and browser-decodable HEIC never exceed payload limits.
+ */
+async function prepareUploadOriginal(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () =>
+        reject(new Error('Unsupported image format (try JPEG, PNG, or WebP).'));
+      img.src = objectUrl;
+    });
+    const maxSide = 1200;
+    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable.');
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.88);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+interface CropSession {
+  src: string;
+  label: string;
+  /** Non-destructive original source tracking: */
+  originalDataUrl?: string;
+  originalSourceUrl?: string;
+  keepExistingOriginal?: boolean;
+}
+
+/**
+ * Per-food manual curation editor (Phase 14 WS3 + Phase 15 WS1–WS4, audited):
  *  - Display-name override (works on FatSecret/USDA/OFF/custom; original retained & revertible)
  *  - Pin/unpin staple toggle
- *  - Grouped icon candidate picker (Walmart, FatSecret siblings, OFF multi-image, curated generics)
- *    with explicit "Current" badge and per-candidate Crop button
+ *  - Server-ranked icon candidate picker (clean pack shots / generic-first order preserved!)
+ *    with source pill, explicit "Current" badge, and per-candidate Crop button
  *  - Take photo (camera with square framing guide) + Upload photo + Crop ANY photo source
- *    in the interactive pinch/drag/zoom/rotate GuidedCropEditor
+ *    in the interactive pinch/drag/zoom/rotate GuidedCropEditor (never destructive to originals)
  *  - Searchable, category-grouped generic icon picker (Fruit first)
  */
 export function FoodCurationEditor({
@@ -88,16 +118,17 @@ export function FoodCurationEditor({
   const [touchedPin, setTouchedPin] = useState(false);
   const [touchedIcon, setTouchedIcon] = useState(false);
 
-  const [stagedPhotoDataUrl, setStagedPhotoDataUrl] = useState<string | null>(null);
-  const [stagedOriginalDataUrl, setStagedOriginalDataUrl] = useState<string | null>(null);
-  const [stagedCleanupBg, setStagedCleanupBg] = useState(true);
+  const [stagedCrop, setStagedCrop] = useState<{
+    photoDataUrl: string;
+    cleanupBackground: boolean;
+    originalPhotoDataUrl?: string;
+    originalSourceUrl?: string;
+    keepExistingOriginal?: boolean;
+  } | null>(null);
 
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [cropSession, setCropSession] = useState<{
-    src: string;
-    label: string;
-    originalDataUrl?: string;
-  } | null>(null);
+  const [cropSession, setCropSession] = useState<CropSession | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const [showAllGenerics, setShowAllGenerics] = useState(false);
   const [genericQuery, setGenericQuery] = useState('');
@@ -112,11 +143,10 @@ export function FoodCurationEditor({
     setTouchedName(false);
     setTouchedPin(false);
     setTouchedIcon(false);
-    setStagedPhotoDataUrl(null);
-    setStagedOriginalDataUrl(null);
-    setStagedCleanupBg(true);
+    setStagedCrop(null);
     setCameraOpen(false);
     setCropSession(null);
+    setFileError(null);
     setShowAllGenerics(false);
     setGenericQuery('');
     setGenericCategory('all');
@@ -138,8 +168,7 @@ export function FoodCurationEditor({
   const hydratedOverride = sourceFood.iconOverride ?? null;
   const dirtyName = displayName.trim() !== hydratedName.trim();
   const dirtyPin = pinned !== hydratedPinned;
-  const dirtyIcon =
-    selectedOverride !== hydratedOverride || stagedPhotoDataUrl !== null;
+  const dirtyIcon = selectedOverride !== hydratedOverride || stagedCrop !== null;
   const isDirty = dirtyName || dirtyPin || dirtyIcon;
 
   useEffect(() => {
@@ -163,7 +192,7 @@ export function FoodCurationEditor({
   };
 
   const savePrefs = useMutation({
-    mutationFn: async (opts: { curate?: boolean }) => {
+    mutationFn: async (opts: { curate?: boolean; advance?: boolean }) => {
       const trimmed = displayName.trim();
       const origName = sourceFood.originalName ?? sourceFood.name;
       const body: Parameters<typeof api.updateFoodPrefs>[1] = {};
@@ -176,12 +205,16 @@ export function FoodCurationEditor({
       if (dirtyIcon) {
         body.iconOverride = selectedOverride;
       }
-      if (stagedPhotoDataUrl && selectedOverride === 'photo') {
-        // Sent atomically with prefs so a failed Save never leaves a new photo live.
-        body.photoDataUrl = stagedPhotoDataUrl;
-        body.cleanupBackground = stagedCleanupBg;
-        if (stagedOriginalDataUrl) {
-          body.originalPhotoDataUrl = stagedOriginalDataUrl;
+      if (stagedCrop && selectedOverride === 'photo') {
+        body.photoDataUrl = stagedCrop.photoDataUrl;
+        body.cleanupBackground = stagedCrop.cleanupBackground;
+        body.croppedByUser = true;
+        if (stagedCrop.keepExistingOriginal) {
+          body.keepExistingOriginal = true;
+        } else if (stagedCrop.originalPhotoDataUrl) {
+          body.originalPhotoDataUrl = stagedCrop.originalPhotoDataUrl;
+        } else if (stagedCrop.originalSourceUrl) {
+          body.originalSourceUrl = stagedCrop.originalSourceUrl;
         }
       }
       if (opts.curate) {
@@ -190,39 +223,44 @@ export function FoodCurationEditor({
       return api.updateFoodPrefs(food.id, body);
     },
     onSuccess: (updated, opts) => {
-      setStagedPhotoDataUrl(null);
-      setStagedOriginalDataUrl(null);
+      setStagedCrop(null);
       setCacheBust(Date.now());
       invalidateAll();
-      if (opts.curate && onSaveAndNext) onSaveAndNext(updated);
+      if (opts.advance && onSaveAndNext) onSaveAndNext(updated);
       else onSaved?.(updated);
     },
   });
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCropSession({
-          src: reader.result,
-          label: file.name || 'Uploaded photo',
-          originalDataUrl: reader.result,
-        });
-      }
-    };
-    reader.readAsDataURL(file);
+    setFileError(null);
+    try {
+      const normalizedOrig = await prepareUploadOriginal(file);
+      setCropSession({
+        src: normalizedOrig,
+        label: file.name || 'Uploaded photo',
+        originalDataUrl: normalizedOrig,
+      });
+    } catch (err) {
+      setFileError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read that photo. Try a JPEG, PNG, or WebP image.',
+      );
+    }
   };
 
   const openCropForCandidate = (c: IconCandidate) => {
+    setFileError(null);
     if (c.source === 'uploaded') {
       const useOrig = candidates.data?.hasOriginalPhoto;
       const photoSrc = `/api/foods/${food.id}/photo${useOrig ? '?original=1' : ''}${cacheBust ? `${useOrig ? '&' : '?'}v=${cacheBust}` : ''}`;
       setCropSession({
         src: photoSrc,
         label: useOrig ? 'Saved photo (original)' : c.label,
+        keepExistingOriginal: true,
       });
       return;
     }
@@ -230,27 +268,12 @@ export function FoodCurationEditor({
       setCropSession({
         src: `/api/foods/icon-proxy?url=${encodeURIComponent(c.url)}`,
         label: c.label,
+        originalSourceUrl: c.url,
       });
       return;
     }
     setCropSession({ src: c.url, label: c.label });
   };
-
-  const groupedCandidates = useMemo(() => {
-    const list = candidates.data?.candidates ?? [];
-    const groups = new Map<CandidateGroupKey, IconCandidate[]>();
-    for (const c of list) {
-      const k = groupOfCandidate(c);
-      const arr = groups.get(k) ?? [];
-      arr.push(c);
-      groups.set(k, arr);
-    }
-    return GROUP_ORDER.filter((k) => (groups.get(k)?.length ?? 0) > 0).map((k) => ({
-      key: k,
-      label: GROUP_LABELS[k],
-      items: groups.get(k)!,
-    }));
-  }, [candidates.data?.candidates]);
 
   const filteredGenerics = useMemo(() => {
     const searched = searchCuratedGenericIcons(genericQuery);
@@ -271,6 +294,7 @@ export function FoodCurationEditor({
 
   const originalName = sourceFood.originalName ?? sourceFood.name;
   const isRenamed = displayName.trim() !== '' && displayName.trim() !== originalName;
+  const rankedCandidates = candidates.data?.candidates ?? [];
 
   return (
     <div className="space-y-4">
@@ -292,15 +316,17 @@ export function FoodCurationEditor({
       <div className="bg-surface border-line flex items-center gap-3 rounded-2xl border p-3">
         <FoodIcon
           foodId={food.id}
-          hasPhoto={food.hasPhoto || selectedOverride === 'photo'}
+          hasPhoto={sourceFood.hasPhoto || selectedOverride === 'photo'}
+          hasManualPhoto={sourceFood.hasManualPhoto || selectedOverride === 'photo'}
+          barcode={sourceFood.barcode}
           iconOverride={
-            stagedPhotoDataUrl && selectedOverride === 'photo'
-              ? `url:${stagedPhotoDataUrl}`
+            stagedCrop && selectedOverride === 'photo'
+              ? `url:${stagedCrop.photoDataUrl}`
               : selectedOverride
           }
-          attributes={food.attributes}
+          attributes={sourceFood.attributes}
           name={displayName || originalName}
-          brand={food.brand}
+          brand={sourceFood.brand}
           size="sm"
           cacheBust={cacheBust}
         />
@@ -308,12 +334,12 @@ export function FoodCurationEditor({
           <p className="text-ink line-clamp-2 text-[14px] leading-snug font-medium">
             {displayName.trim() || originalName}
           </p>
-          {food.brand && (
-            <p className="text-faint truncate text-[12px]">{food.brand}</p>
+          {sourceFood.brand && (
+            <p className="text-faint truncate text-[12px]">{sourceFood.brand}</p>
           )}
-          {food.originalName && (
+          {sourceFood.originalName && (
             <p className="text-faint truncate text-[11px]">
-              Source: {food.originalName}
+              Source: {sourceFood.originalName}
             </p>
           )}
         </div>
@@ -381,9 +407,17 @@ export function FoodCurationEditor({
           sourceLabel={cropSession.label}
           onCancel={() => setCropSession(null)}
           onCommit={({ croppedDataUrl, cleanupBackground }) => {
-            setStagedPhotoDataUrl(croppedDataUrl);
-            setStagedOriginalDataUrl(cropSession.originalDataUrl ?? null);
-            setStagedCleanupBg(cleanupBackground);
+            setStagedCrop({
+              photoDataUrl: croppedDataUrl,
+              cleanupBackground,
+              ...(cropSession.keepExistingOriginal
+                ? { keepExistingOriginal: true }
+                : cropSession.originalDataUrl
+                  ? { originalPhotoDataUrl: cropSession.originalDataUrl }
+                  : cropSession.originalSourceUrl
+                    ? { originalSourceUrl: cropSession.originalSourceUrl }
+                    : {}),
+            });
             setSelectedOverride('photo');
             setTouchedIcon(true);
             setCropSession(null);
@@ -391,7 +425,7 @@ export function FoodCurationEditor({
         />
       )}
 
-      {/* Icon actions & candidate picker */}
+      {/* Icon actions & server-ranked candidate picker */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-muted text-[13px] font-medium">Icon</span>
@@ -401,7 +435,7 @@ export function FoodCurationEditor({
               type="file"
               accept="image/*"
               className="hidden"
-              onChange={handleFileChange}
+              onChange={(e) => void handleFileChange(e)}
             />
             <button
               type="button"
@@ -422,8 +456,7 @@ export function FoodCurationEditor({
                 type="button"
                 onClick={() => {
                   setTouchedIcon(true);
-                  setStagedPhotoDataUrl(null);
-                  setStagedOriginalDataUrl(null);
+                  setStagedCrop(null);
                   setSelectedOverride(null);
                 }}
                 className="text-muted px-1 underline underline-offset-4"
@@ -434,88 +467,81 @@ export function FoodCurationEditor({
           </div>
         </div>
 
+        {fileError && <ErrorNote>{fileError}</ErrorNote>}
+
         {candidates.isPending && (
           <p className="text-faint text-[12px]">Finding pack shots &amp; icon options…</p>
         )}
 
-        {groupedCandidates.length > 0 && (
-          <div className="space-y-3">
-            {groupedCandidates.map((group) => (
-              <div key={group.key} className="space-y-1.5">
-                <p className="text-faint text-[11px] font-semibold tracking-wide uppercase">
-                  {group.label}
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {group.items.map((c) => {
-                    const active =
-                      selectedOverride === c.iconOverride ||
-                      (selectedOverride === null && Boolean(c.isCurrent));
-                    return (
-                      <div
-                        key={c.id}
-                        className={`relative flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition-colors ${
-                          active
-                            ? 'border-accent bg-accent-soft'
-                            : 'border-line bg-surface'
-                        }`}
+        {rankedCandidates.length > 0 && (
+          <div className="grid grid-cols-3 gap-2">
+            {rankedCandidates.map((c) => {
+              const active =
+                selectedOverride === c.iconOverride ||
+                (selectedOverride === null && Boolean(c.isCurrent));
+              return (
+                <div
+                  key={c.id}
+                  className={`relative flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition-colors ${
+                    active ? 'border-accent bg-accent-soft' : 'border-line bg-surface'
+                  }`}
+                >
+                  {c.isCurrent && (
+                    <span className="bg-accent text-surface absolute top-1 left-1 rounded-full px-1.5 py-0.5 text-[9px] leading-none font-semibold">
+                      Current
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTouchedIcon(true);
+                      setStagedCrop(null);
+                      setSelectedOverride(c.iconOverride);
+                    }}
+                    className="flex w-full flex-col items-center gap-1.5"
+                  >
+                    <span
+                      className={`border-line/50 grid size-14 place-items-center overflow-hidden rounded-[12px] border bg-[#FAF8F5] ${
+                        c.source === 'generic' ? 'p-1.5' : 'p-1'
+                      }`}
+                    >
+                      <img
+                        src={
+                          c.source === 'uploaded' && cacheBust
+                            ? `${c.url}?v=${cacheBust}`
+                            : c.url
+                        }
+                        alt={c.label}
+                        loading="lazy"
+                        className="size-full object-contain"
+                      />
+                    </span>
+                    <span className="text-ink line-clamp-2 text-[11px] leading-tight">
+                      {c.label}
+                    </span>
+                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-1">
+                    <span className="bg-card border-line text-faint rounded-full border px-1.5 py-0.5 text-[9px] leading-none font-medium">
+                      {sourceBadgeLabel(c.source)}
+                    </span>
+                    {c.warning && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">
+                        Name match
+                      </span>
+                    )}
+                    {c.croppable && (
+                      <button
+                        type="button"
+                        onClick={() => openCropForCandidate(c)}
+                        className="border-line bg-card text-muted active:text-ink rounded-full border px-2 py-0.5 text-[10px] font-medium"
                       >
-                        {c.isCurrent && (
-                          <span className="bg-accent text-surface absolute top-1 left-1 rounded-full px-1.5 py-0.5 text-[9px] leading-none font-semibold">
-                            Current
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTouchedIcon(true);
-                            setStagedPhotoDataUrl(null);
-                            setStagedOriginalDataUrl(null);
-                            setSelectedOverride(c.iconOverride);
-                          }}
-                          className="flex w-full flex-col items-center gap-1.5"
-                        >
-                          <span
-                            className={`border-line/50 grid size-14 place-items-center overflow-hidden rounded-[12px] border bg-[#FAF8F5] ${
-                              c.source === 'generic' ? 'p-1.5' : 'p-1'
-                            }`}
-                          >
-                            <img
-                              src={
-                                c.source === 'uploaded' && cacheBust
-                                  ? `${c.url}?v=${cacheBust}`
-                                  : c.url
-                              }
-                              alt={c.label}
-                              loading="lazy"
-                              className="size-full object-contain"
-                            />
-                          </span>
-                          <span className="text-ink line-clamp-2 text-[11px] leading-tight">
-                            {c.label}
-                          </span>
-                        </button>
-                        <div className="flex flex-wrap items-center justify-center gap-1">
-                          {c.warning && (
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">
-                              Name match
-                            </span>
-                          )}
-                          {c.croppable && (
-                            <button
-                              type="button"
-                              onClick={() => openCropForCandidate(c)}
-                              className="border-line bg-card text-muted active:text-ink rounded-full border px-2 py-0.5 text-[10px] font-medium"
-                            >
-                              Crop
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                        Crop
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -582,8 +608,7 @@ export function FoodCurationEditor({
                             type="button"
                             onClick={() => {
                               setTouchedIcon(true);
-                              setStagedPhotoDataUrl(null);
-                              setStagedOriginalDataUrl(null);
+                              setStagedCrop(null);
                               setSelectedOverride(code);
                             }}
                             className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-center ${
@@ -620,8 +645,7 @@ export function FoodCurationEditor({
                         type="button"
                         onClick={() => {
                           setTouchedIcon(true);
-                          setStagedPhotoDataUrl(null);
-                          setStagedOriginalDataUrl(null);
+                          setStagedCrop(null);
                           setSelectedOverride(code);
                         }}
                         className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-center ${
@@ -672,7 +696,7 @@ export function FoodCurationEditor({
           variant={showCurateNext ? 'ghost' : 'primary'}
           className="flex-1"
           disabled={!hydrated || savePrefs.isPending}
-          onClick={() => savePrefs.mutate({ curate: !showCurateNext })}
+          onClick={() => savePrefs.mutate({ curate: true, advance: false })}
         >
           {!hydrated ? 'Loading…' : savePrefs.isPending ? 'Saving…' : 'Save'}
         </Button>
@@ -681,7 +705,7 @@ export function FoodCurationEditor({
             type="button"
             className="flex-1"
             disabled={!hydrated || savePrefs.isPending}
-            onClick={() => savePrefs.mutate({ curate: true })}
+            onClick={() => savePrefs.mutate({ curate: true, advance: true })}
           >
             {!hydrated ? 'Loading…' : savePrefs.isPending ? 'Saving…' : 'Save & Next →'}
           </Button>

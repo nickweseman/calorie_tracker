@@ -19,7 +19,13 @@ import {
   normalizeFoodPhoto,
   TILE_BG,
 } from '../src/lib/photoNormalize.ts';
-import { resetWalmartCache } from '../src/lib/walmart.ts';
+import {
+  fetchSafeRemoteImage,
+  isAllowedImageHost,
+  isPrivateIp,
+  UnsafeImageUrlError,
+} from '../src/lib/safeImageFetch.ts';
+import { fetchWalmartImages, resetWalmartCache } from '../src/lib/walmart.ts';
 
 /** Build a synthetic PNG buffer: clean white-background pack shot with distinct texture pattern. */
 async function makePackShotPng(
@@ -199,15 +205,43 @@ describe('Phase 15 photo normalization pipeline (sharp)', () => {
     assert.equal(meta.width, MASTER_SIZE);
     assert.equal(meta.height, MASTER_SIZE);
 
-    // Check top-left corner pixel is close to #FAF8F5 tile color
+    // Check top-left corner pixel is exact #FAF8F5 tile color (never color-shifted to #FFFFFF)
     const corner = await sharp(norm.buffer)
       .extract({ left: 2, top: 2, width: 1, height: 1 })
       .removeAlpha()
       .raw()
       .toBuffer();
-    assert.ok(Math.abs(corner[0]! - TILE_BG.r) <= 12);
-    assert.ok(Math.abs(corner[1]! - TILE_BG.g) <= 12);
-    assert.ok(Math.abs(corner[2]! - TILE_BG.b) <= 12);
+    assert.ok(Math.abs(corner[0]! - TILE_BG.r) <= 4, `r=${corner[0]} expected ~${TILE_BG.r}`);
+    assert.ok(Math.abs(corner[1]! - TILE_BG.g) <= 4, `g=${corner[1]} expected ~${TILE_BG.g}`);
+    assert.ok(Math.abs(corner[2]! - TILE_BG.b) <= 4, `b=${corner[2]} expected ~${TILE_BG.b}`);
+
+    // Verify skipReframe preserves user's off-center crop framing 1:1 (does NOT trim/re-center)
+    const offCenter = Buffer.alloc(360 * 360 * 3);
+    for (let y = 0; y < 360; y++) {
+      for (let x = 0; x < 360; x++) {
+        const i = (y * 360 + x) * 3;
+        const inTopLeft = x >= 20 && x < 100 && y >= 20 && y < 100;
+        offCenter[i] = inTopLeft ? 200 : TILE_BG.r;
+        offCenter[i + 1] = inTopLeft ? 30 : TILE_BG.g;
+        offCenter[i + 2] = inTopLeft ? 30 : TILE_BG.b;
+      }
+    }
+    const offCenterPng = await sharp(offCenter, {
+      raw: { width: 360, height: 360, channels: 3 },
+    })
+      .png()
+      .toBuffer();
+    const cropped = await normalizeFoodPhoto(offCenterPng, {
+      cleanupBackground: false,
+      skipReframe: true,
+    });
+    const topLeftPx = await sharp(cropped.buffer)
+      .extract({ left: 50, top: 50, width: 1, height: 1 })
+      .removeAlpha()
+      .raw()
+      .toBuffer();
+    // Subject must STILL be at (50,50) — red, not trimmed and moved to center!
+    assert.ok(topLeftPx[0]! > 160 && topLeftPx[1]! < 70, 'skipReframe must preserve off-center crop');
 
     // Verify downscaling produces requested dimension
     const scaled = await downscalePhoto(norm.buffer, 112, norm.mime);
@@ -253,13 +287,17 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
 
     const mockFetch: typeof fetch = async (urlInput) => {
       const url = String(urlInput);
-      if (url.includes('api.upcitemdb.com')) {
+      assert.ok(!url.includes('upcitemdb.com'), 'must never call un-specced upcitemdb trial API');
+      if (url.includes('walmart.com/search')) {
         return new Response(
           JSON.stringify({
             items: [
               {
-                title: 'Great Value Lowfat Cottage Cheese 24 oz',
-                images: ['https://i5.walmartimages.com/asr/gv-cottage.jpeg'],
+                name: 'Great Value Lowfat Cottage Cheese 24 oz',
+                upc: '078742370033',
+                imageInfo: {
+                  thumbnailUrl: 'https://i5.walmartimages.com/asr/gv-cottage.jpeg',
+                },
               },
             ],
           }),
@@ -417,7 +455,185 @@ describe('Phase 15 candidate aggregation, perceptual dedupe & heuristic ranking'
 
     const photoTiles = res.candidates.filter((c) => c.source !== 'generic');
     assert.equal(photoTiles.length, 1, 'OFF .200.jpg, .400.jpg, and auto-cached Current photo must collapse to 1 tile');
-    assert.equal(photoTiles[0]!.isCurrent, true);
     assert.equal(photoTiles[0]!.label, 'Current photo · OFF');
+    // For generic unbranded Bananas without a manual photo or barcode, curated generic ranks first & is Current
+    assert.equal(res.candidates[0]!.iconOverride, 'generic:banana');
+    assert.equal(res.candidates[0]!.isCurrent, true);
+  });
+
+  it('rejects unverified Walmart UPC results and falls back to brand+name (never calls upcitemdb)', async () => {
+    resetWalmartCache();
+    const seenUrls: string[] = [];
+    const mockFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      seenUrls.push(url);
+      if (url.includes('q=078742370033')) {
+        // Unrelated item returned for UPC search — must be rejected!
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                name: 'Unrelated Garden Hose 50ft',
+                upc: '999999999999',
+                image: 'https://i5.walmartimages.com/asr/hose.jpeg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('Great%20Value%20Cottage%20Cheese')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                name: 'Great Value Small Curd Cottage Cheese',
+                image: 'https://i5.walmartimages.com/asr/gv-fallback.jpeg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const hits = await fetchWalmartImages(
+      { barcode: '078742370033', name: 'Cottage Cheese', brand: 'Great Value' },
+      mockFetch,
+    );
+    assert.ok(!seenUrls.some((u) => u.includes('upcitemdb')), 'must never call upcitemdb');
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0]!.byUpc, false, 'fallback brand+name hit must not be labeled exact UPC');
+    assert.match(hits[0]!.matchedName, /Cottage Cheese/);
+  });
+
+  it('caps total candidates at 12, omits arbitrary generics on unmatched foods, and keeps Current', async () => {
+    resetWalmartCache();
+    const imgs = await Promise.all(
+      Array.from({ length: 14 }, (_, idx) =>
+        makePackShotPng(
+          200,
+          { r: (idx * 37) % 255, g: (idx * 67) % 255, b: (idx * 97) % 255 },
+          idx % 3 === 0 ? 'vertical' : idx % 3 === 1 ? 'diagonal' : 'horizontal',
+        ),
+      ),
+    );
+    const mockFetch: typeof fetch = async (urlInput) => {
+      const url = String(urlInput);
+      const m = /img-(\d+)\.png/.exec(url);
+      if (m) {
+        return new Response(new Uint8Array(imgs[Number(m[1])]!), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const res = await buildIconCandidates({
+      food: {
+        id: '00000000-0000-0000-0000-000000000099',
+        name: 'Xyzzy Qwerty Blend',
+        brand: 'Acme',
+        barcode: null,
+        source: 'custom',
+        attributes: null,
+      },
+      currentOverride: null,
+      storedPhoto: { buffer: imgs[0]!, isManual: false, hasOriginal: false },
+      fatsecret: {
+        async search() {
+          return Array.from({ length: 14 }, (_, idx) => ({
+            source: 'fatsecret' as const,
+            sourceId: String(idx + 1),
+            name: `Xyzzy Qwerty Blend #${idx + 1}`,
+            brand: 'Acme',
+            summary: null,
+            barcode: null,
+            attributes: { images: { large: `https://m.ftscrt.com/img-${idx}.png` } },
+          }));
+        },
+      },
+      fetchImpl: mockFetch,
+    });
+
+    assert.ok(res.candidates.length <= 12, `expected <= 12 total tiles, got ${res.candidates.length}`);
+    assert.equal(
+      res.candidates.filter((c) => c.source === 'generic').length,
+      0,
+      'unmatched food must not inject arbitrary generic tiles',
+    );
+    assert.equal(
+      res.candidates.filter((c) => c.isCurrent).length,
+      1,
+      'Current candidate must survive dedupe and cap',
+    );
+  });
+});
+
+describe('Phase 15 safe remote image fetcher hardening', () => {
+  it('enforces host allowlist, private IP checks, redirect validation, SVG block, and streaming byte cap', async () => {
+    assert.equal(isAllowedImageHost('images.openfoodfacts.org'), true);
+    assert.equal(isAllowedImageHost('i5.walmartimages.com'), true);
+    assert.equal(isAllowedImageHost('m.ftscrt.com'), true);
+    assert.equal(isAllowedImageHost('evil.example.com'), false);
+
+    assert.equal(isPrivateIp('127.0.0.1'), true);
+    assert.equal(isPrivateIp('10.0.0.5'), true);
+    assert.equal(isPrivateIp('192.168.1.1'), true);
+    assert.equal(isPrivateIp('169.254.169.254'), true);
+    assert.equal(isPrivateIp('::1'), true);
+    assert.equal(isPrivateIp('::ffff:127.0.0.1'), true);
+    assert.equal(isPrivateIp('93.184.216.34'), false);
+
+    // Non-allowlisted host rejected
+    await assert.rejects(
+      () => fetchSafeRemoteImage('https://evil.example.com/a.jpg', { skipDnsForTest: true }),
+      UnsafeImageUrlError,
+    );
+
+    // Redirect to non-allowlisted host rejected
+    await assert.rejects(
+      () =>
+        fetchSafeRemoteImage('https://images.openfoodfacts.org/a.jpg', {
+          skipDnsForTest: true,
+          fetchImpl: async () =>
+            new Response('', {
+              status: 302,
+              headers: { Location: 'https://169.254.169.254/latest/meta-data/' },
+            }),
+        }),
+      UnsafeImageUrlError,
+    );
+
+    // SVG MIME rejected (raster only)
+    await assert.rejects(
+      () =>
+        fetchSafeRemoteImage('https://images.openfoodfacts.org/a.svg', {
+          skipDnsForTest: true,
+          fetchImpl: async () =>
+            new Response('<svg></svg>', {
+              status: 200,
+              headers: { 'Content-Type': 'image/svg+xml' },
+            }),
+        }),
+      UnsafeImageUrlError,
+    );
+
+    // Streaming size cap aborts oversized body
+    await assert.rejects(
+      () =>
+        fetchSafeRemoteImage('https://images.openfoodfacts.org/big.jpg', {
+          skipDnsForTest: true,
+          maxBytes: 256,
+          fetchImpl: async () =>
+            new Response(new Uint8Array(1024), {
+              status: 200,
+              headers: { 'Content-Type': 'image/jpeg' },
+            }),
+        }),
+      UnsafeImageUrlError,
+    );
   });
 });

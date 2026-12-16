@@ -2,6 +2,7 @@ import {
   foodBestImageUrl,
   getCuratedGenericIcon,
   inferFoodIconCategory,
+  isGenericFood,
   matchCuratedGenericIcon,
   type FoodAttributes,
   type FoodIconCategory,
@@ -171,6 +172,8 @@ function CategoryGlyph({
 export function FoodIcon({
   foodId,
   hasPhoto,
+  hasManualPhoto,
+  barcode,
   iconOverride,
   attributes,
   name,
@@ -180,6 +183,8 @@ export function FoodIcon({
 }: {
   foodId?: string | null;
   hasPhoto?: boolean;
+  hasManualPhoto?: boolean;
+  barcode?: string | null;
   iconOverride?: string | null;
   attributes?: FoodAttributes | null | undefined;
   name: string;
@@ -260,7 +265,38 @@ export function FoodIcon({
     }
   }
 
-  // 2. Cached or uploaded photo in food_photos.
+  // 2. Manual user photo (uploaded/cropped/explicitly picked) always wins.
+  if (hasManualPhoto && photoUrl) {
+    return (
+      <span
+        className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+      >
+        <img
+          src={photoUrl}
+          alt={name}
+          loading="lazy"
+          onError={() => setFailedUploaded(true)}
+          className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+        />
+      </span>
+    );
+  }
+
+  // 3. Generic-vs-photo preference (Phase 15 WS3): for generic unbranded foods
+  //    without an exact barcode or manual photo, curated generic beats auto-cached/
+  //    search-matched photos consistently across Add, Today, Foods, and Polish.
+  const matchedGeneric = matchCuratedGenericIcon(name, brand, attributes);
+  if (matchedGeneric && isGenericFood(name, brand) && !barcode) {
+    return (
+      <span
+        className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
+      >
+        <img src={matchedGeneric.dataUrl} alt={name} className="size-full object-contain" />
+      </span>
+    );
+  }
+
+  // 4. Auto-cached photo in food_photos (e.g. branded / UPC pack shots).
   if (hasPhoto && photoUrl) {
     return (
       <span
@@ -277,7 +313,7 @@ export function FoodIcon({
     );
   }
 
-  // 3. Remote source thumbnail (FatSecret / OFF — prefer large/medium over thumb).
+  // 5. Remote source thumbnail (FatSecret / OFF — prefer large/medium over thumb).
   const remoteUrl = !failedRemote ? foodBestImageUrl(attributes) : null;
   if (remoteUrl) {
     return (
@@ -295,14 +331,13 @@ export function FoodIcon({
     );
   }
 
-  // 4. Curated generic flat illustration for fruits, staples & obvious generics.
-  const generic = matchCuratedGenericIcon(name, brand, attributes);
-  if (generic) {
+  // 6. Curated generic flat illustration fallback for branded foods without photos.
+  if (matchedGeneric) {
     return (
       <span
         className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
       >
-        <img src={generic.dataUrl} alt={name} className="size-full object-contain" />
+        <img src={matchedGeneric.dataUrl} alt={name} className="size-full object-contain" />
       </span>
     );
   }

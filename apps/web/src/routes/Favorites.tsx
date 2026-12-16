@@ -199,6 +199,8 @@ export function Favorites() {
                       <FoodIcon
                         foodId={item.food.id}
                         hasPhoto={item.food.hasPhoto}
+                        hasManualPhoto={item.food.hasManualPhoto}
+                        barcode={item.food.barcode}
                         iconOverride={item.food.iconOverride}
                         attributes={item.food.attributes}
                         name={item.food.name}

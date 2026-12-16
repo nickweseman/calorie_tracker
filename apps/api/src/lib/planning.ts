@@ -50,7 +50,7 @@ import {
   summaryGoalOf,
   toEntryResponse,
 } from './log.ts';
-import { foodPhotoSet } from './foods.ts';
+import { foodPhotoMap } from './foods.ts';
 import { foodPrefsMap } from './curation.ts';
 
 export type SlotRow = typeof mealSlots.$inferSelect;
@@ -159,6 +159,7 @@ function defaultItemToEntry(
   status: EntryStatus,
   origin: Origin,
   hasPhoto?: boolean,
+  hasManualPhoto?: boolean,
 ): LogEntryResponse {
   return {
     ...pickNutrients(item),
@@ -183,7 +184,9 @@ function defaultItemToEntry(
       estimated: food.estimated,
       oneOff: food.oneOff,
       gramsUnknown: food.gramsUnknown ?? false,
+      barcode: food.barcode ?? null,
       ...(hasPhoto !== undefined ? { hasPhoto } : {}),
+      ...(hasManualPhoto !== undefined ? { hasManualPhoto } : {}),
       ...(food.attributes ? { attributes: food.attributes } : {}),
     },
   };
@@ -248,9 +251,9 @@ export async function getDefaultMealsForUser(
       [...active.values()].flatMap((d) => d.items.map((i) => i.food.id)),
     ),
   ];
-  const [prefs, photoIds] = await Promise.all([
+  const [prefs, photoMap] = await Promise.all([
     foodPrefsMap(db, userId, allFoodIds),
-    foodPhotoSet(db, allFoodIds),
+    foodPhotoMap(db, allFoodIds),
   ]);
 
   return slots.map((slot) => {
@@ -270,7 +273,9 @@ export async function getDefaultMealsForUser(
           estimated: food.estimated,
           oneOff: food.oneOff,
           gramsUnknown: food.gramsUnknown ?? false,
-          hasPhoto: photoIds.has(food.id),
+          barcode: food.barcode ?? null,
+          hasPhoto: photoMap.has(food.id),
+          hasManualPhoto: photoMap.get(food.id) === true,
           iconOverride: pref?.iconOverride ?? null,
           attributes: food.attributes ?? null,
         },
@@ -461,8 +466,8 @@ export async function resolveDay(
       ...[...defaultsBySlot.values()].flatMap((d) => d.items.map((i) => i.food.id)),
     ]),
   ];
-  const [photoIds, prefsMap] = await Promise.all([
-    foodPhotoSet(db, dayFoodIds),
+  const [photoMap, prefsMap] = await Promise.all([
+    foodPhotoMap(db, dayFoodIds),
     foodPrefsMap(db, userId, dayFoodIds),
   ]);
   const applyEntryPref = (entry: LogEntryResponse): LogEntryResponse => {
@@ -516,7 +521,8 @@ export async function resolveDay(
                 date,
                 virtualStatus,
                 activeDefault.meal.origin,
-                photoIds.has(food.id),
+                photoMap.has(food.id),
+                photoMap.get(food.id) === true,
               ),
             ),
           );
@@ -525,7 +531,17 @@ export async function resolveDay(
     }
 
     for (const { entry, food } of real) {
-      entries.push(applyEntryPref(toEntryResponse(entry, food, slot, photoIds.has(food.id))));
+      entries.push(
+        applyEntryPref(
+          toEntryResponse(
+            entry,
+            food,
+            slot,
+            photoMap.has(food.id),
+            photoMap.get(food.id) === true,
+          ),
+        ),
+      );
     }
 
     slots.push({
@@ -1340,6 +1356,7 @@ function hydrateSavedMeals(
     item: typeof savedMealItems.$inferSelect;
     food: FoodRow;
     hasPhoto?: boolean;
+    hasManualPhoto?: boolean;
     iconOverride?: string | null;
   }[],
 ): SavedMealResponse[] {
@@ -1349,6 +1366,7 @@ function hydrateSavedMeals(
       item: typeof savedMealItems.$inferSelect;
       food: FoodRow;
       hasPhoto?: boolean;
+      hasManualPhoto?: boolean;
       iconOverride?: string | null;
     }[]
   >();
@@ -1358,24 +1376,28 @@ function hydrateSavedMeals(
     else byMeal.set(r.item.savedMealId, [r]);
   }
   return mealRows.map((m) => {
-    const items = (byMeal.get(m.id) ?? []).map(({ item, food, hasPhoto, iconOverride }) => ({
-      ...(item.snapshot ?? snapshotFor(food, item.grams)),
-      id: item.id,
-      sortOrder: item.sortOrder,
-      grams: item.grams,
-      gramsEstimated: item.gramsEstimated,
-      food: {
-        id: food.id,
-        name: food.name,
-        brand: food.brand,
-        estimated: food.estimated,
-        oneOff: food.oneOff,
-        gramsUnknown: food.gramsUnknown ?? false,
-        hasPhoto: Boolean(hasPhoto),
-        iconOverride: iconOverride ?? null,
-        attributes: food.attributes ?? null,
-      },
-    }));
+    const items = (byMeal.get(m.id) ?? []).map(
+      ({ item, food, hasPhoto, hasManualPhoto, iconOverride }) => ({
+        ...(item.snapshot ?? snapshotFor(food, item.grams)),
+        id: item.id,
+        sortOrder: item.sortOrder,
+        grams: item.grams,
+        gramsEstimated: item.gramsEstimated,
+        food: {
+          id: food.id,
+          name: food.name,
+          brand: food.brand,
+          estimated: food.estimated,
+          oneOff: food.oneOff,
+          gramsUnknown: food.gramsUnknown ?? false,
+          barcode: food.barcode ?? null,
+          hasPhoto: Boolean(hasPhoto),
+          hasManualPhoto: Boolean(hasManualPhoto),
+          iconOverride: iconOverride ?? null,
+          attributes: food.attributes ?? null,
+        },
+      }),
+    );
     return {
       id: m.id,
       name: m.name,
@@ -1407,9 +1429,9 @@ export async function listSavedMeals(
     .orderBy(asc(savedMealItems.sortOrder));
 
   const foodIds = [...new Set(itemRows.map((r) => r.food.id))];
-  const [prefs, photoIds] = await Promise.all([
+  const [prefs, photoMap] = await Promise.all([
     foodPrefsMap(db, userId, foodIds),
-    foodPhotoSet(db, foodIds),
+    foodPhotoMap(db, foodIds),
   ]);
   const adjustedItems = itemRows.map((r) => {
     const pref = prefs.get(r.food.id);
@@ -1417,7 +1439,8 @@ export async function listSavedMeals(
     return {
       ...r,
       food: customName ? { ...r.food, name: customName } : r.food,
-      hasPhoto: photoIds.has(r.food.id),
+      hasPhoto: photoMap.has(r.food.id),
+      hasManualPhoto: photoMap.get(r.food.id) === true,
       iconOverride: pref?.iconOverride ?? null,
     };
   });

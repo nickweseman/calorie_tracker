@@ -15,6 +15,7 @@ import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 type Executor = Database | Parameters<Parameters<Database['transaction']>[0]>[0];
 import { foodPhotos, foods, userFoodPrefs } from '../db/schema.ts';
+import { TtlCache } from './external.ts';
 import type { FatSecretClient } from './fatsecret.ts';
 import { forPicking, recentFoods, visibleTo } from './foods.ts';
 import { fetchOffImagesByBarcode, fetchOffImagesBySearch } from './icons.ts';
@@ -293,10 +294,22 @@ export async function getCurationQueue(
 
 /* ------------------------------------------- Phase 15 WS1 candidate pool --- */
 
-const MAX_PHOTO_CANDIDATES = 12;
-const DHASH_DUPLICATE_THRESHOLD = 8;
+const MAX_TOTAL_CANDIDATES = 12;
+const DHASH_DUPLICATE_THRESHOLD = 6;
 const ANALYSIS_FETCH_TIMEOUT_MS = 4_500;
 const ANALYSIS_MAX_BYTES = 2_000_000;
+const CANDIDATES_CACHE_TTL_MS = 5 * 60_000; // 5 minutes
+
+const iconCandidatesCache = new TtlCache<IconCandidatesResponse>(CANDIDATES_CACHE_TTL_MS);
+
+/** Invalidate cached icon candidates for a food after prefs/photo changes. */
+export function invalidateIconCandidatesCache(foodId: string): void {
+  // Clear matching foodId keys by recreating only if needed — TtlCache is small per-user.
+  // Since TtlCache only has get/set, store a generation counter per foodId.
+  const nextGen = (candidateCacheGen.get(foodId) ?? 0) + 1;
+  candidateCacheGen.set(foodId, nextGen);
+}
+const candidateCacheGen = new Map<string, number>();
 
 interface InternalCandidate extends IconCandidate {
   /** Base priority bias for tie-breaking when heuristic scores are close. */
@@ -319,6 +332,17 @@ function normalizeUrlKey(url: string): string {
   } catch {
     return url.trim().toLowerCase();
   }
+}
+
+function sourceShortTag(source: IconCandidate['source']): string | null {
+  if (source === 'fatsecret' || source === 'fatsecret_sibling') return 'FatSecret';
+  if (source === 'walmart') return 'Walmart';
+  if (source === 'off_upc' || source === 'off_search') return 'OFF';
+  return null;
+}
+
+function candidateScore(c: InternalCandidate): number {
+  return (c.heuristics?.rankScore ?? 35) + c.sourceBias;
 }
 
 async function fetchImageBufferForAnalysis(
@@ -556,38 +580,40 @@ export async function buildIconCandidates(
   );
 
   // 5. Perceptual-hash deduplication: collapse near-identical images (Hamming distance <= 6).
-  //    Never keep two identical tiles (explicitly collapses Current photo + FatSecret/OFF copy).
+  //    Keep the BEST candidate (higher score), while preserving 'uploaded' (Current) identity.
   const dedupedPhotos: InternalCandidate[] = [];
   for (const cand of rawPhotos) {
     const h = cand.heuristics?.dHash;
-    let dup: InternalCandidate | undefined;
+    let dupIdx = -1;
     if (h !== undefined) {
-      dup = dedupedPhotos.find(
+      dupIdx = dedupedPhotos.findIndex(
         (existing) =>
           existing.heuristics?.dHash !== undefined &&
           hammingDistance(existing.heuristics.dHash, h) <= DHASH_DUPLICATE_THRESHOLD,
       );
     }
-    if (dup) {
-      // Combine source labels when current cached photo matches a named source
-      const srcTag =
-        cand.source === 'fatsecret' || cand.source === 'fatsecret_sibling'
-          ? 'FatSecret'
-          : cand.source === 'walmart'
-            ? 'Walmart'
-            : cand.source === 'off_upc' || cand.source === 'off_search'
-              ? 'OFF'
-              : null;
-      if (srcTag && !dup.label.toLowerCase().includes(srcTag.toLowerCase())) {
-        dup.label = `${dup.label} · ${srcTag}`;
+    if (dupIdx >= 0) {
+      const existing = dedupedPhotos[dupIdx]!;
+      const existingIsUploaded = existing.source === 'uploaded';
+      const candIsUploaded = cand.source === 'uploaded';
+
+      // Keep uploaded candidate if either is uploaded; otherwise keep whichever scores higher.
+      const keepExisting =
+        existingIsUploaded || (!candIsUploaded && candidateScore(existing) >= candidateScore(cand));
+      const winner = keepExisting ? existing : cand;
+      const loser = keepExisting ? cand : existing;
+
+      const loserTag = sourceShortTag(loser.source);
+      if (loserTag && !winner.label.toLowerCase().includes(loserTag.toLowerCase())) {
+        winner.label = `${winner.label} · ${loserTag}`;
       }
-      // Keep the higher rankScore if the duplicate had a cleaner resolution
       if (
-        cand.heuristics &&
-        (!dup.heuristics || cand.heuristics.rankScore > dup.heuristics.rankScore)
+        loser.heuristics &&
+        (!winner.heuristics || loser.heuristics.rankScore > winner.heuristics.rankScore)
       ) {
-        dup.heuristics = cand.heuristics;
+        winner.heuristics = loser.heuristics;
       }
+      dedupedPhotos[dupIdx] = winner;
       continue;
     }
     dedupedPhotos.push(cand);
@@ -596,52 +622,38 @@ export async function buildIconCandidates(
   // 6. Rank photo candidates: clean white-background pack shots first, hand/clutter last.
   //    Ranking only — nothing is auto-rejected.
   dedupedPhotos.sort((a, b) => {
-    // Keep manual uploaded photo at the very top when it exists
     if (a.source === 'uploaded' && storedPhoto?.isManual) return -1;
     if (b.source === 'uploaded' && storedPhoto?.isManual) return 1;
-    const scoreA = (a.heuristics?.rankScore ?? 35) + a.sourceBias;
-    const scoreB = (b.heuristics?.rankScore ?? 35) + b.sourceBias;
-    return scoreB - scoreA;
+    return candidateScore(b) - candidateScore(a);
   });
 
-  const cappedPhotos = dedupedPhotos.slice(0, MAX_PHOTO_CANDIDATES);
-
-  // 7. Curated generic candidate(s)
-  const genericCandidates: IconCandidate[] = [];
+  // 7. Curated generic candidate (ONLY when a real match exists — never inject arbitrary unrelated generics).
   const matchedGeneric = matchCuratedGenericIcon(food.name, food.brand, food.attributes);
-  if (matchedGeneric) {
-    genericCandidates.push({
-      id: `generic:${matchedGeneric.slug}`,
-      source: 'generic',
-      label: `Generic · ${matchedGeneric.label}`,
-      matchedName: matchedGeneric.label,
-      url: matchedGeneric.dataUrl,
-      iconOverride: `generic:${matchedGeneric.slug}`,
-      croppable: false,
-    });
-  } else {
-    for (const g of CURATED_GENERIC_ICONS.slice(0, 4)) {
-      genericCandidates.push({
-        id: `generic:${g.slug}`,
+  const genericCandidate: IconCandidate | null = matchedGeneric
+    ? {
+        id: `generic:${matchedGeneric.slug}`,
         source: 'generic',
-        label: `Generic · ${g.label}`,
-        matchedName: g.label,
-        url: g.dataUrl,
-        iconOverride: `generic:${g.slug}`,
+        label: `Generic · ${matchedGeneric.label}`,
+        matchedName: matchedGeneric.label,
+        url: matchedGeneric.dataUrl,
+        iconOverride: `generic:${matchedGeneric.slug}`,
         croppable: false,
-      });
-    }
-  }
+      }
+    : null;
 
   // 8. Generic-vs-photo ordering:
-  //    For generic unbranded foods, put the curated generic illustration ahead of
-  //    search-matched OFF / FatSecret-sibling photos (exact-UPC & Walmart still win for branded).
-  const photoPublic: IconCandidate[] = cappedPhotos.map(
+  //    For generic unbranded foods without an exact barcode, curated generic ranks ahead of
+  //    auto-cached/search-matched photos; manual photo, exact-UPC, and Walmart still win first.
+  const photoPublic: IconCandidate[] = dedupedPhotos.map(
     ({ sourceBias: _b, buffer: _buf, heuristics: _h, ...rest }) => rest,
   );
 
+  const genericWinsDefault = Boolean(
+    genericFood && matchedGeneric && !food.barcode && !storedPhoto?.isManual,
+  );
+
   let ordered: IconCandidate[];
-  if (genericFood && matchedGeneric) {
+  if (genericFood && genericCandidate) {
     const manualOrExact = photoPublic.filter(
       (c) =>
         (c.source === 'uploaded' && storedPhoto?.isManual) ||
@@ -649,12 +661,12 @@ export async function buildIconCandidates(
         c.source === 'off_upc',
     );
     const otherPhotos = photoPublic.filter((c) => !manualOrExact.includes(c));
-    ordered = [...manualOrExact, ...genericCandidates, ...otherPhotos];
+    ordered = [...manualOrExact, genericCandidate, ...otherPhotos];
   } else {
-    ordered = [...photoPublic, ...genericCandidates];
+    ordered = genericCandidate ? [...photoPublic, genericCandidate] : [...photoPublic];
   }
 
-  // 9. Explicitly mark the currently active candidate (`isCurrent: true`).
+  // 9. Explicitly mark the currently active candidate (`isCurrent: true`) BEFORE applying the total cap.
   const hasPhoto = Boolean(storedPhoto);
   let markedCurrent = false;
   for (const c of ordered) {
@@ -664,7 +676,15 @@ export async function buildIconCandidates(
         markedCurrent = true;
         break;
       }
-    } else if (hasPhoto && c.iconOverride === 'photo') {
+    } else if (storedPhoto?.isManual && c.iconOverride === 'photo') {
+      c.isCurrent = true;
+      markedCurrent = true;
+      break;
+    } else if (genericWinsDefault && c.source === 'generic') {
+      c.isCurrent = true;
+      markedCurrent = true;
+      break;
+    } else if (!genericWinsDefault && hasPhoto && c.iconOverride === 'photo') {
       c.isCurrent = true;
       markedCurrent = true;
       break;
@@ -674,21 +694,31 @@ export async function buildIconCandidates(
       break;
     }
   }
-  if (!markedCurrent && !currentOverride && !hasPhoto && matchedGeneric) {
-    const gen = ordered.find((c) => c.iconOverride === `generic:${matchedGeneric.slug}`);
+  if (!markedCurrent && !currentOverride && !hasPhoto && genericCandidate) {
+    const gen = ordered.find((c) => c.iconOverride === genericCandidate.iconOverride);
     if (gen) gen.isCurrent = true;
+  }
+
+  // 10. Apply total cap (<= 12 tiles total) while guaranteeing the `isCurrent` candidate survives!
+  let finalCandidates = ordered.slice(0, MAX_TOTAL_CANDIDATES);
+  const currentIdx = ordered.findIndex((c) => c.isCurrent);
+  if (currentIdx >= MAX_TOTAL_CANDIDATES) {
+    finalCandidates = [
+      ...ordered.slice(0, MAX_TOTAL_CANDIDATES - 1),
+      ordered[currentIdx]!,
+    ];
   }
 
   return {
     currentOverride,
     hasPhoto,
     hasOriginalPhoto: Boolean(storedPhoto?.hasOriginal),
-    candidates: ordered,
+    candidates: finalCandidates,
   };
 }
 
 /**
- * Gather all icon candidates for a food (Phase 15 WS1).
+ * Gather all icon candidates for a food (Phase 15 WS1, with 5-minute server cache).
  */
 export async function getIconCandidates(
   db: Database,
@@ -696,6 +726,13 @@ export async function getIconCandidates(
   foodId: string,
   opts?: { fatsecret?: Pick<FatSecretClient, 'search'> | null; fetchImpl?: typeof fetch },
 ): Promise<IconCandidatesResponse | null> {
+  const gen = candidateCacheGen.get(foodId) ?? 0;
+  const cacheKey = `${userId}:${foodId}:${gen}`;
+  if (!opts?.fetchImpl) {
+    const cached = iconCandidatesCache.get(cacheKey);
+    if (cached) return cached;
+  }
+
   const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
   if (!food) return null;
 
@@ -720,7 +757,7 @@ export async function getIconCandidates(
   const pref = prefRows[0];
   const photoRow = photoRows[0];
 
-  return buildIconCandidates({
+  const result = await buildIconCandidates({
     food,
     currentOverride: pref?.iconOverride ?? null,
     storedPhoto: photoRow
@@ -733,4 +770,9 @@ export async function getIconCandidates(
     fatsecret: opts?.fatsecret ?? null,
     fetchImpl: opts?.fetchImpl,
   });
+
+  if (!opts?.fetchImpl) {
+    iconCandidatesCache.set(cacheKey, result, CANDIDATES_CACHE_TTL_MS);
+  }
+  return result;
 }
