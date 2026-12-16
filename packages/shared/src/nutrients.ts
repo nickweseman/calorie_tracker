@@ -42,6 +42,7 @@ export const NUTRIENTS = [
   { key: 'calciumMg', per100g: 'calciumMg100g', label: 'Calcium', unit: 'mg', group: 'detail', max100g: 40000 },
   { key: 'ironMg', per100g: 'ironMg100g', label: 'Iron', unit: 'mg', group: 'detail', max100g: 10000 },
   { key: 'potassiumMg', per100g: 'potassiumMg100g', label: 'Potassium', unit: 'mg', group: 'detail', max100g: 60000 },
+  { key: 'alcoholG', per100g: 'alcohol100g', label: 'Alcohol', unit: 'g', group: 'detail', max100g: 100 },
   { key: 'netCarbsG', per100g: null, label: 'Net carbs', unit: 'g', group: 'derived', max100g: 100 },
 ] as const satisfies readonly {
   key: string;
@@ -101,9 +102,8 @@ export function round(value: number, dp = 1): number {
   return Math.round((value + Number.EPSILON) * f) / f;
 }
 
-/** Calories are whole; everything else to one decimal. */
-const roundFor = (key: NutrientKey, v: number): number =>
-  key === 'kcal' ? round(v, 0) : round(v);
+/** Keep 0.1 precision internally (even kcal) so entry rows sum cleanly; UI rounds kcal on display. */
+const roundFor = (_key: NutrientKey, v: number): number => round(v, 1);
 
 /**
  * A food's per-100 g fields as a nutrient set, in canonical order. A detail
@@ -174,46 +174,49 @@ export const netCarbsPer100g = (
 ): number => netCarbs(per100gNutrients(food), food.sugarAlcoholFactor ?? 0);
 
 /**
- * Fiber- and allulose-adjusted calories (smart cap): when non-net carbs
- * (fiber, allulose, counted sugar alcohols) are subtracted for net carbs,
- * subtract up to 4 kcal/g from the label calories, but never below the
- * net-macro energy floor (`fat * 9 + netCarbs * 4 + protein * 4`) so labels
- * that already excluded fiber are never double-subtracted.
+ * Label calories — single currency (Phase 13 WS3, decided 2026-12-15).
+ * Fiber adjustment was removed so food entries, log_dish, defaults, favorites,
+ * and VeSync history all count label calories identically.
  */
 export function adjustedKcal(
   n: {
     kcal: number;
-    fatG: number;
-    carbsG: number;
-    proteinG: number;
+    fatG?: number;
+    carbsG?: number;
+    proteinG?: number;
     fiberG?: number | null | undefined;
     alluloseG?: number | null | undefined;
     sugarAlcoholsG?: number | null | undefined;
   },
-  sugarAlcoholFactor = 0,
+  _sugarAlcoholFactor = 0,
 ): number {
-  const net = netCarbs(n, sugarAlcoholFactor);
-  const nonNetCarbs = Math.max(0, n.carbsG - net);
-  if (nonNetCarbs <= 0) return Math.max(0, round(n.kcal, 1));
-  const netMacroKcal = n.fatG * 9 + net * 4 + n.proteinG * 4;
-  const adjusted = Math.max(
-    0,
-    n.kcal - nonNetCarbs * 4,
-    Math.min(n.kcal, netMacroKcal),
-  );
-  return round(adjusted, 1);
+  return Math.max(0, round(n.kcal, 1));
 }
 
-/** A food's fiber-adjusted calories per 100 g, at its sugar-alcohol factor. */
+/** A food's label calories per 100 g (fiber adjustment removed in Phase 13). */
 export const adjustedKcalPer100g = (
   food: Per100gInput & { sugarAlcoholFactor?: number | undefined },
-): number => adjustedKcal(per100gNutrients(food), food.sugarAlcoholFactor ?? 0);
+): number => Math.max(0, round(food.kcal100g, 1));
+
+/**
+ * Suggest a default sugar-alcohol subtraction factor from food name/brand when
+ * sugar alcohols are present and no explicit factor was set.
+ * Erythritol / monk fruit blends: 1.0; maltitol / sorbitol / xylitol: 0.5.
+ */
+export function inferSugarAlcoholFactor(
+  name: string,
+  brand?: string | null,
+): number | null {
+  const hay = `${name} ${brand ?? ''}`.toLowerCase();
+  if (/\b(erythritol|swerve|lakanto|truvia|monk\s*fruit)\b/.test(hay)) return 1;
+  if (/\b(maltitol|sorbitol|xylitol|isomalt|lactitol)\b/.test(hay)) return 0.5;
+  return null;
+}
 
 /**
  * What an entry is frozen with: every nutrient for this many grams of the
- * food, plus net carbs and fiber-adjusted calories at the food's sugar-alcohol
- * factor. Computed per 100 g and scaled like the rest, so it never depends on
- * rounding.
+ * food, using label calories as the single currency, plus net carbs at the
+ * food's sugar-alcohol factor. Computed per 100 g and scaled like the rest.
  */
 export function snapshotNutrients(
   food: Per100gInput & { sugarAlcoholFactor?: number | undefined },
@@ -222,7 +225,6 @@ export function snapshotNutrients(
   return scaleNutrients(
     {
       ...per100gNutrients(food),
-      kcal: adjustedKcalPer100g(food),
       netCarbsG: netCarbsPer100g(food),
     },
     grams,

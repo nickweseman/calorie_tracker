@@ -120,6 +120,10 @@ export function toEntryResponse(
     eatenAt: entry.eatenAt.toISOString(),
     note: entry.note ?? null,
     origin: entry.origin,
+    updatedAt: entry.updatedAt.toISOString(),
+    editedAfterDay: entry.editedAfterDay,
+    savedMealId: entry.savedMealId ?? null,
+    defaultMealId: entry.defaultMealId ?? null,
     food: {
       id: food.id,
       name: food.name,

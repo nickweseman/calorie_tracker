@@ -38,8 +38,8 @@ export function FoodThumbnail({
 
 /**
  * Compact badge on food rows when the user configured an avoid-allergens list.
- * Strictly tri-state: confirmed matches warn in red; unknown is shown as
- * unverified rather than silently safe.
+ * Only badges when an allergen is confirmed present ('yes'); unknown status
+ * does not badge (requested by Nick, Phase 13).
  */
 export function AvoidAllergenBadge({
   attributes,
@@ -49,20 +49,11 @@ export function AvoidAllergenBadge({
   avoidAllergens?: readonly AllergenKey[] | undefined;
 }) {
   if (!avoidAllergens || avoidAllergens.length === 0) return null;
-  const { contains, unknown } = checkAvoidAllergens(attributes, avoidAllergens);
+  const { contains } = checkAvoidAllergens(attributes, avoidAllergens);
   if (contains.length > 0) {
     return (
       <span className="bg-danger/15 text-danger border-danger/35 inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium">
         Contains {contains.map((k) => ALLERGEN_LABELS[k]).join(', ')}
-      </span>
-    );
-  }
-  if (unknown.length > 0) {
-    return (
-      <span className="bg-warn/15 text-warn border-warn/30 inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium">
-        {unknown.length === 1
-          ? `${ALLERGEN_LABELS[unknown[0]!]} unknown`
-          : 'Allergens unknown'}
       </span>
     );
   }
@@ -118,26 +109,12 @@ export function FoodAttributesDetail({
         </div>
       )}
 
-      {avoidCheck && (avoidCheck.contains.length > 0 || avoidCheck.unknown.length > 0) && (
-        <div
-          className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
-            avoidCheck.contains.length > 0
-              ? 'bg-danger/10 border-danger/35 text-danger'
-              : 'bg-warn/10 border-warn/30 text-warn'
-          }`}
-        >
-          {avoidCheck.contains.length > 0 ? (
-            <span>
-              <strong>Allergen warning:</strong> Contains{' '}
-              {avoidCheck.contains.map((k) => ALLERGEN_LABELS[k]).join(', ')}.
-            </span>
-          ) : (
-            <span>
-              <strong>Allergen status unknown:</strong>{' '}
-              {avoidCheck.unknown.map((k) => ALLERGEN_LABELS[k]).join(', ')} not verified —
-              check the package label.
-            </span>
-          )}
+      {avoidCheck && avoidCheck.contains.length > 0 && (
+        <div className="bg-danger/10 border-danger/35 text-danger rounded-lg border px-2.5 py-1.5 text-[11px]">
+          <span>
+            <strong>Allergen warning:</strong> Contains{' '}
+            {avoidCheck.contains.map((k) => ALLERGEN_LABELS[k]).join(', ')}.
+          </span>
         </div>
       )}
 

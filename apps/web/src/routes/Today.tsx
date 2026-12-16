@@ -292,6 +292,22 @@ export function Today() {
           </p>
         )}
 
+        {(() => {
+          try {
+            const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (deviceTz && deviceTz !== 'America/Chicago') {
+              return (
+                <p className="bg-raised border-line text-muted mb-3 rounded-xl border px-3 py-2 text-center text-[12px]">
+                  Logging uses Chicago dates (today is <span className="text-ink nums">{today}</span>).
+                </p>
+              );
+            }
+          } catch {
+            // ignore Intl errors
+          }
+          return null;
+        })()}
+
         {day.isPending && <Spinner />}
         {day.isError && <ErrorNote>Couldn't load this day.</ErrorNote>}
 
@@ -302,6 +318,7 @@ export function Today() {
                 totals={day.data.totals}
                 eaten={day.data.eaten}
                 planned={day.data.planned}
+                missing={day.data.missing}
                 goal={day.data.goal}
                 maintenance={maintenance}
                 focus={focus}

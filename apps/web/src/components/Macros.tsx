@@ -3,6 +3,7 @@ import {
   formatNutrient,
   goalRemaining,
   NUTRIENTS,
+  type DetailKey,
   type GoalTarget,
   type GoalTargets,
   type GoalTone,
@@ -237,6 +238,8 @@ function MacroCard({
   color,
   unit = 'g',
   note,
+  unknownCount = 0,
+  allUnknown = false,
   selected,
   onSelect,
 }: {
@@ -248,10 +251,14 @@ function MacroCard({
   color: string;
   unit?: string;
   note?: string | undefined;
+  unknownCount?: number;
+  allUnknown?: boolean;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const status = evaluateGoalStatus(planned, goal, unit);
+  // Phase 13 WS3: goal status is judged on eaten (green is earned by eating,
+  // not pre-awarded by the plan). Planned is shown as a projection underneath.
+  const status = allUnknown ? null : evaluateGoalStatus(eaten, goal, unit);
   const geom = meterGeometry(eaten, planned, goal, fallbackScale);
   const barColor = barColorFor(status?.tone, color);
   const planRounded = Math.round(planned);
@@ -264,10 +271,11 @@ function MacroCard({
       onClick={onSelect}
       aria-pressed={selected}
       aria-label={
-        `${label}: ${planRounded} ${unit}` +
-        (splitDiff ? ` (${eatenRounded} ${unit} eaten)` : '') +
+        `${label}: ${allUnknown ? 'unknown' : `${eatenRounded} ${unit} eaten`}` +
+        (splitDiff ? `, ${planRounded} ${unit} planned` : '') +
         (goal ? `, goal ${goalSubtitle(goal, unit)}` : '') +
         (status ? `, ${status.label}` : '') +
+        (unknownCount > 0 ? `, ${unknownCount} unknown` : '') +
         (note ? `, ${note}` : '')
       }
       className={`press min-w-0 rounded-2xl border p-3 text-left transition-colors ${
@@ -302,16 +310,22 @@ function MacroCard({
         <span
           className={`figure text-[21px] leading-none font-bold ${numberColorClass(status?.tone)}`}
         >
-          {planRounded.toLocaleString('en-US')}
-          <span className="text-faint ml-0.5 text-[11px] font-normal">{unit}</span>
+          {allUnknown ? '—' : eatenRounded.toLocaleString('en-US')}
+          {!allUnknown && (
+            <span className="text-faint ml-0.5 text-[11px] font-normal">{unit}</span>
+          )}
         </span>
-        {status && (
+        {status ? (
           <span
             className={`figure shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium ${statusPillClasses(status.tone)}`}
           >
             {status.label}
           </span>
-        )}
+        ) : unknownCount > 0 ? (
+          <span className="bg-raised border-line text-faint shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none">
+            {unknownCount} unknown
+          </span>
+        ) : null}
       </div>
 
       <Meter
@@ -323,10 +337,14 @@ function MacroCard({
         className="h-2"
       />
 
-      {(splitDiff || note) && (
+      {(splitDiff || note || (unknownCount > 0 && !allUnknown)) && (
         <div className="figure text-faint mt-1.5 flex items-center justify-between gap-1 text-[10px] leading-tight">
           <span className="truncate">
-            {splitDiff ? `Eaten ${eatenRounded} ${unit}` : '\u00a0'}
+            {splitDiff
+              ? `On plan ${planRounded} ${unit}`
+              : unknownCount > 0
+                ? `${unknownCount} ${unknownCount === 1 ? 'entry' : 'entries'} unknown`
+                : '\u00a0'}
           </span>
           {note && <span className="shrink-0">{note}</span>}
         </div>
@@ -355,6 +373,7 @@ export function DaySummary({
   totals,
   eaten: eatenProp,
   planned: plannedProp,
+  missing,
   goal,
   maintenance,
   focus,
@@ -363,6 +382,7 @@ export function DaySummary({
   totals: MacroTotalsBag;
   eaten?: MacroTotalsBag | undefined;
   planned?: MacroTotalsBag | undefined;
+  missing?: Partial<Record<DetailKey, number>> | undefined;
   goal: { targets: GoalTargets } | null;
   maintenance: number | null;
   focus: MacroFocus;
@@ -375,11 +395,12 @@ export function DaySummary({
   const kcalEaten = Math.round(eaten.kcal);
   const kcalSplitDiff = kcalPlan !== kcalEaten;
   const targets = goal?.targets ?? {};
-  const left = goalRemaining(targets, planned);
+  const left = goalRemaining(targets, eaten);
   const kcalGoal = targets.kcal ?? null;
-  const kcalStatus = evaluateGoalStatus(kcalPlan, kcalGoal, 'kcal', true);
+  // Phase 13 WS3: judge eaten; planned shown as projection.
+  const kcalStatus = evaluateGoalStatus(kcalEaten, kcalGoal, 'kcal', true);
   const overGoal = kcalStatus?.tone === 'over';
-  const overMaintenance = maintenance !== null && kcalPlan > maintenance;
+  const overMaintenance = maintenance !== null && kcalEaten > maintenance;
   const kcalGeom = meterGeometry(kcalEaten, kcalPlan, kcalGoal, Math.max(kcalPlan, 2000));
 
   const carbGoal = targets.netCarbsG ?? targets.carbsG ?? null;
@@ -442,7 +463,7 @@ export function DaySummary({
               <span
                 className={`text-[30px] leading-none font-bold ${numberColorClass(kcalStatus?.tone)}`}
               >
-                {kcalPlan.toLocaleString('en-US')}
+                {kcalEaten.toLocaleString('en-US')}
               </span>
               <span className="text-faint text-[13px]">kcal</span>
             </div>
@@ -477,15 +498,14 @@ export function DaySummary({
           <div className="figure mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
             {kcalSplitDiff && (
               <span className="text-faint">
-                Eaten {kcalEaten.toLocaleString('en-US')} · Planned{' '}
-                {kcalPlan.toLocaleString('en-US')}
+                On plan {kcalPlan.toLocaleString('en-US')} kcal
               </span>
             )}
             {overGoal && maintenance !== null && (
               <span className="text-faint ml-auto">
                 {overMaintenance
-                  ? `${(kcalPlan - maintenance).toLocaleString('en-US')} over maintenance`
-                  : `${(maintenance - kcalPlan).toLocaleString('en-US')} under maintenance`}
+                  ? `${(kcalEaten - maintenance).toLocaleString('en-US')} over maintenance`
+                  : `${(maintenance - kcalEaten).toLocaleString('en-US')} under maintenance`}
               </span>
             )}
           </div>
@@ -498,6 +518,9 @@ export function DaySummary({
           const g = macroGoals[key];
           const plannedVal = planned[key] ?? 0;
           const eatenVal = eaten[key] ?? 0;
+          const fiberUnknown = key === 'fiberG' ? (missing?.fiberG ?? 0) : 0;
+          const fiberAllUnknown =
+            key === 'fiberG' && eaten.fiberG === null && planned.fiberG === null && fiberUnknown > 0;
           return (
             <MacroCard
               key={key}
@@ -507,9 +530,11 @@ export function DaySummary({
               goal={g}
               fallbackScale={key === 'fiberG' ? Math.max(plannedVal, 30) : maxMacroFallback}
               color={MACRO_META[key].color}
+              unknownCount={fiberUnknown}
+              allUnknown={fiberAllUnknown}
               note={
                 key === 'netCarbsG'
-                  ? `tot ${Math.round(planned.carbsG)} g`
+                  ? `tot ${Math.round(eaten.carbsG)} g${missing?.fiberG ? ' · partial' : ''}`
                   : undefined
               }
               selected={focus === key}

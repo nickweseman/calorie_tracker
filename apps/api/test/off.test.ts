@@ -66,6 +66,7 @@ describe('off.product', () => {
       calciumMg100g: null,
       ironMg100g: null,
       potassiumMg100g: null,
+      alcohol100g: null,
     });
   });
 
@@ -107,6 +108,7 @@ describe('off.product', () => {
       calciumMg100g: 120,
       ironMg100g: 4.2,
       potassiumMg100g: 250,
+      alcohol100g: null,
     });
   });
 

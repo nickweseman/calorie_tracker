@@ -68,10 +68,20 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Precache the shell only. The API is deliberately untouched: a cached
-        // food log that silently disagrees with the database is worse than an
-        // honest "you're offline", and writes need the network regardless.
-        globPatterns: ['**/*.{js,css,html,png,woff2,wasm}'],
+        // Phase 13 WS10: precache the shell only; exclude heavy WASM and
+        // Trends/Recharts chunks from precache (runtime-cached on first use).
+        globPatterns: ['**/*.{js,css,html,png,woff2}'],
+        globIgnores: ['**/Trends-*.js'],
+        runtimeCaching: [
+          {
+            urlPattern: /\.(?:wasm|js)$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'lazy-chunks-v1',
+              expiration: { maxEntries: 30, maxAgeSeconds: 30 * 24 * 60 * 60 },
+            },
+          },
+        ],
         navigateFallback: '/index.html',
         // Everything the server, not the SPA, is responsible for. The OAuth
         // consent screen is the one that bites: it is a real navigation to a
@@ -109,5 +119,5 @@ export default defineConfig({
     __COMMIT_SHA__: JSON.stringify(commitSha()),
     __COMMIT_TIME__: JSON.stringify(commitTime()),
   },
-  build: { outDir: 'dist', sourcemap: true },
+  build: { outDir: 'dist', sourcemap: false },
 });

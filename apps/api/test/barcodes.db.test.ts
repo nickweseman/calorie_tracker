@@ -127,6 +127,7 @@ describe('multi-barcode, reassignment and scan history', { skip: !DATABASE_URL }
         calciumMg100g: null,
         ironMg100g: null,
         potassiumMg100g: null,
+        alcohol100g: null,
       },
       gramsUnknown: false,
       servings: [],

@@ -342,8 +342,9 @@ describe('what an agent may read', () => {
     assert.ok(isReadableDay('2025-01-01', true, today));
   });
 
-  it('never reaches the future', () => {
-    assert.equal(isReadableDay('2026-09-26', true, today), false);
+  it('allows reading future planned days (Phase 13 WS7)', () => {
+    assert.equal(isReadableDay('2026-09-26', false, today), true);
+    assert.equal(isReadableDay('2026-09-26', true, today), true);
   });
 
   it('needs a first day for a range, and takes today for the last', () => {

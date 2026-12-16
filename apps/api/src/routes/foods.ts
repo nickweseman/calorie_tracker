@@ -49,7 +49,7 @@ const MERGE_ERRORS: Record<MergeFailure, [400 | 404, string]> = {
       'Open Food Facts, USDA or FatSecret can be kept, not removed.',
   ],
 };
-import { defaultMealItems, foods, foodServings, logEntries, savedMealItems } from '../db/schema.ts';
+import { defaultMealItems, foodPhotos, foods, foodServings, logEntries, savedMealItems } from '../db/schema.ts';
 import { resolveSlot } from '../lib/planning.ts';
 import {
   assignBarcodeToFood,
@@ -730,6 +730,94 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .where(eq(foodServings.foodId, row.id));
         return toFoodResponse(row, current, codes);
       });
+    },
+  );
+
+  /** Serve a user-uploaded food icon thumbnail (cached aggressively). */
+  r.get(
+    '/:id/photo',
+    { schema: { params: idParam } },
+    async (req, reply) => {
+      await requireUser(req);
+      const [photo] = await db
+        .select()
+        .from(foodPhotos)
+        .where(eq(foodPhotos.foodId, req.params.id))
+        .limit(1);
+      if (!photo) return reply.status(404).send({ error: 'No photo for this food.' });
+      const buf = Buffer.from(photo.dataBase64, 'base64');
+      const etag = `"fp-${photo.updatedAt.getTime()}"`;
+      if (req.headers['if-none-match'] === etag) {
+        return reply.status(304).send();
+      }
+      return reply
+        .header('Content-Type', photo.mime)
+        .header('ETag', etag)
+        .header('Cache-Control', 'private, max-age=86400')
+        .send(buf);
+    },
+  );
+
+  /** Upload or replace a small resized food icon photo (base64 data URL, <= 200 KB). */
+  r.put(
+    '/:id/photo',
+    {
+      schema: {
+        params: idParam,
+        body: z.object({
+          dataUrl: z.string().min(20).max(300_000),
+        }),
+        response: {
+          200: z.object({ ok: z.literal(true) }),
+          400: errorResponse,
+          404: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await requireUser(req);
+      const [food] = await db
+        .select({ id: foods.id })
+        .from(foods)
+        .where(eq(foods.id, req.params.id))
+        .limit(1);
+      if (!food) return reply.status(404).send({ error: 'Food not found.' });
+
+      const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+        req.body.dataUrl.trim(),
+      );
+      if (!match) {
+        return reply.status(400).send({ error: 'Expected a JPEG, PNG, or WebP data URL.' });
+      }
+      const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1]!;
+      const dataBase64 = match[2]!;
+      if (Buffer.from(dataBase64, 'base64').byteLength > 200_000) {
+        return reply.status(400).send({ error: 'Image is too large (max 200 KB).' });
+      }
+      await db
+        .insert(foodPhotos)
+        .values({ foodId: food.id, mime, dataBase64, updatedAt: new Date() })
+        .onConflictDoUpdate({
+          target: foodPhotos.foodId,
+          set: { mime, dataBase64, updatedAt: new Date() },
+        });
+      return { ok: true as const };
+    },
+  );
+
+  /** Remove a user-uploaded food icon photo. */
+  r.delete(
+    '/:id/photo',
+    {
+      schema: {
+        params: idParam,
+        response: { 200: z.object({ ok: z.literal(true) }) },
+      },
+    },
+    async (req) => {
+      await requireUser(req);
+      await db.delete(foodPhotos).where(eq(foodPhotos.foodId, req.params.id));
+      return { ok: true as const };
     },
   );
 };

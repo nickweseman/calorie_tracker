@@ -89,6 +89,7 @@ export const FATSECRET_FIELDS: Record<MacroPer100gKey | DetailPer100gKey, string
   calciumMg100g: 'calcium',
   ironMg100g: 'iron',
   potassiumMg100g: 'potassium',
+  alcohol100g: null,
 };
 
 /** Grams in one of a metric_serving_unit: g, ml (taken as g), oz (weight). */

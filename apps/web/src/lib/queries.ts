@@ -193,24 +193,14 @@ export function useWarmCache(enabled: boolean): void {
 
   useEffect(() => {
     if (!enabled || saveDataEnabled()) return;
-    const today = toDateKey();
-    const from = addDays(today, -WEIGHT_WINDOW_DAYS);
 
+    // Phase 13 WS10: only warm lightweight shell metadata, never the full food
+    // list or 90 days of weights on every app mount.
     void qc.prefetchQuery({
       queryKey: keys.mealSlots(false),
       queryFn: () => api.mealSlots(false),
     });
-    void qc.prefetchQuery({ queryKey: keys.myFoods, queryFn: api.myFoods });
     void qc.prefetchQuery({ queryKey: keys.goals, queryFn: api.goals });
-    void qc.prefetchQuery({
-      queryKey: keys.tdee('maintain', 0),
-      queryFn: () => api.tdee('maintain', 0),
-      retry: false,
-    });
-    void qc.prefetchQuery({
-      queryKey: keys.weights(from, today),
-      queryFn: () => api.weights(from, today),
-    });
   }, [enabled, qc]);
 }
 

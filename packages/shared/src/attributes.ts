@@ -48,6 +48,35 @@ export type TriState = (typeof TRI_STATES)[number];
 export const FOOD_FORMS = ['solid', 'liquid', 'beverage'] as const;
 export type FoodForm = (typeof FOOD_FORMS)[number];
 
+export const FOOD_STATES = ['raw', 'cooked', 'drained', 'as_packaged'] as const;
+export type FoodState = (typeof FOOD_STATES)[number];
+
+export const FOOD_STATE_LABELS: Record<FoodState, string> = {
+  raw: 'Raw',
+  cooked: 'Cooked',
+  drained: 'Drained',
+  as_packaged: 'As packaged',
+};
+
+export const FOOD_ICON_CATEGORIES = [
+  'poultry',
+  'meat',
+  'seafood',
+  'egg',
+  'dairy',
+  'fruit',
+  'vegetable',
+  'grain',
+  'bread',
+  'nut',
+  'sweet',
+  'drink',
+  'condiment',
+  'meal',
+  'other',
+] as const;
+export type FoodIconCategory = (typeof FOOD_ICON_CATEGORIES)[number];
+
 export interface FoodImages {
   thumb?: string | null | undefined;
   medium?: string | null | undefined;
@@ -64,6 +93,8 @@ export interface FoodAttributes {
   categories?: string[] | null | undefined;
   /** Solid / liquid / beverage form when provided. */
   foodForm?: FoodForm | null | undefined;
+  /** Preparation state: raw, cooked, drained, or as_packaged. */
+  foodState?: FoodState | null | undefined;
   /** FatSecret nutrient content tags (e.g. "High Protein", "Low Sodium"). */
   nutrientTags?: string[] | null | undefined;
 }
@@ -130,4 +161,57 @@ export function foodThumbUrl(attrs: FoodAttributes | null | undefined): string |
 /** Best detail image URL, preferring medium then large then thumb. */
 export function foodImageUrl(attrs: FoodAttributes | null | undefined): string | null {
   return attrs?.images?.medium ?? attrs?.images?.large ?? attrs?.images?.thumb ?? null;
+}
+
+/**
+ * Infer a clean food icon category from FatSecret categories + food name/brand
+ * so no row is ever blank when an image is unavailable.
+ */
+export function inferFoodIconCategory(
+  name: string,
+  brand?: string | null,
+  attrs?: FoodAttributes | null,
+): FoodIconCategory {
+  const hay = `${(attrs?.categories ?? []).join(' ')} ${name} ${brand ?? ''}`.toLowerCase();
+  if (/\b(egg|eggs|omelet|omelette|frittata)\b/.test(hay)) return 'egg';
+  if (/\b(chicken|turkey|duck|poultry|wings|drumstick|nugget)\b/.test(hay)) return 'poultry';
+  if (/\b(salmon|tuna|cod|tilapia|shrimp|prawn|fish|sardine|mackerel|trout|crab|lobster|seafood|sushi|scallop|oyster|clam)\b/.test(hay))
+    return 'seafood';
+  if (/\b(beef|steak|pork|bacon|ham|sausage|brisket|lamb|veal|venison|burger|meatball|salami|pepperoni|jerky|ribs|ground\s+meat|meat)\b/.test(hay))
+    return 'meat';
+  if (/\b(milk|cheese|yogurt|yoghurt|cottage|butter|cream|whey|casein|kefir|dairy|ice\s*cream|ricotta|mozzarella|cheddar|parmesan)\b/.test(hay))
+    return 'dairy';
+  if (/\b(banana|apple|orange|berry|berries|strawberry|blueberry|raspberry|grape|mango|pineapple|peach|pear|melon|watermelon|avocado|kiwi|cherry|plum|lemon|lime|fruit)\b/.test(hay))
+    return 'fruit';
+  if (/\b(broccoli|spinach|lettuce|salad|carrot|tomato|potato|sweet\s*potato|onion|pepper|cucumber|zucchini|celery|kale|cauliflower|asparagus|mushroom|corn|pea|peas|bean|beans|lentil|chickpea|edamame|tofu|vegetable|veggie|cabbage|squash)\b/.test(hay))
+    return 'vegetable';
+  if (/\b(bread|toast|bagel|bun|roll|tortilla|wrap|pita|croissant|muffin|english\s*muffin|waffle|pancake|biscuit|cracker|pretzel)\b/.test(hay))
+    return 'bread';
+  if (/\b(rice|oat|oats|oatmeal|pasta|noodle|spaghetti|quinoa|cereal|granola|barley|couscous|flour|grits|grain|popcorn|chip|chips)\b/.test(hay))
+    return 'grain';
+  if (/\b(almond|peanut|walnut|cashew|pecan|pistachio|hazelnut|macadamia|seed|chia|flax|sunflower|pumpkin\s*seed|nut\s*butter|nuts)\b/.test(hay))
+    return 'nut';
+  if (/\b(coffee|tea|water|soda|cola|juice|smoothie|shake|beer|wine|whiskey|vodka|cocktail|liquor|alcohol|energy\s*drink|latte|espresso|kombucha|beverage|drink)\b/.test(hay) || attrs?.foodForm === 'beverage')
+    return 'drink';
+  if (/\b(chocolate|candy|cookie|cake|brownie|pie|donut|doughnut|pastry|sweet|sugar|honey|syrup|jam|jelly|dessert|pudding|bar|protein\s*bar)\b/.test(hay))
+    return 'sweet';
+  if (/\b(oil|olive\s*oil|sauce|ketchup|mustard|mayo|mayonnaise|dressing|vinegar|salsa|relish|gravy|dip|hummus|guacamole|pesto|soy\s*sauce|teriyaki|bbq|hot\s*sauce|spice|seasoning|condiment)\b/.test(hay))
+    return 'condiment';
+  if (/\b(pizza|sandwich|taco|burrito|bowl|soup|stew|chili|curry|lasagna|casserole|pasta\s*dish|stir\s*fry|fried\s*rice|mac\s*and\s*cheese|meal|entree|combo)\b/.test(hay))
+    return 'meal';
+  return 'other';
+}
+
+/** Infer preparation state tag from food name when not explicitly set. */
+export function inferFoodState(
+  name: string,
+  attrs?: FoodAttributes | null,
+): FoodState | null {
+  if (attrs?.foodState) return attrs.foodState;
+  const lower = name.toLowerCase();
+  if (/\b(raw|uncooked)\b/.test(lower)) return 'raw';
+  if (/\b(drained)\b/.test(lower)) return 'drained';
+  if (/\b(cooked|baked|roasted|grilled|boiled|steamed|fried|sauteed|sautéed|broiled|braised|poached)\b/.test(lower))
+    return 'cooked';
+  return null;
 }

@@ -66,6 +66,7 @@ export const USDA_NUTRIENTS: {
   { key: 'calciumMg100g', numbers: ['301'], unit: 'mg' },
   { key: 'ironMg100g', numbers: ['303'], unit: 'mg' },
   { key: 'potassiumMg100g', numbers: ['306'], unit: 'mg' },
+  { key: 'alcohol100g', numbers: ['221'], unit: 'g' },
 ];
 
 interface NutrientRow {

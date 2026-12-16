@@ -4,6 +4,7 @@ import {
   type AllergenKey,
   type FoodAttributes,
   type GoalTargets,
+  type NutrientsWithNet,
 } from '@eats/shared';
 import { sql } from 'drizzle-orm';
 import {
@@ -79,6 +80,9 @@ export const users = pgTable('users', {
     .default(sql`'{}'::text[]`),
   /** Last time an external shortcut/client fetched GET /v1/health/export (distinct from in-app preview). */
   lastHealthExportAt: timestamp('last_health_export_at', { withTimezone: true }),
+  /** Optional explicit min/max body-scale acceptance bounds in lb (null = derived from recent weights). */
+  scaleMinLb: real('scale_min_lb'),
+  scaleMaxLb: real('scale_max_lb'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -170,6 +174,7 @@ export const foods = pgTable(
     calciumMg100g: real('calcium_mg_100g'),
     ironMg100g: real('iron_mg_100g'),
     potassiumMg100g: real('potassium_mg_100g'),
+    alcohol100g: real('alcohol_100g'),
     /**
      * How much of the sugar alcohols net carbs subtracts: 0 none, 1 all
      * (erythritol). Net carbs = carbs - fiber - allulose - sugar alcohols x this.
@@ -394,6 +399,7 @@ export const defaultMealItems = pgTable(
     calciumMg: real('calcium_mg'),
     ironMg: real('iron_mg'),
     potassiumMg: real('potassium_mg'),
+    alcoholG: real('alcohol_g'),
     netCarbsG: real('net_carbs_g').notNull().default(0),
   },
   (t) => [
@@ -439,6 +445,8 @@ export const savedMealItems = pgTable(
     sortOrder: integer('sort_order').notNull().default(0),
     grams: real('grams').notNull(),
     gramsEstimated: boolean('grams_estimated').notNull().default(false),
+    /** Optional frozen nutrient snapshot when saved (Phase 13 WS6). */
+    snapshot: jsonb('snapshot').$type<NutrientsWithNet | null>(),
   },
   (t) => [
     index('saved_meal_items_meal_idx').on(t.savedMealId, t.sortOrder),
@@ -520,11 +528,18 @@ export const logEntries = pgTable(
     calciumMg: real('calcium_mg'),
     ironMg: real('iron_mg'),
     potassiumMg: real('potassium_mg'),
+    alcoholG: real('alcohol_g'),
     /** Computed at log time with the food's sugar-alcohol factor, then frozen. */
     netCarbsG: real('net_carbs_g').notNull().default(0),
     /** Optional user note on this entry (e.g. restaurant, preparation, extra sauce). */
     note: text('note'),
     origin: originEnum('origin').notNull().default('web'),
+    /** Provenance: saved meal or default meal that generated this entry, if any. */
+    savedMealId: uuid('saved_meal_id').references(() => savedMeals.id, { onDelete: 'set null' }),
+    defaultMealId: uuid('default_meal_id').references(() => defaultMeals.id, { onDelete: 'set null' }),
+    /** Stamped true if edited after its loggedOn date (Phase 13 WS4). */
+    editedAfterDay: boolean('edited_after_day').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -760,4 +775,38 @@ export const oauthTokens = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('oauth_tokens_user_idx').on(t.userId)],
+);
+
+/**
+ * User-uploaded food icon thumbnails (Phase 13 WS1). Stored as small resized
+ * base64 data in Postgres so nightly pg_dump backups include them automatically.
+ */
+export const foodPhotos = pgTable('food_photos', {
+  foodId: uuid('food_id')
+    .primaryKey()
+    .references(() => foods.id, { onDelete: 'cascade' }),
+  mime: text('mime').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Client-supplied idempotency keys for mutating endpoints (Phase 13 WS2) so
+ * retries after timeouts never duplicate log entries, copies, or applies.
+ */
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    statusCode: integer('status_code').notNull(),
+    response: jsonb('response').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.key] }),
+    index('idempotency_keys_created_idx').on(t.createdAt),
+  ],
 );

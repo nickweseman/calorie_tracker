@@ -107,9 +107,9 @@ export async function buildHealthExport(
       .orderBy(asc(weights.measuredOn)),
   ]);
 
-  // Never echo Apple Health-originated weigh-ins back to Apple Health; use canonical per day.
+  // Never echo Apple Health or VeSync-originated weigh-ins back to Apple Health; use canonical per day.
   const canonicalExportable = pickCanonicalWeights(
-    weightRows.filter((w) => w.origin !== 'apple_health'),
+    weightRows.filter((w) => w.origin !== 'apple_health' && w.origin !== 'vesync'),
   );
   const weightByDate = new Map(canonicalExportable.map((w) => [w.measuredOn, w]));
 

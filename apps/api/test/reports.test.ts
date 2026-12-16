@@ -45,6 +45,7 @@ function makeDay(
     calciumMg: null,
     ironMg: null,
     potassiumMg: null,
+    alcoholG: null,
     netCarbsG: logged ? (opts?.netCarbsG ?? 170) : null,
     planned: null,
     hasPlanned: false,

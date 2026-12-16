@@ -40,6 +40,7 @@ import {
   savedMealItems,
   savedMeals,
   users,
+  weights,
 } from '../db/schema.ts';
 import {
   goalOf,
@@ -374,7 +375,7 @@ export async function resolveDay(
   date: string,
   today = toDateKey(),
 ): Promise<DayResponse> {
-  const [userRow, allSlots, realRows, defaultsBySlot, overrides, goalRow, dayNoteRow] =
+  const [userRow, allSlots, realRows, defaultsBySlot, overrides, goalRow, dayNoteRow, weightRow] =
     await Promise.all([
       db
         .select({ defaultsAutoEaten: users.defaultsAutoEaten })
@@ -406,9 +407,23 @@ export async function resolveDay(
         .where(and(eq(dayNotes.userId, userId), eq(dayNotes.date, date)))
         .limit(1)
         .then((r) => r[0]),
+      db
+        .select({ id: weights.id })
+        .from(weights)
+        .where(and(eq(weights.userId, userId), eq(weights.measuredOn, date)))
+        .limit(1)
+        .then((r) => r[0]),
     ]);
 
   const defaultsAutoEaten = userRow?.defaultsAutoEaten ?? true;
+  const yesterday = addDays(today, -1);
+  // Phase 13 WS4: auto-eaten defaults never fabricate untouched older past days.
+  const hasEvidenceOfUse =
+    realRows.length > 0 || overrides.length > 0 || Boolean(weightRow);
+  const allowVirtualDefaults = date >= yesterday || !defaultsAutoEaten || hasEvidenceOfUse;
+  if (!allowVirtualDefaults) {
+    defaultsBySlot.clear();
+  }
   const virtualStatus: EntryStatus =
     date <= today && defaultsAutoEaten ? 'eaten' : 'planned';
 
@@ -525,6 +540,8 @@ export async function setDefaultOverride(
   if (!slot) return false;
 
   if (mode === 'restore') {
+    // Phase 13 WS2: only delete 'skip' overrides; never resurrect virtual
+    // defaults on top of materialized ('override') entries.
     await db
       .delete(defaultMealOverrides)
       .where(
@@ -532,6 +549,7 @@ export async function setDefaultOverride(
           eq(defaultMealOverrides.userId, userId),
           eq(defaultMealOverrides.slotId, slotId),
           eq(defaultMealOverrides.date, date),
+          eq(defaultMealOverrides.mode, 'skip'),
         ),
       );
     return true;
@@ -592,6 +610,22 @@ export async function materializeDefaultItem(
     body.date <= today && defaultsAutoEaten ? 'eaten' : 'planned';
 
   return db.transaction(async (tx) => {
+    // Phase 13 WS2: idempotent materialization — if already overridden, don't duplicate.
+    const [existingOverride] = await tx
+      .select({ mode: defaultMealOverrides.mode })
+      .from(defaultMealOverrides)
+      .where(
+        and(
+          eq(defaultMealOverrides.userId, userId),
+          eq(defaultMealOverrides.slotId, body.slotId),
+          eq(defaultMealOverrides.date, body.date),
+        ),
+      )
+      .limit(1);
+    if (existingOverride?.mode === 'override') {
+      return { ok: true as const, entryId: null };
+    }
+
     const active = (await activeDefaultMealsOn(tx, userId, body.date)).get(body.slotId);
     if (!active || active.items.length === 0) {
       return { ok: false as const, error: 'No active default meal for this slot.', status: 404 as const };
@@ -839,7 +873,8 @@ export async function freezePastAutoEatenDefaults(
           gramsEstimated: item.gramsEstimated,
           eatenAt: baseTime,
           ...pickNutrients(item),
-          origin: version.origin,
+          defaultMealId: version.id,
+          origin: 'default_freeze',
         });
       }
     }
@@ -848,11 +883,15 @@ export async function freezePastAutoEatenDefaults(
   if (entriesToInsert.length === 0) return 0;
 
   await db.transaction(async (tx) => {
-    await tx
-      .insert(defaultMealOverrides)
-      .values(overridesToInsert)
-      .onConflictDoNothing();
-    await tx.insert(logEntries).values(entriesToInsert);
+    for (let i = 0; i < overridesToInsert.length; i += 500) {
+      await tx
+        .insert(defaultMealOverrides)
+        .values(overridesToInsert.slice(i, i + 500))
+        .onConflictDoNothing();
+    }
+    for (let i = 0; i < entriesToInsert.length; i += 500) {
+      await tx.insert(logEntries).values(entriesToInsert.slice(i, i + 500));
+    }
   });
 
   return entriesToInsert.length;
@@ -936,7 +975,11 @@ export async function copyLogEntries(
     }
   }
 
-  await db.insert(logEntries).values(rowsToInsert);
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < rowsToInsert.length; i += 500) {
+      await tx.insert(logEntries).values(rowsToInsert.slice(i, i + 500));
+    }
+  });
   return { copied: rowsToInsert.length, days: targetDates.length };
 }
 
@@ -980,6 +1023,7 @@ function toNutrientsResponse(m: Record<NutrientKey, number | null>): NutrientsWi
     calciumMg: m.calciumMg,
     ironMg: m.ironMg,
     potassiumMg: m.potassiumMg,
+    alcoholG: m.alcoholG,
     netCarbsG: m.netCarbsG ?? 0,
   };
 }
@@ -1002,7 +1046,7 @@ export async function daySummariesWithDefaults(
     NUTRIENTS.map((n) => [n.key, sql<number | null>`sum(${logEntries[n.key]})::real`]),
   ) as Record<NutrientKey, ReturnType<typeof sql<number | null>>>;
 
-  const [userRow, entryGroups, slots, allDefaultVersions, overrides, goalHistory] =
+  const [userRow, entryGroups, slots, allDefaultVersions, overrides, goalHistory, weightDates] =
     await Promise.all([
       db
         .select({ defaultsAutoEaten: users.defaultsAutoEaten })
@@ -1040,9 +1084,19 @@ export async function daySummariesWithDefaults(
         .from(goals)
         .where(and(eq(goals.userId, userId), lte(goals.effectiveFrom, to)))
         .orderBy(asc(goals.effectiveFrom)),
+      db
+        .selectDistinct({ date: weights.measuredOn })
+        .from(weights)
+        .where(and(eq(weights.userId, userId), between(weights.measuredOn, from, to))),
     ]);
 
   const defaultsAutoEaten = userRow?.defaultsAutoEaten ?? true;
+  const yesterday = addDays(today, -1);
+  const activeDates = new Set<string>([
+    ...entryGroups.map((r) => r.date),
+    ...overrides.map((o) => o.date),
+    ...weightDates.map((w) => w.date),
+  ]);
 
   // Pre-sum each default_meals version's items once.
   const versionTotals = new Map<string, NutrientsWithNet | null>();
@@ -1106,6 +1160,8 @@ export async function daySummariesWithDefaults(
     }
 
     const virtualIsEaten = date <= today && defaultsAutoEaten;
+    const allowVirtualOnDate =
+      date >= yesterday || !defaultsAutoEaten || activeDates.has(date);
     let hasDefaults = false;
 
     for (const [slotId, versions] of versionsBySlot) {
@@ -1114,7 +1170,7 @@ export async function daySummariesWithDefaults(
         idx++;
       }
       slotPointers.set(slotId, idx);
-      if (idx < 0) continue;
+      if (idx < 0 || !allowVirtualOnDate) continue;
 
       const slot = slotById.get(slotId);
       if (!slot || !slotActiveOnDate(slot, date)) continue;

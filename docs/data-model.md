@@ -32,6 +32,7 @@ of the US Nutrition Facts set:
 | `calciumMg` | mg | `calcium_mg_100g` | `calcium_mg` | |
 | `ironMg` | mg | `iron_mg_100g` | `iron_mg` | |
 | `potassiumMg` | mg | `potassium_mg_100g` | `potassium_mg` | |
+| `alcoholG` | g | `alcohol_100g` | `alcohol_g` | 7 kcal/g (USDA 221, OFF `alcohol_100g`) |
 | `netCarbsG` | g | derived | `net_carbs_g` | see below |
 
 - The four macros are required. Every other nutrient is **nullable: null means unknown**, never 0, so a
@@ -39,19 +40,17 @@ of the US Nutrition Facts set:
 - Final list still an open question (SPEC: "checked against VeSync's 19"); adding one = a row here, a
   column pair, a migration.
 
-### Net carbs & fiber-adjusted calories
+### Net carbs & label calories (single currency)
 `net = carbs − fiber − allulose − sugarAlcohols × sugarAlcoholFactor`, floored at 0; unknown fiber,
 allulose or sugar alcohols count as 0. `foods.sugar_alcohol_factor` (real, default 0 = not subtracted;
 1 = fully subtracted, e.g. erythritol) is the spec's optional per-food factor. Net carbs is computed at
 log time and **snapshotted** (`log_entries.net_carbs_g`) like every other nutrient, so changing a
 food's factor never rewrites history.
 
-**Fiber-adjusted calories (smart cap, `adjustedKcal`):** when non-net carbs (`carbs − netCarbs > 0`) are
-present, subtract up to `4 kcal/g` of non-net carbs from the label calories, floored at the net-macro
-energy (`fat × 9 + netCarbs × 4 + protein × 4`) and at 0. That removes fiber/allulose calories from labels
-that counted them at 4 kcal/g without double-subtracting keto/high-fiber labels that already excluded fiber.
-Applied inside `snapshotNutrients` (and UI previews); explicit-macro `log_meal` items still store agreed
-calories verbatim.
+**Label calories (Phase 13 WS3, decided 2026-12-15):** fiber adjustment was removed. Counted calories
+are label calories everywhere (`snapshotNutrients`, `log_dish`, defaults, favorites, MCP) so all logging
+paths agree with Nutrition Facts labels and VeSync history. Entry kcal is kept at 0.1 precision
+internally and rounded only on display.
 
 ## Food sources
 

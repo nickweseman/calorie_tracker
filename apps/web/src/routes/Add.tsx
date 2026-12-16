@@ -1,16 +1,18 @@
-import { guessSlot } from '@eats/shared';
+import { guessSlot, type SavedMealResponse } from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { ApplyFavoriteSheet } from '../components/FavoriteMealSheets.tsx';
 import { FoodPicker } from '../components/FoodPicker.tsx';
 import { FoodScaleHeaderButton } from '../components/FoodScale.tsx';
 import { MealSwitch } from '../components/MealMenu.tsx';
 import { MealPhotoSheet } from '../components/MealPhotoSheet.tsx';
 import { QuickAddSheet } from '../components/QuickAddSheet.tsx';
-import { Spinner } from '../components/ui.tsx';
+import { Sheet } from '../components/Sheet.tsx';
+import { Button, Empty, Spinner } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
 import { humanDate } from '../lib/labels.ts';
-import { keys, useMealSlots } from '../lib/queries.ts';
+import { keys, useMealSlots, useSavedMeals } from '../lib/queries.ts';
 import { useToday } from '../lib/useToday.ts';
 
 /**
@@ -41,6 +43,9 @@ export function Add() {
   const [scanning, setScanning] = useState(false);
   const [photoScanning, setPhotoScanning] = useState(false);
   const [quickAdding, setQuickAdding] = useState(false);
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [applyingFavorite, setApplyingFavorite] = useState<SavedMealResponse | null>(null);
+  const savedMeals = useSavedMeals();
   const labelStatus = useQuery({
     queryKey: keys.labelStatus,
     queryFn: api.labelStatus,
@@ -118,6 +123,27 @@ export function Add() {
             <FoodScaleHeaderButton />
             <button
               type="button"
+              onClick={() => setFavoritesOpen(true)}
+              aria-label="Favorite meals"
+              title="Favorite meals"
+              className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+            >
+              <span aria-hidden>&#8203;</span>
+              <svg
+                viewBox="0 0 24 24"
+                className="relative top-px size-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden
+              >
+                <path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5-4.7-4.6 6.5-.9L12 3Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
               onClick={() => setQuickAdding(true)}
               aria-label="Quick add calories and macros"
               title="Quick add"
@@ -188,6 +214,19 @@ export function Add() {
         </div>
       </header>
 
+      {date < today && (
+        <div className="bg-warn/10 border-warn/30 text-warn mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+          <span>Logging to {day} ({date})</span>
+          <button
+            type="button"
+            onClick={() => setDate(today)}
+            className="text-ink shrink-0 font-medium underline underline-offset-4"
+          >
+            Switch to today
+          </button>
+        </div>
+      )}
+
       {activeSlot && (
         <>
           <FoodPicker
@@ -229,6 +268,69 @@ export function Add() {
               eatenAt={eatenAt}
               onClose={() => setQuickAdding(false)}
               onLogged={() => navigate(date === today ? '/' : `/day/${date}`)}
+            />
+          )}
+          {favoritesOpen && (
+            <Sheet title="Favorite meals" onClose={() => setFavoritesOpen(false)}>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-muted text-[13px]">
+                    Tap a meal to add it to {activeSlot.name} ({day}).
+                  </p>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setFavoritesOpen(false);
+                      navigate('/favorites');
+                    }}
+                  >
+                    Manage
+                  </Button>
+                </div>
+                {savedMeals.isPending && <Spinner />}
+                {savedMeals.data && savedMeals.data.length === 0 && (
+                  <Empty title="No favorite meals yet">
+                    Save a multi-item meal from Today or the Meals tab to re-log it in one tap.
+                  </Empty>
+                )}
+                {savedMeals.data && savedMeals.data.length > 0 && (
+                  <ul className="divide-line divide-y">
+                    {savedMeals.data.map((m) => (
+                      <li key={m.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFavoritesOpen(false);
+                            setApplyingFavorite(m);
+                          }}
+                          className="active:bg-raised flex min-h-12 w-full items-center justify-between gap-3 py-2.5 text-left"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="text-ink block truncate text-sm font-medium">
+                              {m.name}
+                            </span>
+                            <span className="text-faint block text-[12px]">
+                              {m.items.length} {m.items.length === 1 ? 'item' : 'items'}
+                            </span>
+                          </span>
+                          <span className="nums text-muted shrink-0 text-[13px] font-medium">
+                            {Math.round(m.totals.kcal)} kcal
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Sheet>
+          )}
+          {applyingFavorite && (
+            <ApplyFavoriteSheet
+              meal={applyingFavorite}
+              initialDate={date}
+              initialSlotId={activeSlot.id}
+              onApplied={() => navigate(date === today ? '/' : `/day/${date}`)}
+              onClose={() => setApplyingFavorite(null)}
             />
           )}
         </>

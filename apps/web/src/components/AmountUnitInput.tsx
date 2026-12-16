@@ -1,13 +1,39 @@
 import {
+  densityForFood,
   FOOD_INPUT_UNIT_META,
   FOOD_INPUT_UNITS,
   gramsToInputUnit,
   inputUnitToGrams,
+  parseStrictNumber,
   round,
   type FoodInputUnit,
 } from '@eats/shared';
 import { useEffect, useRef, useState } from 'react';
 import { StepperField } from './ui.tsx';
+
+const UNIT_PREF_PREFIX = 'bt.foodUnit.';
+
+function loadRememberedUnit(foodId?: string): FoodInputUnit {
+  if (!foodId) return 'g';
+  try {
+    const saved = localStorage.getItem(`${UNIT_PREF_PREFIX}${foodId}`);
+    if (saved && (FOOD_INPUT_UNITS as readonly string[]).includes(saved)) {
+      return saved as FoodInputUnit;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'g';
+}
+
+function saveRememberedUnit(foodId: string | undefined, unit: FoodInputUnit) {
+  if (!foodId) return;
+  try {
+    localStorage.setItem(`${UNIT_PREF_PREFIX}${foodId}`, unit);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /**
  * Grams-first amount input with a compact unit switcher (`g`, `oz`, `lb:oz`,
@@ -18,21 +44,36 @@ export function AmountUnitInput({
   grams,
   onChangeGrams,
   invalid,
+  foodId,
+  foodName,
 }: {
   grams: string;
   onChangeGrams: (nextGrams: string) => void;
   invalid?: boolean;
+  foodId?: string;
+  foodName?: string;
 }) {
-  const [unit, setUnit] = useState<FoodInputUnit>('g');
-  const [primary, setPrimary] = useState(grams);
-  const [secondaryOz, setSecondaryOz] = useState('0');
+  const density = densityForFood(foodName);
+  const [unit, setUnit] = useState<FoodInputUnit>(() => loadRememberedUnit(foodId));
+  const [primary, setPrimary] = useState(() => {
+    const initialUnit = loadRememberedUnit(foodId);
+    if (initialUnit === 'g') return grams;
+    const g = parseStrictNumber(grams);
+    return Number.isFinite(g) && g > 0 ? String(gramsToInputUnit(g, initialUnit, density).primary) : grams;
+  });
+  const [secondaryOz, setSecondaryOz] = useState(() => {
+    const initialUnit = loadRememberedUnit(foodId);
+    if (initialUnit !== 'lb_oz') return '0';
+    const g = parseStrictNumber(grams);
+    return Number.isFinite(g) && g > 0 ? String(gramsToInputUnit(g, initialUnit, density).secondaryOz) : '0';
+  });
   const lastEmittedGrams = useRef(grams);
 
   // Sync display inputs when grams is updated externally (e.g. food scale or serving chip).
   useEffect(() => {
     if (grams === lastEmittedGrams.current) return;
     lastEmittedGrams.current = grams;
-    const g = Number.parseFloat(grams.replace(',', '.'));
+    const g = parseStrictNumber(grams);
     if (unit === 'g') {
       setPrimary(grams);
       return;
@@ -42,21 +83,22 @@ export function AmountUnitInput({
       setSecondaryOz('0');
       return;
     }
-    const conv = gramsToInputUnit(g, unit);
+    const conv = gramsToInputUnit(g, unit, density);
     setPrimary(String(conv.primary));
     setSecondaryOz(String(conv.secondaryOz));
-  }, [grams, unit]);
+  }, [grams, unit, density]);
 
   const switchUnit = (next: FoodInputUnit) => {
     if (next === unit) return;
-    const g = Number.parseFloat(grams.replace(',', '.'));
+    const g = parseStrictNumber(grams);
     setUnit(next);
+    saveRememberedUnit(foodId, next);
     if (next === 'g') {
       setPrimary(grams);
       return;
     }
     if (Number.isFinite(g) && g > 0) {
-      const conv = gramsToInputUnit(g, next);
+      const conv = gramsToInputUnit(g, next, density);
       setPrimary(String(conv.primary));
       setSecondaryOz(String(conv.secondaryOz));
     } else {
@@ -71,22 +113,22 @@ export function AmountUnitInput({
       onChangeGrams(pStr);
       return;
     }
-    const p = pStr.trim() === '' ? 0 : Number.parseFloat(pStr.replace(',', '.'));
-    const oz = ozStr.trim() === '' ? 0 : Number.parseFloat(ozStr.replace(',', '.'));
+    const p = pStr.trim() === '' ? 0 : parseStrictNumber(pStr);
+    const oz = ozStr.trim() === '' ? 0 : parseStrictNumber(ozStr);
     const empty = u === 'lb_oz' ? pStr.trim() === '' && ozStr.trim() === '' : pStr.trim() === '';
     if (empty || !Number.isFinite(p) || (u === 'lb_oz' && !Number.isFinite(oz))) {
       lastEmittedGrams.current = '';
       onChangeGrams('');
       return;
     }
-    const g = inputUnitToGrams(u, p, oz);
+    const g = inputUnitToGrams(u, p, oz, density);
     const out = Number.isFinite(g) && g > 0 ? String(g) : '';
     lastEmittedGrams.current = out;
     onChangeGrams(out);
   };
 
   const meta = FOOD_INPUT_UNIT_META[unit];
-  const parsedGrams = Number.parseFloat(grams.replace(',', '.'));
+  const parsedGrams = parseStrictNumber(grams);
 
   return (
     <div className="space-y-2">
@@ -156,7 +198,7 @@ export function AmountUnitInput({
                 type="button"
                 aria-pressed={active}
                 onClick={() => switchUnit(u)}
-                className={`min-h-7 rounded-full border px-2.5 text-[11px] font-medium ${
+                className={`min-h-10 rounded-full border px-3 text-[12px] font-medium ${
                   active
                     ? 'border-accent bg-accent-soft text-accent'
                     : 'border-line text-muted'
@@ -168,8 +210,9 @@ export function AmountUnitInput({
           })}
         </div>
         {unit !== 'g' && Number.isFinite(parsedGrams) && parsedGrams > 0 && (
-          <span className="text-faint nums text-[11px]">
+          <span className="text-faint nums text-[12px]">
             = {round(parsedGrams, 1)} g
+            {unit === 'ml' && density !== 1 ? ` (${density} g/mL)` : ''}
           </span>
         )}
       </div>

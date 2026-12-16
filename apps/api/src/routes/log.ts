@@ -26,6 +26,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import { foods, logEntries, mealSlots } from '../db/schema.ts';
+import { withIdempotency } from '../lib/idempotency.ts';
 import {
   deleteEntry,
   MAX_SUMMARY_DAYS,
@@ -101,52 +102,54 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const {
-        foodId,
-        grams,
-        slotId,
-        meal,
-        loggedOn,
-        status,
-        gramsEstimated = false,
-        eatenAt,
-        note,
-      } = req.body;
-
-      const [food, slot] = await Promise.all([
-        db
-          .select()
-          .from(foods)
-          .where(eq(foods.id, foodId))
-          .limit(1)
-          .then((rows) => rows[0]),
-        resolveSlot(db, user.id, { slotId, meal }),
-      ]);
-      if (!food) return reply.status(404).send({ error: 'No such food.' });
-      if (!slot) return reply.status(404).send({ error: 'No such meal slot.' });
-
-      const today = toDateKey();
-      const resolvedStatus = status ?? (loggedOn > today ? 'planned' : 'eaten');
-
-      const [row] = await db
-        .insert(logEntries)
-        .values({
-          userId: user.id,
-          foodId: food.id,
-          loggedOn,
-          slotId: slot.id,
-          status: resolvedStatus,
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const {
+          foodId,
           grams,
-          gramsEstimated,
-          ...(eatenAt ? { eatenAt: new Date(eatenAt) } : {}),
-          ...snapshotFor(food, grams),
-          note: normalizeNote(note),
-          origin: 'web',
-        })
-        .returning();
-      if (!row) throw new Error('log insert returned no row');
+          slotId,
+          meal,
+          loggedOn,
+          status,
+          gramsEstimated = false,
+          eatenAt,
+          note,
+        } = req.body;
 
-      return toEntryResponse(row, food, slot);
+        const [food, slot] = await Promise.all([
+          db
+            .select()
+            .from(foods)
+            .where(eq(foods.id, foodId))
+            .limit(1)
+            .then((rows) => rows[0]),
+          resolveSlot(db, user.id, { slotId, meal }),
+        ]);
+        if (!food) return { status: 404, body: { error: 'No such food.' } as never };
+        if (!slot) return { status: 404, body: { error: 'No such meal slot.' } as never };
+
+        const today = toDateKey();
+        const resolvedStatus = status ?? (loggedOn > today ? 'planned' : 'eaten');
+
+        const [row] = await db
+          .insert(logEntries)
+          .values({
+            userId: user.id,
+            foodId: food.id,
+            loggedOn,
+            slotId: slot.id,
+            status: resolvedStatus,
+            grams,
+            gramsEstimated,
+            ...(eatenAt ? { eatenAt: new Date(eatenAt) } : {}),
+            ...snapshotFor(food, grams),
+            note: normalizeNote(note),
+            origin: 'web',
+          })
+          .returning();
+        if (!row) throw new Error('log insert returned no row');
+
+        return { body: toEntryResponse(row, food, slot) };
+      });
     },
   );
 
@@ -164,53 +167,61 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const { entries } = req.body;
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const { entries } = req.body;
 
-      const ids = [...new Set(entries.map((e) => e.foodId))];
-      const found = await db.select().from(foods).where(inArray(foods.id, ids));
-      const byId = new Map(found.map((f) => [f.id, f]));
-      if (byId.size !== ids.length) {
-        return reply
-          .status(404)
-          .send({ error: 'One of those foods no longer exists.' });
-      }
+        const ids = [...new Set(entries.map((e) => e.foodId))];
+        const found = await db.select().from(foods).where(inArray(foods.id, ids));
+        const byId = new Map(found.map((f) => [f.id, f]));
+        if (byId.size !== ids.length) {
+          return {
+            status: 404,
+            body: { error: 'One of those foods no longer exists.' } as never,
+          };
+        }
 
-      const resolvedSlots = await Promise.all(
-        entries.map((e) => resolveSlot(db, user.id, { slotId: e.slotId, meal: e.meal })),
-      );
-      if (resolvedSlots.some((s) => s === null)) {
-        return reply.status(404).send({ error: 'One of those meal slots no longer exists.' });
-      }
-      const slotById = new Map(resolvedSlots.map((s) => [s!.id, s!]));
-      const today = toDateKey();
+        const resolvedSlots = await Promise.all(
+          entries.map((e) => resolveSlot(db, user.id, { slotId: e.slotId, meal: e.meal })),
+        );
+        if (resolvedSlots.some((s) => s === null)) {
+          return {
+            status: 404,
+            body: { error: 'One of those meal slots no longer exists.' } as never,
+          };
+        }
+        const slotById = new Map(resolvedSlots.map((s) => [s!.id, s!]));
+        const today = toDateKey();
 
-      const rows = await db
-        .insert(logEntries)
-        .values(
-          entries.map((e, i) => {
-            const food = byId.get(e.foodId)!;
-            const slot = resolvedSlots[i]!;
-            const resolvedStatus = e.status ?? (e.loggedOn > today ? 'planned' : 'eaten');
-            return {
-              userId: user.id,
-              foodId: food.id,
-              loggedOn: e.loggedOn,
-              slotId: slot.id,
-              status: resolvedStatus,
-              grams: e.grams,
-              gramsEstimated: e.gramsEstimated ?? false,
-              ...(e.eatenAt ? { eatenAt: new Date(e.eatenAt) } : {}),
-              ...snapshotFor(food, e.grams),
-              note: normalizeNote(e.note),
-              origin: 'web' as const,
-            };
-          }),
-        )
-        .returning();
+        const rows = await db
+          .insert(logEntries)
+          .values(
+            entries.map((e, i) => {
+              const food = byId.get(e.foodId)!;
+              const slot = resolvedSlots[i]!;
+              const resolvedStatus = e.status ?? (e.loggedOn > today ? 'planned' : 'eaten');
+              return {
+                userId: user.id,
+                foodId: food.id,
+                loggedOn: e.loggedOn,
+                slotId: slot.id,
+                status: resolvedStatus,
+                grams: e.grams,
+                gramsEstimated: e.gramsEstimated ?? false,
+                ...(e.eatenAt ? { eatenAt: new Date(e.eatenAt) } : {}),
+                ...snapshotFor(food, e.grams),
+                note: normalizeNote(e.note),
+                origin: 'web' as const,
+              };
+            }),
+          )
+          .returning();
 
-      return rows.map((row) =>
-        toEntryResponse(row, byId.get(row.foodId)!, slotById.get(row.slotId)!),
-      );
+        return {
+          body: rows.map((row) =>
+            toEntryResponse(row, byId.get(row.foodId)!, slotById.get(row.slotId)!),
+          ),
+        };
+      });
     },
   );
 
@@ -233,19 +244,22 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      try {
-        return await logMeal(db, user.id, req.body, 'web', {
-          off,
-          usda,
-          fatsecret,
-        });
-      } catch (err) {
-        if (err instanceof MealLogError) {
-          const status = err.statusCode === 404 ? 404 : err.statusCode === 503 ? 503 : 400;
-          return reply.status(status).send({ error: err.message });
+      return withIdempotency(db, user.id, req, reply, async () => {
+        try {
+          const body = await logMeal(db, user.id, req.body, 'web', {
+            off,
+            usda,
+            fatsecret,
+          });
+          return { body };
+        } catch (err) {
+          if (err instanceof MealLogError) {
+            const status = err.statusCode === 404 ? 404 : err.statusCode === 503 ? 503 : 400;
+            return { status, body: { error: err.message } as never };
+          }
+          throw err;
         }
-        throw err;
-      }
+      });
     },
   );
 
@@ -346,9 +360,11 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         },
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const user = await requireUser(req);
-      return copyLogEntries(db, user.id, req.body);
+      return withIdempotency(db, user.id, req, reply, async () => ({
+        body: await copyLogEntries(db, user.id, req.body),
+      }));
     },
   );
 
@@ -417,7 +433,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       schema: {
         params: idParam,
         body: updateLogBody,
-        response: { 200: logEntryResponse, 404: errorResponse },
+        response: { 200: logEntryResponse, 404: errorResponse, 409: errorResponse },
       },
     },
     async (req, reply) => {
@@ -431,6 +447,15 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .limit(1);
 
       if (!existing) return reply.status(404).send({ error: 'No such entry.' });
+
+      if (
+        req.body.expectedUpdatedAt &&
+        existing.entry.updatedAt.toISOString() !== req.body.expectedUpdatedAt
+      ) {
+        return reply.status(409).send({
+          error: 'This entry was modified elsewhere. Reopen to see the latest version.',
+        });
+      }
 
       let nextSlot = existing.slot;
       if (req.body.slotId || req.body.meal) {
@@ -450,6 +475,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         (grams === existing.entry.grams && existing.entry.gramsEstimated);
       const loggedOn = req.body.loggedOn ?? existing.entry.loggedOn;
       const status = req.body.status ?? existing.entry.status;
+      const editedAfterDay = existing.entry.editedAfterDay || loggedOn < toDateKey();
 
       const [row] = await db
         .update(logEntries)
@@ -459,6 +485,8 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           slotId: nextSlot.id,
           status,
           loggedOn,
+          editedAfterDay,
+          updatedAt: new Date(),
           ...(req.body.eatenAt ? { eatenAt: new Date(req.body.eatenAt) } : {}),
           ...(req.body.note !== undefined ? { note: normalizeNote(req.body.note) } : {}),
           ...(grams !== existing.entry.grams ? snapshotFor(existing.food, grams) : {}),

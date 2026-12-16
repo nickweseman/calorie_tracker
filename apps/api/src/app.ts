@@ -13,6 +13,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { join } from 'node:path';
+import { sql } from 'drizzle-orm';
 import type { Database } from './db/client.ts';
 import type { Env } from './env.ts';
 import { resolveSession, SESSION_COOKIE, type SessionUser } from './lib/auth.ts';
@@ -69,10 +70,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
       level: env.NODE_ENV === 'test' ? 'silent' : 'info',
-      // Never let a password or session token reach the log.
-      redact: ['req.headers.cookie', 'req.headers.authorization'],
+      // Never let passwords, cookies, tokens, API keys, or CF Access JWTs reach logs.
+      redact: [
+        'req.headers.cookie',
+        'req.headers.authorization',
+        "req.headers['x-api-key']",
+        "req.headers['cf-access-jwt-assertion']",
+      ],
     },
-    trustProxy: true,
+    trustProxy: 'loopback',
     bodyLimit: 1024 * 1024,
   }).withTypeProvider<ZodTypeProvider>();
 
@@ -106,7 +112,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     reply.status(status).send({ error: message });
   });
 
-  app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/health', async (_req, reply) => {
+    try {
+      await Promise.race([
+        deps.db.execute(sql`select 1`),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('DB health check timeout')), 2000),
+        ),
+      ]);
+      return { ok: true, db: 'ok' };
+    } catch {
+      return reply.status(503).send({ ok: false, db: 'error' });
+    }
+  });
 
   await app.register(authRoutes, { prefix: '/api/auth', ...deps });
   await app.register(foodRoutes, { prefix: '/api/foods', ...deps });

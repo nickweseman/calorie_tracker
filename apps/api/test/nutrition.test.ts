@@ -29,9 +29,9 @@ describe('scaleNutrients on the macros alone', () => {
     assert.deepEqual(scaleNutrients(OATS, 100), OATS);
   });
 
-  it('scales linearly and rounds sensibly', () => {
+  it('scales linearly and rounds to 0.1 internally', () => {
     assert.deepEqual(scaleNutrients(OATS, 40), {
-      kcal: 148,
+      kcal: 148.4,
       fatG: 2.5,
       carbsG: 26.4,
       proteinG: 4.4,
@@ -40,7 +40,7 @@ describe('scaleNutrients on the macros alone', () => {
 
   it('handles fractional grams without float dust', () => {
     const r = scaleNutrients({ kcal: 100, fatG: 30, carbsG: 20, proteinG: 10 }, 33.3);
-    assert.deepEqual(r, { kcal: 33, fatG: 10, carbsG: 6.7, proteinG: 3.3 });
+    assert.deepEqual(r, { kcal: 33.3, fatG: 10, carbsG: 6.7, proteinG: 3.3 });
   });
 
   it('returns zeroes for a zero amount', () => {

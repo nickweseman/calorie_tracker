@@ -149,18 +149,22 @@ export const isEditableDay = (
   date: string,
   history = false,
   today = toDateKey(),
+  allowFuture = false,
 ): boolean =>
-  date === today || date === addDays(today, -1) || (history && date < today);
+  date === today ||
+  date === addDays(today, -1) ||
+  (history && date < today) ||
+  (allowFuture && date > today);
 
 /**
- * The days an agent may read: today and yesterday by default, and with the
- * owner's agentHistory switch on, any day before them.
+ * The days an agent may read: today, yesterday, future planned days, and with
+ * the owner's agentHistory switch on, any earlier day.
  */
 export const isReadableDay = (
   date: string,
   history: boolean,
   today = toDateKey(),
-): boolean => isEditableDay(date, history, today);
+): boolean => date >= today || isEditableDay(date, history, today);
 
 /** The longest run of days get_days returns at once. */
 export const MAX_RANGE_DAYS = 31;
@@ -1000,9 +1004,10 @@ export const TOOLS = [
     title: 'Change the daily goals',
     description:
       'Change goals from today on; past days keep the goals they had. Each ' +
-      'change names a nutrient and its new amount (kind is optional: calories, ' +
-      'fat, carbs, sodium and sugars default to a limit, the rest to a ' +
-      'target), or remove: true to drop that goal. Goals not mentioned stay as ' +
+      'change names a nutrient and its new amount, or remove: true to drop that goal. ' +
+      'Omit `kind` to preserve the current goal kind (e.g. keep a range goal intact; ' +
+      'only new goals default to limit/target). Use `netCarbsG` for carb goals unless ' +
+      'the user specifically asks for total carbs (`carbsG`). Goals not mentioned stay as ' +
       'they are. Only call this when the user asks to change a goal, and ' +
       'confirm the numbers first. Nutrients: ' +
       NUTRIENTS.map((n) => `${n.key} (${n.label}, ${n.unit})`).join(', ') +
@@ -1592,9 +1597,13 @@ export async function callTool(
     const a = parsed.data;
     const refusal = refuseDish(a);
     if (refusal) return text(refusal, true);
-    const loggedOn = a.date ?? toDateKey();
+    const today = toDateKey();
+    const loggedOn = a.date ?? today;
+    const resolvedStatus = a.status ?? (loggedOn > today ? 'planned' : 'eaten');
     const history = await readsHistory(db, owner.id);
-    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
+    if (!isEditableDay(loggedOn, history, today, resolvedStatus === 'planned')) {
+      return text(refuseDay(loggedOn, history), true);
+    }
     const slot = await resolveSlot(db, owner.id, { meal: a.meal });
     if (!slot) {
       const slots = await listMealSlots(db, owner.id);
@@ -1628,7 +1637,7 @@ export async function callTool(
         foodId: dish.id,
         loggedOn,
         slotId: slot.id,
-        status: a.status ?? 'eaten',
+        status: resolvedStatus,
         grams: a.grams,
         gramsEstimated: a.gramsEstimated,
         ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
@@ -1767,9 +1776,11 @@ export async function callTool(
       created = true;
     }
 
-    const loggedOn = a.date ?? toDateKey();
+    const today = toDateKey();
+    const loggedOn = a.date ?? today;
+    const resolvedStatus = a.status ?? (loggedOn > today ? 'planned' : 'eaten');
     const history = await readsHistory(db, owner.id);
-    if (!isEditableDay(loggedOn, history)) {
+    if (!isEditableDay(loggedOn, history, today, resolvedStatus === 'planned')) {
       return text(refuseDay(loggedOn, history), true);
     }
     const slot = await resolveSlot(db, owner.id, { meal: a.meal });
@@ -1786,7 +1797,7 @@ export async function callTool(
       foodId: food.id,
       loggedOn,
       slotId: slot.id,
-      status: a.status ?? 'eaten',
+      status: resolvedStatus,
       grams: a.grams,
       gramsEstimated: a.gramsEstimated ?? false,
       ...(a.eatenAt ? { eatenAt: new Date(a.eatenAt) } : {}),
@@ -1869,9 +1880,13 @@ export async function callTool(
     if (!parsed.success)
       return text(`Invalid arguments: ${parsed.error.message}`, true);
     const a = parsed.data;
-    const loggedOn = a.date ?? toDateKey();
+    const today = toDateKey();
+    const loggedOn = a.date ?? today;
+    const resolvedStatus = a.status ?? (loggedOn > today ? 'planned' : 'eaten');
     const history = await readsHistory(db, owner.id);
-    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
+    if (!isEditableDay(loggedOn, history, today, resolvedStatus === 'planned')) {
+      return text(refuseDay(loggedOn, history), true);
+    }
     try {
       const res = await logMeal(
         db,
@@ -1935,14 +1950,30 @@ export async function callTool(
     const a = parsed.data;
     const all = await listSavedMeals(db, owner.id);
     const needle = a.name?.toLowerCase();
-    const meal = a.savedMealId
+    let meal = a.savedMealId
       ? all.find((m) => m.id === a.savedMealId)
-      : (all.find((m) => m.name.toLowerCase() === needle) ??
-        all.find((m) => m.name.toLowerCase().includes(needle!)));
+      : all.find((m) => m.name.toLowerCase() === needle);
+    if (!meal && needle) {
+      const partial = all.filter((m) => m.name.toLowerCase().includes(needle));
+      if (partial.length > 1) {
+        return text(
+          `Ambiguous saved meal "${a.name}". Multiple matches: ` +
+            partial.map((m) => `"${m.name}" [id ${m.id}]`).join(', ') +
+            '. Ask which one and pass its exact name or savedMealId.',
+          true,
+        );
+      }
+      meal = partial[0];
+    }
     if (!meal) return text('No such saved meal. Try list_saved_meals.', true);
-    const loggedOn = a.date ?? toDateKey();
+    const today = toDateKey();
+    const loggedOn = a.date ?? today;
+    const resolvedStatus = a.status ?? (loggedOn > today ? 'planned' : 'eaten');
     const history = await readsHistory(db, owner.id);
-    if (!isEditableDay(loggedOn, history)) return text(refuseDay(loggedOn, history), true);
+    const allowFuture = resolvedStatus === 'planned';
+    if (!isEditableDay(loggedOn, history, today, allowFuture)) {
+      return text(refuseDay(loggedOn, history), true);
+    }
     const slot = a.meal
       ? await resolveSlot(db, owner.id, { meal: a.meal })
       : await resolveSlot(db, owner.id, { slotId: meal.defaultSlotId ?? undefined });
@@ -1957,8 +1988,8 @@ export async function callTool(
       db,
       owner.id,
       meal.id,
-      { slotId: slot.id, dates: [loggedOn], status: a.status ?? 'eaten' },
-      toDateKey(),
+      { slotId: slot.id, dates: [loggedOn], status: resolvedStatus },
+      today,
       owner.origin,
     );
     const day = await resolveDay(db, owner.id, loggedOn);

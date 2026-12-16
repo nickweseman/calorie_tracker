@@ -35,7 +35,7 @@ const envSchema = z.object({
   ANTHROPIC_API_KEY: optionalKey,
   ANTHROPIC_MODEL: z.string().min(1).default('claude-sonnet-4-5'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
-  HOST: z.string().default('0.0.0.0'),
+  HOST: z.string().default('127.0.0.1'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   /** Directory holding the built SPA; unset means API-only (dev). */
   WEB_DIST: z.string().optional(),

@@ -22,9 +22,56 @@ const SCALE_DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 const SCALE_DEDUPE_KG_TOLERANCE = 0.05;
 const SCALE_DEDUPE_IMPEDANCE_TOLERANCE = 2;
 
-/** Automatic Bluetooth body-scale readings outside this range belong to someone else and are ignored. */
+/** Fallback scale acceptance bounds when user has no recent weights and no explicit setting. */
 export const SCALE_MIN_LB = 140;
 export const SCALE_MAX_LB = 210;
+const DERIVED_WINDOW_MARGIN_LB = 25;
+
+/**
+ * Resolve the body-scale acceptance window (in lb) for a user (Phase 13 WS5):
+ *  1. Explicit user setting (`scaleMinLb`/`scaleMaxLb`) if configured.
+ *  2. Otherwise derived from median of recent canonical weights (±25 lb) so
+ *     bulking past 210 lb never drops legitimate weigh-ins.
+ *  3. Fallback to 140–210 lb when no weight history exists yet.
+ */
+export async function scaleAcceptanceWindowLb(
+  db: Database,
+  userId: string,
+): Promise<{ minLb: number; maxLb: number; source: 'configured' | 'derived' | 'default' }> {
+  const [userRow] = await db
+    .select({ scaleMinLb: users.scaleMinLb, scaleMaxLb: users.scaleMaxLb })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (
+    userRow?.scaleMinLb !== null &&
+    userRow?.scaleMinLb !== undefined &&
+    userRow?.scaleMaxLb !== null &&
+    userRow?.scaleMaxLb !== undefined &&
+    userRow.scaleMinLb < userRow.scaleMaxLb
+  ) {
+    return { minLb: userRow.scaleMinLb, maxLb: userRow.scaleMaxLb, source: 'configured' };
+  }
+
+  const since = addDays(toDateKey(), -90);
+  const recentRows = await db
+    .select()
+    .from(weights)
+    .where(and(eq(weights.userId, userId), gte(weights.measuredOn, since)))
+    .orderBy(desc(weights.measuredOn))
+    .limit(60);
+  const canonical = pickCanonicalWeights(recentRows);
+  if (canonical.length > 0) {
+    const lbs = canonical.map((w) => kgToLb(w.weightKg)).sort((a, b) => a - b);
+    const mid = lbs[Math.floor(lbs.length / 2)]!;
+    return {
+      minLb: round(Math.max(50, mid - DERIVED_WINDOW_MARGIN_LB), 1),
+      maxLb: round(mid + DERIVED_WINDOW_MARGIN_LB, 1),
+      source: 'derived',
+    };
+  }
+  return { minLb: SCALE_MIN_LB, maxLb: SCALE_MAX_LB, source: 'default' };
+}
 
 /** Imported origins that yield to authoritative scale/app/assistant readings on the same day. */
 const IMPORTED_WEIGHT_ORIGINS = new Set<Origin>(['apple_health', 'vesync']);
@@ -169,11 +216,12 @@ export async function recordScaleReading(
       : round(lbToKg(input.weightLb!), 3);
   const weightLb = kgToLb(weightKg);
 
-  if (weightLb < SCALE_MIN_LB || weightLb > SCALE_MAX_LB) {
+  const { minLb, maxLb } = await scaleAcceptanceWindowLb(db, userId);
+  if (weightLb < minLb || weightLb > maxLb) {
     return {
       deduplicated: false,
       ignored: true,
-      reason: `Outside ${SCALE_MIN_LB}–${SCALE_MAX_LB} lb range (${round(weightLb, 1)} lb).`,
+      reason: `Outside ${minLb}–${maxLb} lb range (${round(weightLb, 1)} lb).`,
       entry: null,
     };
   }

@@ -50,6 +50,7 @@ const per100g = (kcal: number, fat: number, carbs: number, protein: number) => (
   calciumMg100g: null,
   ironMg100g: null,
   potassiumMg100g: null,
+  alcohol100g: null,
 });
 
 const usdaFood: ExternalFood = {

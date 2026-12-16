@@ -27,6 +27,7 @@ import type { Database, Executor } from '../db/client.ts';
 import {
   barcodeScans,
   foodBarcodes,
+  foodPhotos,
   foods,
   foodServings,
   foodViews,
@@ -329,11 +330,12 @@ export async function withServings(
 
 /** Entries per food that count towards its usual amount. */
 const USUAL_FROM_LAST = 10;
+/** Lookback cap in days for recents/usual-grams queries (Phase 13 WS10). */
+const PICKING_LOOKBACK_DAYS = 180;
 
 /**
  * How much of each food this user usually logs: the median of their last few
- * entries. The median, because one double portion should not drag the answer
- * up, and only the last few, because what you eat changes.
+ * entries (bounded to the last 180 days).
  */
 export async function usualGrams(
   db: Database,
@@ -350,7 +352,13 @@ export async function usualGrams(
       )`.as('n'),
     })
     .from(logEntries)
-    .where(and(eq(logEntries.userId, userId), inArray(logEntries.foodId, foodIds)))
+    .where(
+      and(
+        eq(logEntries.userId, userId),
+        inArray(logEntries.foodId, foodIds),
+        sql`${logEntries.loggedOn} >= current_date - ${PICKING_LOOKBACK_DAYS}::int`,
+      ),
+    )
     .as('latest');
 
   const rows = await db
@@ -362,6 +370,50 @@ export async function usualGrams(
     .where(sql`${latest.n} <= ${USUAL_FROM_LAST}`)
     .groupBy(latest.foodId);
   return new Map(rows.map((r) => [r.foodId, Math.round(Number(r.usual))]));
+}
+
+/** Most recent logged gram amount per food (Phase 13 WS1 inline + quantity). */
+export async function lastLoggedGramsMap(
+  db: Database,
+  userId: string,
+  foodIds: string[],
+): Promise<Map<string, number>> {
+  if (foodIds.length === 0) return new Map();
+  const ranked = db
+    .select({
+      foodId: logEntries.foodId,
+      grams: logEntries.grams,
+      n: sql<number>`row_number() over (
+        partition by ${logEntries.foodId} order by ${logEntries.createdAt} desc
+      )`.as('n'),
+    })
+    .from(logEntries)
+    .where(
+      and(
+        eq(logEntries.userId, userId),
+        inArray(logEntries.foodId, foodIds),
+        sql`${logEntries.loggedOn} >= current_date - ${PICKING_LOOKBACK_DAYS}::int`,
+      ),
+    )
+    .as('ranked');
+  const rows = await db
+    .select({ foodId: ranked.foodId, grams: ranked.grams })
+    .from(ranked)
+    .where(sql`${ranked.n} = 1`);
+  return new Map(rows.map((r) => [r.foodId, Number(r.grams)]));
+}
+
+/** Which food IDs have an uploaded custom photo in `food_photos`. */
+export async function foodPhotoSet(
+  db: Database,
+  foodIds: string[],
+): Promise<Set<string>> {
+  if (foodIds.length === 0) return new Set();
+  const rows = await db
+    .select({ foodId: foodPhotos.foodId })
+    .from(foodPhotos)
+    .where(inArray(foodPhotos.foodId, foodIds));
+  return new Set(rows.map((r) => r.foodId));
 }
 
 /** This user put away this shared food. Table names spelled out, as below. */
@@ -423,21 +475,25 @@ export async function myFoods(db: Database, userId: string) {
   }));
 }
 
-/** Servings and usual amounts together: what a list you pick from needs. */
+/** Servings, usual amounts, last-logged amounts, and custom photo flags together. */
 export async function forPicking(
   db: Database,
   userId: string,
   rows: FoodRow[],
 ): Promise<FoodResponse[]> {
-  const [withS, usual] = await Promise.all([
+  const ids = rows.map((r) => r.id);
+  const [withS, usual, lastLogged, photos] = await Promise.all([
     withServings(db, rows),
-    usualGrams(
-      db,
-      userId,
-      rows.map((r) => r.id),
-    ),
+    usualGrams(db, userId, ids),
+    lastLoggedGramsMap(db, userId, ids),
+    foodPhotoSet(db, ids),
   ]);
-  return withS.map((f) => ({ ...f, usualGrams: usual.get(f.id) ?? null }));
+  return withS.map((f) => ({
+    ...f,
+    usualGrams: usual.get(f.id) ?? null,
+    lastLoggedGrams: lastLogged.get(f.id) ?? null,
+    hasPhoto: photos.has(f.id),
+  }));
 }
 
 /**
@@ -828,6 +884,7 @@ export async function upsertOffFood(
       name: product.name,
       brand: product.brand,
       ...product.per100g,
+      ...(product.images ? { attributes: { images: product.images } } : {}),
       offFetchedAt: new Date(),
     })
     .onConflictDoUpdate({
@@ -837,6 +894,7 @@ export async function upsertOffFood(
         name: product.name,
         brand: product.brand,
         ...product.per100g,
+        ...(product.images ? { attributes: { images: product.images } } : {}),
         offFetchedAt: new Date(),
       },
     })
@@ -1052,23 +1110,18 @@ export async function recordFoodView(
 }
 
 /**
- * The list you actually tap on the add screen.
+ * The list you actually tap on the Add screen (Phase 13 WS1).
  *
- * Ranked by most recent contact across both logging and merely looking: a food
- * you scanned a minute ago is what you are about to reach for, and ranking by
- * frequency alone kept anything new off the list entirely.
+ * Strictly last-logged-first, deduplicated by food, bounded to 180 days:
+ * log A, then B -> B is above A; log A again -> A returns to top.
+ * No slot partitioning and no food_views mixing so the order is 100% predictable.
  */
 export async function recentFoods(
   db: Database,
   userId: string,
   limit: number,
-  slotId?: string,
+  _slotId?: string,
 ): Promise<FoodRow[]> {
-  // When a meal slot is named, what you reach for at breakfast is almost never
-  // what you reach for at dinner, so anything you have logged to that slot
-  // sorts above everything else -- each group still in recency order.
-  const inMeal = slotId ? sql`slot_id = ${slotId}::uuid` : sql`false`;
-
   const rows = await db
     .select({ food: foods })
     .from(foods)
@@ -1076,23 +1129,16 @@ export async function recentFoods(
       sql`(
         select
           food_id,
-          max(at) as last_at,
-          max(at) filter (where in_meal) as last_meal_at
-        from (
-          select food_id, created_at as at, ${inMeal} as in_meal
-            from log_entries where user_id = ${userId}
-          union all
-          select food_id, viewed_at as at, false
-            from food_views where user_id = ${userId}
-        ) touches
+          max(created_at) as last_at
+        from log_entries
+        where user_id = ${userId}
+          and logged_on >= current_date - ${PICKING_LOOKBACK_DAYS}::int
         group by food_id
       ) recent`,
       sql`recent.food_id = ${foods.id}`,
     )
     .where(visibleTo(userId))
-    // nulls last is not the default for desc in Postgres, and without it
-    // every food you have never logged to this meal would sort to the top.
-    .orderBy(sql`recent.last_meal_at desc nulls last, recent.last_at desc`)
+    .orderBy(sql`recent.last_at desc`)
     .limit(limit);
   return rows.map((r) => r.food);
 }

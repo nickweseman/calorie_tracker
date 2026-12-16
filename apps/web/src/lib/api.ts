@@ -165,12 +165,22 @@ async function request<T>(
   return body as T;
 }
 
-const get = <T>(path: string) => request<T>(path);
-const send = <T>(method: string, path: string, body?: unknown) =>
+function newIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+const get = <T>(path: string, signal?: AbortSignal) =>
+  request<T>(path, signal ? { signal } : {});
+const send = <T>(method: string, path: string, body?: unknown, idempotencyKey?: string) =>
   request<T>(path, {
     method,
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+const sendIdempotent = <T>(method: string, path: string, body?: unknown) =>
+  send<T>(method, path, body, newIdempotencyKey());
 
 export const api = {
   me: () => get<UserResponse>('/auth/me'),
@@ -187,10 +197,10 @@ export const api = {
   day: (date: string) => get<DayResponse>(`/log?date=${date}`),
   summary: (from: string, to: string) =>
     get<DaySummaryResponse[]>(`/log/summary?from=${from}&to=${to}`),
-  addEntry: (body: CreateLogBody) => send<LogEntryResponse>('POST', '/log', body),
+  addEntry: (body: CreateLogBody) => sendIdempotent<LogEntryResponse>('POST', '/log', body),
   addEntries: (body: CreateLogBatchBody) =>
-    send<LogEntryResponse[]>('POST', '/log/batch', body),
-  logMeal: (body: LogMealBody) => send<LogMealResponse>('POST', '/log/meal', body),
+    sendIdempotent<LogEntryResponse[]>('POST', '/log/batch', body),
+  logMeal: (body: LogMealBody) => sendIdempotent<LogMealResponse>('POST', '/log/meal', body),
   updateEntry: (
     id: string,
     body: {
@@ -202,16 +212,18 @@ export const api = {
       gramsEstimated?: boolean;
       eatenAt?: string;
       note?: string | null;
+      expectedUpdatedAt?: string;
     },
   ) => send<LogEntryResponse>('PATCH', `/log/${id}`, body),
   deleteEntry: (id: string) => send<{ ok: boolean }>('DELETE', `/log/${id}`),
-  quickAdd: (body: QuickAddBody) => send<LogEntryResponse>('POST', '/log/quick-add', body),
+  quickAdd: (body: QuickAddBody) =>
+    sendIdempotent<LogEntryResponse>('POST', '/log/quick-add', body),
   setDayNote: (date: string, note: string | null) =>
     send<DayNoteResponse>('PUT', '/log/day-note', { date, note }),
   confirmSlot: (body: ConfirmSlotBody) =>
-    send<{ ok: boolean }>('POST', '/log/confirm-slot', body),
+    sendIdempotent<{ ok: boolean }>('POST', '/log/confirm-slot', body),
   copyLog: (body: CopyLogBody) =>
-    send<{ copied: number; days: number }>('POST', '/log/copy', body),
+    sendIdempotent<{ copied: number; days: number }>('POST', '/log/copy', body),
   overrideDefault: (body: DefaultOverrideBody) =>
     send<{ ok: boolean }>('POST', '/log/defaults/override', body),
   materializeDefaultItem: (body: MaterializeDefaultItemBody) =>
@@ -242,7 +254,7 @@ export const api = {
     send<SavedMealResponse>('PATCH', `/saved-meals/${id}`, body),
   deleteSavedMeal: (id: string) => send<{ ok: boolean }>('DELETE', `/saved-meals/${id}`),
   applySavedMeal: (id: string, body: ApplySavedMealBody) =>
-    send<{ logged: number; days: number }>('POST', `/saved-meals/${id}/apply`, body),
+    sendIdempotent<{ logged: number; days: number }>('POST', `/saved-meals/${id}/apply`, body),
 
   searchFoods: (q: string, part: 'local' | 'remote') =>
     get<FoodSearchResponse>(`/foods/search?q=${encodeURIComponent(q)}&part=${part}`),
@@ -290,6 +302,9 @@ export const api = {
   createFood: (body: CreateFoodBody) => send<FoodResponse>('POST', '/foods', body),
   updateFood: (id: string, body: CreateFoodBody) =>
     send<FoodResponse>('PATCH', `/foods/${id}`, body),
+  uploadFoodPhoto: (id: string, dataUrl: string) =>
+    send<{ ok: true }>('PUT', `/foods/${id}/photo`, { dataUrl }),
+  deleteFoodPhoto: (id: string) => send<{ ok: true }>('DELETE', `/foods/${id}/photo`),
   duplicates: () => get<DuplicateGroupResponse[]>('/foods/duplicates'),
   mergeFoods: (sourceId: string, targetId: string) =>
     send<{ moved: number }>('POST', '/foods/merge', { sourceId, targetId }),

@@ -44,6 +44,7 @@ function makeDay(
     calciumMg: null,
     ironMg: null,
     potassiumMg: null,
+    alcoholG: null,
     goal: mkGoal(eatenKcal),
     planned:
       plannedKcal !== null
@@ -66,6 +67,7 @@ function makeDay(
             calciumMg: null,
             ironMg: null,
             potassiumMg: null,
+            alcoholG: null,
           }
         : null,
     plannedGoal: mkGoal(plannedKcal),

@@ -145,7 +145,7 @@ export function NewFood() {
     setDetails((prev) => {
       const next = { ...prev };
       for (const d of DETAIL_NUTRIENTS) {
-        const v = p[d.per100g];
+        const v = p[d.per100g] ?? null;
         if (v !== null) {
           next[d.per100g] = String(v);
           filledAnyDetail = true;

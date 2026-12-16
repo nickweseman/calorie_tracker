@@ -12,6 +12,7 @@ export const ORIGINS = [
   'scale',
   'apple_health',
   'vesync',
+  'default_freeze',
 ] as const;
 export type Origin = (typeof ORIGINS)[number];
 
@@ -39,6 +40,7 @@ const LABELS: Record<Origin, string> = {
   scale: 'the scale',
   apple_health: 'Apple Health',
   vesync: 'VeSync',
+  default_freeze: 'Frozen default',
 };
 
 /** "Claude", "Meta Muse", "the API": for "Logged via ...". */

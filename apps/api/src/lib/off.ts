@@ -51,6 +51,7 @@ export const OFF_DETAILS: Partial<Record<DetailPer100gKey, { field: string; fact
   calciumMg100g: { field: 'calcium_100g', factor: 1000 },
   ironMg100g: { field: 'iron_100g', factor: 1000 },
   potassiumMg100g: { field: 'potassium_100g', factor: 1000 },
+  alcohol100g: { field: 'alcohol_100g', factor: 1 },
 };
 
 const nutrimentsSchema = z
@@ -104,6 +105,9 @@ const productSchema = z.object({
   brands: brandsField,
   quantity: z.string().optional(),
   serving_size: z.string().optional(),
+  image_front_thumb_url: z.string().optional(),
+  image_front_small_url: z.string().optional(),
+  image_front_url: z.string().optional(),
   no_nutrition_data: looseBool.optional(),
   nutriments: nutrimentsSchema.optional(),
 });
@@ -128,6 +132,8 @@ export type OffProduct =
       servingG: number | null;
       /** All four macros, and whichever details OFF has (null otherwise). */
       per100g: Per100g;
+      /** Optional OFF front product image URLs (Phase 13 WS1). */
+      images?: { thumb?: string; medium?: string; large?: string } | null;
     }
   /** Found, but the nutrition data is missing or unusable. The name and brand
    *  are still worth returning: they prefill the manual entry form. */
@@ -314,6 +320,15 @@ export function createOffClient(opts: OffClientOptions) {
         };
       }
 
+      const images =
+        p.image_front_thumb_url || p.image_front_small_url || p.image_front_url
+          ? {
+              thumb: p.image_front_thumb_url || p.image_front_small_url || undefined,
+              medium: p.image_front_small_url || p.image_front_url || undefined,
+              large: p.image_front_url || undefined,
+            }
+          : null;
+
       return {
         status: 'ok',
         barcode: p.code,
@@ -321,6 +336,7 @@ export function createOffClient(opts: OffClientOptions) {
         brand,
         servingG,
         per100g: { ...macros, ...offDetails(n) },
+        images,
       };
     },
   };

@@ -1,9 +1,5 @@
 import {
-  ALLERGEN_KEYS,
-  ALLERGEN_LABELS,
-  allergenState,
   searchWords,
-  type AllergenKey,
   type BulkFoodsBody,
   type FoodResponse,
   type MyFoodResponse,
@@ -13,7 +9,8 @@ import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useNavigate } from 'react-router';
 import { BottomBar, BottomBarSpacer } from '../components/BottomBar.tsx';
 import { DuplicatesCard } from '../components/DuplicatesCard.tsx';
-import { AvoidAllergenBadge, FoodThumbnail } from '../components/FoodAttributes.tsx';
+import { AvoidAllergenBadge } from '../components/FoodAttributes.tsx';
+import { FoodIcon } from '../components/FoodIcon.tsx';
 import { SourceCredit } from '../components/SourceCredit.tsx';
 import { FoodName, ROW } from '../components/FoodRow.tsx';
 import { Sheet } from '../components/Sheet.tsx';
@@ -132,7 +129,6 @@ export function Foods() {
   );
   const [query, setQuery] = useRemembered('eats.foods.query', '', () => sessionStorage);
   const [categoryFilter, setCategoryFilter] = useState('');
-  const [allergenFilter, setAllergenFilter] = useState<AllergenKey | ''>('');
   const mine = useQuery({ queryKey: keys.myFoods, queryFn: api.myFoods });
   const profile = useProfile();
   const avoidAllergens = profile.data?.avoidAllergens ?? [];
@@ -253,18 +249,19 @@ export function Foods() {
       .map(([c]) => c);
   }, [foods]);
 
-  const shown = foods
-    .filter((f) => {
-      if (!keep(f) || !matches(f, words)) return false;
-      if (categoryFilter && !(f.attributes?.categories ?? []).includes(categoryFilter)) {
-        return false;
-      }
-      if (allergenFilter && allergenState(f.attributes, allergenFilter) === 'yes') {
-        return false;
-      }
-      return true;
-    })
-    .sort(order.compare);
+  const shown = useMemo(
+    () =>
+      foods
+        .filter((f) => {
+          if (!keep(f) || !matches(f, words)) return false;
+          if (categoryFilter && !(f.attributes?.categories ?? []).includes(categoryFilter)) {
+            return false;
+          }
+          return true;
+        })
+        .sort(order.compare),
+    [foods, keep, words, categoryFilter, order],
+  );
   const picked = foods.filter((f) => selected?.has(f.id));
 
   return (
@@ -434,33 +431,18 @@ export function Foods() {
             )}
           </div>
 
-          {(categories.length > 0 || avoidAllergens.length > 0) && (
+          {categories.length > 0 && (
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              {categories.length > 0 && (
-                <select
-                  aria-label="Filter by category"
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="bg-raised border-line text-ink focus:border-accent min-h-9 rounded-full border px-3 text-[12px] focus:outline-none"
-                >
-                  <option value="">All categories</option>
-                  {categories.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              )}
               <select
-                aria-label="Hide foods containing allergen"
-                value={allergenFilter}
-                onChange={(e) => setAllergenFilter(e.target.value as AllergenKey | '')}
+                aria-label="Filter by category"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
                 className="bg-raised border-line text-ink focus:border-accent min-h-9 rounded-full border px-3 text-[12px] focus:outline-none"
               >
-                <option value="">Allergen filter…</option>
-                {ALLERGEN_KEYS.map((k) => (
-                  <option key={k} value={k}>
-                    Hide confirmed {ALLERGEN_LABELS[k]}
+                <option value="">All categories</option>
+                {categories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </select>
@@ -508,7 +490,13 @@ export function Foods() {
                     className={`${ROW} gap-3`}
                   >
                     {selected && <Tick on={selected.has(f.id)} />}
-                    <FoodThumbnail attributes={f.attributes} name={f.name} />
+                    <FoodIcon
+                      foodId={f.id}
+                      hasPhoto={f.hasPhoto}
+                      attributes={f.attributes}
+                      name={f.name}
+                      brand={f.brand}
+                    />
                     <span className="min-w-0 flex-1 space-y-0.5 text-left">
                       <FoodName
                         name={f.name}
@@ -540,17 +528,11 @@ export function Foods() {
             </ul>
           )}
           {shown.some((f) => f.source === 'fatsecret') && (
-            <div className="mt-2 px-1">
+            <div className="pt-4 text-center">
               <SourceCredit source="fatsecret" />
             </div>
           )}
         </>
-      )}
-
-      {shown.some((f) => f.source === 'fatsecret') && (
-        <div className="pt-4 text-center">
-          <SourceCredit source="fatsecret" />
-        </div>
       )}
 
       {selected && (

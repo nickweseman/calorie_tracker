@@ -1,5 +1,6 @@
 import { type ComponentType, lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { UndoToast } from './components/UndoToast.tsx';
 import { UpdatePrompt } from './components/UpdatePrompt.tsx';
 import { TabBar } from './components/TabBar.tsx';
@@ -64,8 +65,8 @@ function usePreloadedRoutes() {
       .connection;
     if (connection?.saveData) return;
     const timer = setTimeout(() => {
-      // Failing here costs nothing: the tap loads it again, and reports it.
-      for (const load of [loadAdd, loadFoods, loadTrends, loadWeek]) load().catch(() => {});
+      // Phase 13 WS10: preload Add only, not Trends/Recharts or Foods.
+      loadAdd().catch(() => {});
     }, 1500);
     return () => clearTimeout(timer);
   }, []);
@@ -114,27 +115,29 @@ function Shell() {
         }`}
         style={{ paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))' }}
       >
-        <Suspense fallback={<Spinner label="" />}>
-          <Routes>
-            <Route path="/" element={<Today />} />
-            <Route path="/day/:date" element={<Today />} />
-            <Route path="/week" element={<Week />} />
-            <Route path="/week/:date" element={<Week />} />
-            <Route path="/defaults" element={<Defaults />} />
-            <Route path="/defaults/:slotId" element={<Defaults />} />
-            <Route path="/favorites" element={<Favorites />} />
-            <Route path="/add" element={<Add />} />
-            <Route path="/foods/new" element={<NewFood />} />
-            {/* Same form, populated. */}
-            <Route path="/foods/:id/edit" element={<NewFood />} />
-            <Route path="/trends" element={<Trends />} />
-            <Route path="/foods" element={<Foods />} />
-            {/* Weight is a card on Trends now; old links and installs land there. */}
-            <Route path="/weight" element={<Navigate to="/trends" replace />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </Suspense>
+        <ErrorBoundary>
+          <Suspense fallback={<Spinner label="" />}>
+            <Routes>
+              <Route path="/" element={<Today />} />
+              <Route path="/day/:date" element={<Today />} />
+              <Route path="/week" element={<Week />} />
+              <Route path="/week/:date" element={<Week />} />
+              <Route path="/defaults" element={<Defaults />} />
+              <Route path="/defaults/:slotId" element={<Defaults />} />
+              <Route path="/favorites" element={<Favorites />} />
+              <Route path="/add" element={<Add />} />
+              <Route path="/foods/new" element={<NewFood />} />
+              {/* Same form, populated. */}
+              <Route path="/foods/:id/edit" element={<NewFood />} />
+              <Route path="/trends" element={<Trends />} />
+              <Route path="/foods" element={<Foods />} />
+              {/* Weight is a card on Trends now; old links and installs land there. */}
+              <Route path="/weight" element={<Navigate to="/trends" replace />} />
+              <Route path="/settings" element={<Settings />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
       </div>
       <TabBar />
       <UndoToast />
@@ -159,16 +162,23 @@ export function App() {
   // server that cannot answer, and blame you when it fails.
   if (me.isError) {
     const needsAccessAuth = me.error instanceof ApiError && me.error.requiresAccessAuth;
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     return (
       <div className="grid min-h-dvh place-items-center px-6">
         <div className="max-w-sm text-center">
           <h1 className="text-ink text-lg font-semibold">
-            {needsAccessAuth ? 'Session expired' : "Can't reach Body Tracker"}
+            {needsAccessAuth
+              ? 'Session expired'
+              : isOffline
+                ? "You're offline"
+                : "Can't reach Body Tracker"}
           </h1>
           <p className="text-muted mt-1 mb-5 text-[13px]">
-            {me.error instanceof ApiError
-              ? me.error.message
-              : 'Something went wrong reaching the server.'}
+            {isOffline
+              ? 'Reconnect to Wi-Fi or cellular and try again.'
+              : me.error instanceof ApiError
+                ? me.error.message
+                : 'Something went wrong reaching the server.'}
           </p>
           {needsAccessAuth ? (
             <Button onClick={() => window.location.assign(accessReauthUrl())}>

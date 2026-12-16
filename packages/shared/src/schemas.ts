@@ -23,6 +23,7 @@ import {
   ALLERGEN_KEYS,
   DIETARY_PREFERENCE_KEYS,
   FOOD_FORMS,
+  FOOD_STATES,
   TRI_STATES,
 } from './attributes.ts';
 
@@ -106,6 +107,9 @@ export const profileBody = z.object({
   defaultsAutoEaten: z.boolean().optional(),
   /** Optional list of allergen keys to highlight/warn against on food rows & details. */
   avoidAllergens: z.array(z.enum(ALLERGEN_KEYS)).max(20).optional(),
+  /** Optional explicit min/max body-scale acceptance bounds in lb (null = derived from recent weights). */
+  scaleMinLb: z.number().min(50).max(500).nullable().optional(),
+  scaleMaxLb: z.number().min(50).max(500).nullable().optional(),
 });
 
 /* --------------------------------------------------------------- goals --- */
@@ -235,6 +239,7 @@ export const allergenKeySchema = z.enum(ALLERGEN_KEYS);
 export const dietaryPreferenceKeySchema = z.enum(DIETARY_PREFERENCE_KEYS);
 export const triStateSchema = z.enum(TRI_STATES);
 export const foodFormSchema = z.enum(FOOD_FORMS);
+export const foodStateSchema = z.enum(FOOD_STATES);
 
 export const foodImagesSchema = z.object({
   thumb: z.string().nullable().optional(),
@@ -251,6 +256,7 @@ export const foodAttributesSchema = z.object({
     .optional(),
   categories: z.array(z.string()).nullable().optional(),
   foodForm: foodFormSchema.nullable().optional(),
+  foodState: foodStateSchema.nullable().optional(),
   nutrientTags: z.array(z.string()).nullable().optional(),
 });
 
@@ -284,6 +290,10 @@ export const foodResponse = nutrientsPer100gResponse.extend({
    * for a food you have never logged.
    */
   usualGrams: z.number().nullable().optional(),
+  /** Most recent logged amount in grams (Phase 13 Add-screen inline + amount). */
+  lastLoggedGrams: z.number().nullable().optional(),
+  /** True when the user uploaded a custom icon/photo for this food. */
+  hasPhoto: z.boolean().optional(),
 });
 
 /** A food you can tidy -- yours, or a shared one -- with how much it is used, for managing them. */
@@ -403,6 +413,7 @@ const nullablePer100gShape = z.object({
   calciumMg100g: z.number().nullable(),
   ironMg100g: z.number().nullable(),
   potassiumMg100g: z.number().nullable(),
+  alcohol100g: z.number().nullable().optional(),
 });
 
 const nullablePerServingShape = z.object({
@@ -423,6 +434,7 @@ const nullablePerServingShape = z.object({
   calciumMg: z.number().nullable(),
   ironMg: z.number().nullable(),
   potassiumMg: z.number().nullable(),
+  alcoholG: z.number().nullable().optional(),
 });
 
 export const labelScanResponse = z.object({
@@ -599,6 +611,8 @@ export const materializeDefaultItemBody = z.object({
   loggedOn: dateKey.optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
   note: z.string().trim().max(1000).nullable().optional(),
+  /** Optional optimistic concurrency guard (ISO timestamp); returns 409 if entry changed elsewhere. */
+  expectedUpdatedAt: z.string().optional(),
 });
 
 /* ----------------------------------------------------------------- log --- */
@@ -682,6 +696,8 @@ export const updateLogBody = z.object({
   gramsEstimated: z.boolean().optional(),
   eatenAt: z.iso.datetime({ offset: true }).optional(),
   note: z.string().trim().max(1000).nullable().optional(),
+  /** Optional optimistic concurrency guard (ISO timestamp); returns 409 if entry changed elsewhere. */
+  expectedUpdatedAt: z.string().optional(),
 });
 
 export const setDayNoteBody = z.object({
@@ -828,6 +844,12 @@ export const logEntryResponse = nutrientsResponse.extend({
   note: z.string().nullable().default(null),
   /** Who wrote it: the app, Claude, Gemini, Muse, the API, the scale. */
   origin: originSchema,
+  /** ISO timestamp of last modification (for EntrySheet optimistic concurrency). */
+  updatedAt: z.string().optional(),
+  /** Stamped true if edited after its loggedOn date. */
+  editedAfterDay: z.boolean().optional(),
+  savedMealId: z.string().nullable().optional(),
+  defaultMealId: z.string().nullable().optional(),
   food: z.object({
     id: z.string(),
     name: z.string(),
