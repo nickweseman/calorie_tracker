@@ -16,7 +16,7 @@ export function SourceBadge({
 }) {
   if (estimated || oneOff) {
     return (
-      <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">
+      <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700 dark:text-amber-300">
         {oneOff ? 'Quick add' : 'Estimate'}
       </span>
     );
@@ -25,26 +25,26 @@ export function SourceBadge({
 
   const meta: Record<FoodSource, { label: string; cls: string }> = {
     custom: {
-      label: 'My food',
+      label: 'My Food',
       cls: 'bg-accent-soft text-accent',
     },
     fatsecret: {
       label: 'FatSecret',
-      cls: 'bg-surface-2 text-muted',
+      cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
     },
     usda: {
       label: 'USDA',
-      cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+      cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
     },
     off: {
       label: 'OFF',
-      cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+      cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
     },
   };
 
   const { label, cls } = meta[source];
   return (
-    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-medium ${cls}`}>
+    <span className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium ${cls}`}>
       {label}
     </span>
   );

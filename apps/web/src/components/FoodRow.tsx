@@ -9,7 +9,7 @@ import { StatusIcon } from './ui.tsx';
 export const ROW =
   'press active:bg-raised flex min-h-12 w-full items-center rounded-lg px-1 text-left';
 
-/** "Bregott Arla" on a single line; the brand gives way first. */
+/** Food name + brand with clean 2-line wrap before truncating. */
 export function FoodName({
   name,
   brand,
@@ -27,18 +27,19 @@ export function FoodName({
   oneOff?: boolean;
 }) {
   return (
-    <span className="flex min-w-0 items-baseline gap-1.5 text-sm">
-      <span className="text-ink truncate">{name}</span>
-      {/* Outside the name, so a long one cut short keeps its marks. */}
-      {(estimated || shared || hidden || oneOff) && (
-        <span className="flex shrink-0 gap-1 self-center">
-          {oneOff && <StatusIcon status="oneOff" />}
-          {estimated && <StatusIcon status="estimated" />}
-          {shared && <StatusIcon status="shared" />}
-          {hidden && <StatusIcon status="hidden" />}
-        </span>
-      )}
-      {brand && <span className="text-faint min-w-0 shrink-[2] truncate">{brand}</span>}
+    <span className="block min-w-0 text-[13.5px] leading-snug">
+      <span className="line-clamp-2 break-words">
+        <span className="text-ink font-medium">{name}</span>
+        {(estimated || shared || hidden || oneOff) && (
+          <span className="ml-1 inline-flex items-center gap-1 align-middle">
+            {oneOff && <StatusIcon status="oneOff" />}
+            {estimated && <StatusIcon status="estimated" />}
+            {shared && <StatusIcon status="shared" />}
+            {hidden && <StatusIcon status="hidden" />}
+          </span>
+        )}
+        {brand && <span className="text-faint ml-1.5 font-normal">{brand}</span>}
+      </span>
     </span>
   );
 }

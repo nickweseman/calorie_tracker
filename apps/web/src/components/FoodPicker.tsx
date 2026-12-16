@@ -953,33 +953,27 @@ function FoodList({
                 name={f.name}
                 brand={f.brand}
               />
-              <span className="min-w-0 flex-1 space-y-0.5 text-left">
+              <span className="min-w-0 flex-1 space-y-1 text-left">
+                <FoodName
+                  name={f.name}
+                  brand={f.brand}
+                  estimated={f.estimated}
+                  oneOff={f.oneOff}
+                />
                 <span className="flex flex-wrap items-center gap-1.5">
-                  <FoodName
-                    name={f.name}
-                    brand={f.brand}
+                  <span className="text-muted nums text-[12px]">
+                    {preview.label} · {preview.kcal.toLocaleString('en-US')} kcal
+                  </span>
+                  <SourceBadge
+                    source={f.source}
                     estimated={f.estimated}
                     oneOff={f.oneOff}
                   />
-                  {f.source === 'custom' && !f.oneOff ? (
-                    <span className="bg-accent-soft text-accent inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium">
-                      My Food
-                    </span>
-                  ) : (
-                    <SourceBadge
-                      source={f.source}
-                      estimated={f.estimated}
-                      oneOff={f.oneOff}
-                    />
-                  )}
                   {state && (
                     <span className="bg-raised border-line text-faint rounded-full border px-1.5 py-0.5 text-[10px] leading-none">
                       {FOOD_STATE_LABELS[state]}
                     </span>
                   )}
-                </span>
-                <span className="text-muted nums block truncate text-[12px]">
-                  {preview.label} · {preview.kcal.toLocaleString('en-US')} kcal
                 </span>
                 {avoidAllergens && avoidAllergens.length > 0 && (
                   <span className="block pt-0.5">

@@ -35,6 +35,7 @@ import {
   users,
 } from '../db/schema.ts';
 import type { ExternalFood } from './external.ts';
+import { ensureFoodIconCached } from './icons.ts';
 import type { OffProduct } from './off.ts';
 
 /** Re-pull a cached Open Food Facts, USDA or FatSecret food after this long. */
@@ -859,6 +860,10 @@ export async function upsertExternalFood(
   const servings = food.servings.length
     ? await setPortions(db, row.id, food.servings)
     : await db.select().from(foodServings).where(eq(foodServings.foodId, row.id));
+
+  if (process.env.NODE_ENV !== 'test') {
+    void ensureFoodIconCached(db, row, { allowSearchFallback: true }).catch(() => {});
+  }
   return toFoodResponse(row, servings);
 }
 
@@ -924,6 +929,10 @@ export async function upsertOffFood(
     .select()
     .from(foodServings)
     .where(eq(foodServings.foodId, row.id));
+
+  if (process.env.NODE_ENV !== 'test') {
+    void ensureFoodIconCached(db, row, { allowSearchFallback: false }).catch(() => {});
+  }
   return toFoodResponse(row, servings);
 }
 
