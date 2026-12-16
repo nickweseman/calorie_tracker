@@ -14,7 +14,7 @@ import {
 import { getTestDatabaseUrl } from './test-db.ts';
 const DATABASE_URL = getTestDatabaseUrl();
 
-describe('Multi-row weights, first-of-day canonical & importer dedupe (DB)', () => {
+describe('Multi-row weights, lowest-of-day canonical & importer dedupe (DB)', () => {
   if (!DATABASE_URL) {
     it.skip('requires DATABASE_URL', () => {});
     return;
@@ -84,34 +84,68 @@ describe('Multi-row weights, first-of-day canonical & importer dedupe (DB)', () 
     assert.equal(trend.avg7dLb, 174.2);
   });
 
-  it('promotes the next earliest reading when the canonical reading is deleted', async () => {
-    const r1 = await recordScaleReading(db, userId, {
-      weightLb: 173.0,
+  it('promotes an evening lower reading as canonical, and deleting it promotes the next-lowest reading', async () => {
+    const rMorning = await recordScaleReading(db, userId, {
+      weightLb: 175.4,
       measuredOn: '2026-12-11',
       measuredAt: '2026-12-11T13:00:00Z', // 7:00 AM CT
       stable: true,
     });
-    const r2 = await recordScaleReading(db, userId, {
-      weightLb: 175.4,
+    const rNoon = await recordScaleReading(db, userId, {
+      weightLb: 174.1,
       measuredOn: '2026-12-11',
-      measuredAt: '2026-12-11T19:00:00Z', // 1:00 PM CT
+      measuredAt: '2026-12-11T18:00:00Z', // 12:00 PM CT
       stable: true,
     });
-    assert.ok(r1.entry?.id && r2.entry?.id);
+    const rEvening = await recordScaleReading(db, userId, {
+      weightLb: 172.8,
+      measuredOn: '2026-12-11',
+      measuredAt: '2026-12-12T01:00:00Z', // 7:00 PM CT same day (lowest!)
+      stable: true,
+    });
+    assert.ok(rMorning.entry?.id && rNoon.entry?.id && rEvening.entry?.id);
 
-    // Delete canonical (r1) by id -> r2 becomes canonical automatically.
-    await db.delete(weights).where(eq(weights.id, r1.entry.id));
+    const allDay = await db
+      .select()
+      .from(weights)
+      .where(and(eq(weights.userId, userId), eq(weights.measuredOn, '2026-12-11')));
+    assert.equal(allDay.length, 3);
+    assert.equal(pickCanonicalWeights(allDay)[0]!.id, rEvening.entry.id);
+
+    // Delete canonical (rEvening, 172.8) -> next-lowest (rNoon, 174.1) becomes canonical.
+    await db.delete(weights).where(eq(weights.id, rEvening.entry.id));
 
     const remaining = await db
       .select()
       .from(weights)
       .where(and(eq(weights.userId, userId), eq(weights.measuredOn, '2026-12-11')));
-    assert.equal(remaining.length, 1);
+    assert.equal(remaining.length, 2);
     const canonical = pickCanonicalWeights(remaining);
-    assert.equal(canonical[0]!.id, r2.entry.id);
+    assert.equal(canonical[0]!.id, rNoon.entry.id);
 
     const trend = await getWeightTrend(db, userId, { days: 7, today: '2026-12-11' });
-    assert.equal(trend.latest?.weightLb, 175.4);
+    assert.equal(trend.latest?.weightLb, 174.1);
+  });
+
+  it('tie-breaks equal lowest readings by earliest measuredAt', () => {
+    const a = {
+      id: 'b',
+      measuredOn: '2026-12-12',
+      measuredAt: new Date('2026-12-12T14:00:00Z'),
+      createdAt: new Date('2026-12-12T14:00:00Z'),
+      origin: 'scale' as const,
+      weightKg: 79.0,
+    };
+    const b = {
+      id: 'a',
+      measuredOn: '2026-12-12',
+      measuredAt: new Date('2026-12-12T19:00:00Z'),
+      createdAt: new Date('2026-12-12T19:00:00Z'),
+      origin: 'scale' as const,
+      weightKg: 79.0,
+    };
+    const picked = pickCanonicalWeights([b, a]);
+    assert.equal(picked[0]!.id, 'b');
   });
 
   it('deduplicates VeSync/Apple Health imports cleanly without a unique (user_id, measured_on) constraint', async () => {

@@ -294,6 +294,16 @@ export const foodResponse = nutrientsPer100gResponse.extend({
   lastLoggedGrams: z.number().nullable().optional(),
   /** True when the user uploaded a custom icon/photo for this food. */
   hasPhoto: z.boolean().optional(),
+  /** Original source name when the user has set a custom display name override. */
+  originalName: z.string().nullable().optional(),
+  /** Non-null when pinned to the staples grid at top of Add (0-indexed order). */
+  pinnedOrder: z.number().int().nullable().optional(),
+  /** Explicit icon override ('photo' | 'generic:<slug>' | 'url:<url>'). */
+  iconOverride: z.string().nullable().optional(),
+  /** ISO timestamp when polished in the curation workflow. */
+  curatedAt: z.string().nullable().optional(),
+  /** Number of times logged in the lookback window (returned on usuals & curation queue). */
+  logCount: z.number().int().optional(),
 });
 
 /** A food you can tidy -- yours, or a shared one -- with how much it is used, for managing them. */
@@ -862,9 +872,72 @@ export const logEntryResponse = nutrientsResponse.extend({
     /** Logged by servings: grams / 100 is the number of servings. */
     gramsUnknown: z.boolean().optional(),
     hasPhoto: z.boolean().optional(),
+    originalName: z.string().nullable().optional(),
+    iconOverride: z.string().nullable().optional(),
     attributes: foodAttributesSchema.nullable().optional(),
   }),
 });
+
+export const updateFoodPrefsBody = z.object({
+  /** Set a custom short display name, or null/empty to revert to original source name. */
+  displayName: z.string().trim().max(120).nullable().optional(),
+  /** Set true to pin to staples grid, false to unpin. */
+  pinned: z.boolean().optional(),
+  /** Explicit icon override ('photo' | 'generic:<slug>' | 'url:<url>' | null to auto). */
+  iconOverride: z.string().trim().max(500).nullable().optional(),
+  /** Stamp curatedAt = now (true) or clear (false). */
+  curated: z.boolean().optional(),
+});
+export type UpdateFoodPrefsBody = z.infer<typeof updateFoodPrefsBody>;
+
+export const reorderPinnedFoodsBody = z.object({
+  foodIds: z.array(z.uuid()).max(60),
+});
+export type ReorderPinnedFoodsBody = z.infer<typeof reorderPinnedFoodsBody>;
+
+export const usualsResponse = z.object({
+  pinned: z.array(foodResponse),
+  usuals: z.array(foodResponse),
+  recents: z.array(foodResponse),
+});
+export type UsualsResponse = z.infer<typeof usualsResponse>;
+
+export const repeatYesterdayBody = z.object({
+  date: dateKey,
+  slotId: z.uuid(),
+});
+export type RepeatYesterdayBody = z.infer<typeof repeatYesterdayBody>;
+
+export const repeatYesterdayResponse = z.object({
+  copied: z.number().int(),
+  entryIds: z.array(z.string()),
+  fromDate: dateKey,
+});
+export type RepeatYesterdayResponse = z.infer<typeof repeatYesterdayResponse>;
+
+export const curationQueueResponse = z.object({
+  total: z.number().int(),
+  polished: z.number().int(),
+  items: z.array(foodResponse),
+});
+export type CurationQueueResponse = z.infer<typeof curationQueueResponse>;
+
+export const iconCandidateSchema = z.object({
+  id: z.string(),
+  source: z.enum(['uploaded', 'fatsecret', 'off_upc', 'off_search', 'generic']),
+  label: z.string(),
+  url: z.string(),
+  iconOverride: z.string(),
+  warning: z.string().optional(),
+});
+export type IconCandidate = z.infer<typeof iconCandidateSchema>;
+
+export const iconCandidatesResponse = z.object({
+  currentOverride: z.string().nullable(),
+  hasPhoto: z.boolean(),
+  candidates: z.array(iconCandidateSchema),
+});
+export type IconCandidatesResponse = z.infer<typeof iconCandidatesResponse>;
 
 export const daySlotResponse = z.object({
   id: z.string(),

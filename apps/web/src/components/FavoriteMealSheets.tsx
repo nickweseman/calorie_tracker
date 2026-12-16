@@ -7,7 +7,7 @@ import {
   type DaySlotResponse,
   type SavedMealResponse,
 } from '@eats/shared';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { Button, ErrorNote, Field } from './ui.tsx';
@@ -200,6 +200,17 @@ export function ApplyFavoriteSheet({
     ),
   );
   const [result, setResult] = useState<{ logged: number; days: number } | null>(null);
+  const [confirmOccupied, setConfirmOccupied] = useState(false);
+
+  const rangeValid = Boolean(from && to && from <= to && daysBetween(from, to) <= 366);
+  const targetSummary = useQuery({
+    queryKey: keys.summary(from, to),
+    queryFn: ({ signal }) => api.summary(from, to, signal),
+    enabled: rangeValid,
+  });
+  const occupiedDays = (targetSummary.data ?? []).filter(
+    (d) => (d.kcal ?? 0) > 0 || (d.planned?.kcal ?? 0) > 0,
+  ).length;
 
   const parsedItems = meal.items.map((item) => {
     const raw = Number.parseFloat((amounts[item.id] ?? '').replace(',', '.'));
@@ -424,10 +435,45 @@ export function ApplyFavoriteSheet({
           </p>
         )}
 
+        {confirmOccupied && occupiedDays > 0 && (
+          <div className="border-amber-500/40 bg-amber-500/10 space-y-2 rounded-xl border p-3 text-[12px]">
+            <p className="text-ink font-medium">
+              {occupiedDays} of {dayCount} target {dayCount === 1 ? 'day' : 'days'} already{' '}
+              {occupiedDays === 1 ? 'has' : 'have'} logged entries. Add anyway?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmOccupied(false)}
+                className="text-muted min-h-9 px-3 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={apply.isPending}
+                onClick={() => {
+                  setConfirmOccupied(false);
+                  apply.mutate();
+                }}
+                className="bg-accent text-surface min-h-9 rounded-lg px-3 font-medium"
+              >
+                Add anyway
+              </button>
+            </div>
+          </div>
+        )}
+
         <Button
           className="w-full"
           disabled={!valid || apply.isPending}
-          onClick={() => apply.mutate()}
+          onClick={() => {
+            if (occupiedDays > 0 && !confirmOccupied) {
+              setConfirmOccupied(true);
+              return;
+            }
+            apply.mutate();
+          }}
         >
           {apply.isPending
             ? 'Adding…'

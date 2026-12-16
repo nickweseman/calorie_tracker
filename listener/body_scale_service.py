@@ -40,6 +40,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CAPTURES = REPO_ROOT / "captures"
 DEVICE_CACHE = CAPTURES / "scale-device.json"
 PENDING_QUEUE = CAPTURES / "pending-readings.jsonl"
+DEAD_LETTER = CAPTURES / "dead-letter-readings.jsonl"
+HEARTBEAT_FILE = CAPTURES / "scale-heartbeat.json"
 RAW_LOG = CAPTURES / "body-readings.jsonl"
 
 KG_TO_LB = 2.2046226218
@@ -51,6 +53,8 @@ DEDUPE_IMPEDANCE_TOLERANCE = 2.0
 SCANNER_REFRESH_SEC = 30 * 60
 PENDING_FLUSH_INTERVAL_SEC = 30.0
 HTTP_TIMEOUT_SEC = 15.0
+MAX_PENDING_QUEUE = 200
+REDISCOVER_AFTER_ERRORS = 3
 
 log = logging.getLogger("body_scale_service")
 
@@ -132,8 +136,28 @@ def is_duplicate(prev: LastSent | None, weight_kg: float, impedance_ohm: float |
     return False
 
 
-def post_reading(api_url: str, api_key: str, payload: dict[str, Any]) -> tuple[bool, str]:
-    """Synchronously POST one reading to Body Tracker. Returns (ok, detail)."""
+def atomic_write_text(path: Path, text: str) -> None:
+    CAPTURES.mkdir(exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def write_heartbeat(status: str = "ok", last_error: str | None = None) -> None:
+    try:
+        payload: dict[str, Any] = {
+            "updatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "status": status,
+        }
+        if last_error:
+            payload["lastError"] = last_error[:300]
+        atomic_write_text(HEARTBEAT_FILE, json.dumps(payload, indent=2) + "\n")
+    except Exception:
+        pass
+
+
+def post_reading(api_url: str, api_key: str, payload: dict[str, Any]) -> tuple[bool, bool, str]:
+    """Synchronously POST one reading to Body Tracker. Returns (ok, permanent_4xx, detail)."""
     url = f"{api_url.rstrip('/')}/v1/scale/reading"
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -150,20 +174,40 @@ def post_reading(api_url: str, api_key: str, payload: dict[str, Any]) -> tuple[b
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             if 200 <= resp.status < 300:
-                return True, raw
-            return False, f"HTTP {resp.status}: {raw}"
+                return True, False, raw
+            return False, False, f"HTTP {resp.status}: {raw}"
     except urllib.error.HTTPError as err:
         detail = err.read().decode("utf-8", errors="replace")
-        # 400/401/403 won't heal by retrying the same bad payload, but 429/5xx will.
-        return False, f"HTTP {err.code}: {detail}"
+        permanent = 400 <= err.code < 500 and err.code not in (408, 429)
+        return False, permanent, f"HTTP {err.code}: {detail}"
     except Exception as exc:
-        return False, str(exc)
+        return False, False, str(exc)
+
+
+def append_dead_letter(payload: dict[str, Any], reason: str) -> None:
+    CAPTURES.mkdir(exist_ok=True)
+    with DEAD_LETTER.open("a", encoding="utf-8") as f:
+        f.write(
+            json.dumps(
+                {
+                    "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "reason": reason,
+                    "payload": payload,
+                }
+            )
+            + "\n"
+        )
 
 
 def enqueue_pending(payload: dict[str, Any]) -> None:
     CAPTURES.mkdir(exist_ok=True)
-    with PENDING_QUEUE.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(payload) + "\n")
+    lines: list[str] = []
+    if PENDING_QUEUE.is_file():
+        lines = [ln.strip() for ln in PENDING_QUEUE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    lines.append(json.dumps(payload))
+    if len(lines) > MAX_PENDING_QUEUE:
+        lines = lines[-MAX_PENDING_QUEUE:]
+    atomic_write_text(PENDING_QUEUE, "\n".join(lines) + "\n")
 
 
 def flush_pending(api_url: str, api_key: str) -> int:
@@ -180,18 +224,22 @@ def flush_pending(api_url: str, api_key: str) -> int:
         try:
             payload = json.loads(line)
         except json.JSONDecodeError:
+            append_dead_letter({"raw": line}, "malformed_json")
             continue
-        ok, detail = post_reading(api_url, api_key, payload)
+        ok, permanent, detail = post_reading(api_url, api_key, payload)
         if ok:
             sent += 1
             log.info("Flushed queued reading (%.1f lb): %s", payload["weightKg"] * KG_TO_LB, detail)
+        elif permanent:
+            log.error("Permanent 4xx flushing queued reading (%s); moving to dead-letter", detail)
+            append_dead_letter(payload, detail)
         else:
             log.warning("Still unable to flush queued reading: %s", detail)
             remaining.extend(lines[idx:])
             break
 
     if remaining:
-        PENDING_QUEUE.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+        atomic_write_text(PENDING_QUEUE, "\n".join(remaining) + "\n")
     else:
         PENDING_QUEUE.unlink(missing_ok=True)
     return sent
@@ -343,6 +391,7 @@ async def run_service(args: argparse.Namespace) -> int:
     async def process_readings() -> None:
         nonlocal last_sent
         while not stop_event.is_set():
+            write_heartbeat("ok")
             try:
                 data = await asyncio.wait_for(reading_queue.get(), timeout=PENDING_FLUSH_INTERVAL_SEC)
             except asyncio.TimeoutError:
@@ -350,52 +399,63 @@ async def run_service(args: argparse.Namespace) -> int:
                     await asyncio.to_thread(flush_pending, api_url, api_key)
                 continue
 
-            append_raw_capture(data)
-            payload = build_reading_payload(data, model)
-            if payload is None:
-                log.warning("Ignored out-of-range or empty reading: %s", data.measurements)
-                continue
+            try:
+                append_raw_capture(data)
+                payload = build_reading_payload(data, model)
+                if payload is None:
+                    log.warning("Ignored out-of-range or empty reading: %s", data.measurements)
+                    continue
 
-            weight_kg = float(payload["weightKg"])
-            impedance_ohm = payload.get("impedanceOhm")
-            lb = weight_kg * KG_TO_LB
+                weight_kg = float(payload["weightKg"])
+                impedance_ohm = payload.get("impedanceOhm")
+                lb = weight_kg * KG_TO_LB
 
-            if lb < min_lb or lb > max_lb:
-                log.info(
-                    "Ignored reading %.1f lb (outside %.0f-%.0f lb filter; likely someone else)",
-                    lb,
-                    min_lb,
-                    max_lb,
-                )
-                continue
+                if lb < min_lb or lb > max_lb:
+                    log.info(
+                        "Ignored reading %.1f lb (outside %.0f-%.0f lb filter; likely someone else)",
+                        lb,
+                        min_lb,
+                        max_lb,
+                    )
+                    continue
 
-            now_mono = time.monotonic()
+                now_mono = time.monotonic()
 
-            if is_duplicate(last_sent, weight_kg, impedance_ohm, now_mono):
-                log.info("Skipped duplicate reading: %.1f lb (%.2f kg)", lb, weight_kg)
-                continue
+                if is_duplicate(last_sent, weight_kg, impedance_ohm, now_mono):
+                    log.info("Skipped duplicate reading: %.1f lb (%.2f kg)", lb, weight_kg)
+                    continue
 
-            imp_str = f", impedance={impedance_ohm} ohm" if impedance_ohm is not None else ""
-            if args.dry_run:
-                log.info("[DRY RUN] %.1f lb (%.2f kg%s) -> %s", lb, weight_kg, imp_str, json.dumps(payload))
-                last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
+                imp_str = f", impedance={impedance_ohm} ohm" if impedance_ohm is not None else ""
+                if args.dry_run:
+                    log.info("[DRY RUN] %.1f lb (%.2f kg%s) -> %s", lb, weight_kg, imp_str, json.dumps(payload))
+                    last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
+                    got_one.set()
+                    continue
+
+                ok, permanent, detail = await asyncio.to_thread(post_reading, api_url, api_key, payload)
+                if ok:
+                    log.info("Posted reading %.1f lb (%.2f kg%s): %s", lb, weight_kg, imp_str, detail)
+                    last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
+                    if PENDING_QUEUE.is_file():
+                        await asyncio.to_thread(flush_pending, api_url, api_key)
+                elif permanent:
+                    log.error("Permanent 4xx posting reading %.1f lb (%s); moving to dead-letter", lb, detail)
+                    append_dead_letter(payload, detail)
+                    write_heartbeat("warning", detail)
+                else:
+                    log.error("Failed to post reading %.1f lb (%s); queuing for retry", lb, detail)
+                    enqueue_pending(payload)
+                    last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
+                    write_heartbeat("warning", detail)
                 got_one.set()
-                continue
-
-            ok, detail = await asyncio.to_thread(post_reading, api_url, api_key, payload)
-            if ok:
-                log.info("Posted reading %.1f lb (%.2f kg%s): %s", lb, weight_kg, imp_str, detail)
-                last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
-                if PENDING_QUEUE.is_file():
-                    await asyncio.to_thread(flush_pending, api_url, api_key)
-            else:
-                log.error("Failed to post reading %.1f lb (%s); queuing for retry", lb, detail)
-                enqueue_pending(payload)
-                last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
-            got_one.set()
+            except Exception as exc:
+                # Per-reading error isolation (Phase 14 WS7): one bad frame must never kill the worker.
+                log.exception("Unexpected error processing scale reading: %s", exc)
+                write_heartbeat("error", str(exc))
 
     worker = asyncio.create_task(process_readings())
     backoff = 2.0
+    ble_errors = 0
 
     try:
         while not stop_event.is_set():
@@ -404,6 +464,8 @@ async def run_service(args: argparse.Namespace) -> int:
                 log.info("Listening for %s weigh-ins (posting to %s)", model.value, api_url)
                 await scale.async_start()
                 backoff = 2.0
+                ble_errors = 0
+                write_heartbeat("ok")
 
                 if args.once:
                     done, _ = await asyncio.wait(
@@ -419,7 +481,19 @@ async def run_service(args: argparse.Namespace) -> int:
                 if not stop_event.is_set():
                     log.debug("Recycling BLE scanner for health check")
             except Exception as exc:
-                log.warning("Scale listener error: %s; restarting in %.0f s", exc, backoff)
+                ble_errors += 1
+                log.warning("Scale listener error (#%d): %s; restarting in %.0f s", ble_errors, exc, backoff)
+                write_heartbeat("error", str(exc))
+                if ble_errors >= REDISCOVER_AFTER_ERRORS and not os.environ.get("SCALE_BLE_ADDRESS", "").strip():
+                    log.warning("Cached scale address failed %d times; clearing cache and rediscovering...", ble_errors)
+                    DEVICE_CACHE.unlink(missing_ok=True)
+                    rediscovered = await discover_scale(stop_event)
+                    if rediscovered is not None:
+                        address, model = rediscovered
+                        scale_cls = SCALE_CLASSES.get(model, scale_cls)
+                        ble_errors = 0
+                        backoff = 2.0
+                        continue
                 await wait_or_stop(stop_event, backoff)
                 backoff = min(30.0, backoff * 2.0)
             finally:

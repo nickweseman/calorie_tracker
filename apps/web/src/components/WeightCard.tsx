@@ -100,10 +100,21 @@ export function WeightCard({
   const changeLb =
     first && last && shown.length > 1 ? last.weightLb - first.weightLb : null;
   const loggedTodayLb = latest?.measuredOn === today ? latest.weightLb : null;
+  const loggedTodayIsScale = latest?.measuredOn === today && latest.origin === 'scale';
   const weeklyRateLb =
     rateProbe.status !== 'insufficient' ? kgToLb(rateProbe.kgPerWeek) : null;
   const toGoalLb =
     latest && targetLb !== null ? round(latest.weightLb - targetLb, 1) : null;
+
+  const changeColor = (() => {
+    if (changeLb === null || Math.abs(changeLb) < 0.05) return 'text-muted';
+    if (targetLb !== null && first) {
+      const wantGain = targetLb > first.weightLb;
+      const towardGoal = wantGain ? changeLb > 0 : changeLb < 0;
+      return towardGoal ? 'text-accent' : 'text-fat';
+    }
+    return changeLb > 0 ? 'text-fat' : 'text-accent';
+  })();
 
   return (
     <Card>
@@ -156,11 +167,7 @@ export function WeightCard({
         </div>
         {changeLb !== null && (
           <div className="text-right">
-            <p
-              className={`figure text-sm font-medium ${
-                changeLb > 0 ? 'text-fat' : 'text-accent'
-              }`}
-            >
+            <p className={`figure text-sm font-medium ${changeColor}`}>
               {changeLb > 0 ? '+' : ''}
               {round(changeLb)} lb
             </p>
@@ -317,6 +324,7 @@ export function WeightCard({
 
       <TodayWeight
         loggedTodayLb={loggedTodayLb}
+        loggedTodayIsScale={loggedTodayIsScale}
         latestLb={latest?.weightLb ?? null}
         onSaved={() => {
           void qc.invalidateQueries({ queryKey: ['weights'] });
@@ -403,8 +411,8 @@ function WeightHistoryList({
             </ErrorNote>
           )}
           <p className="text-faint text-[11px]">
-            Charts and averages use the first authoritative weigh-in of each day
-            (Canonical). Deleting it promotes the next reading on that day.
+            Charts and averages use the lowest authoritative weigh-in of each day
+            (Canonical). Deleting it promotes the next-lowest reading on that day.
           </p>
           <ul className="divide-line max-h-72 divide-y overflow-y-auto text-xs">
             {rows.map((r) => {
@@ -487,20 +495,24 @@ function WeightHistoryList({
 function TodayWeight({
   today,
   loggedTodayLb,
+  loggedTodayIsScale,
   latestLb,
   onSaved,
 }: {
   today: string;
   loggedTodayLb: number | null;
+  loggedTodayIsScale: boolean;
   latestLb: number | null;
   onSaved: () => void;
 }) {
   const [value, setValue] = useState('');
+  const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: (weightLb: number) =>
       api.addWeight({ measuredOn: today, weightKg: round(lbToKg(weightLb), 4) }),
     onSuccess: () => {
       setValue('');
+      setConfirmMsg(null);
       onSaved();
     },
   });
@@ -508,6 +520,8 @@ function TodayWeight({
   const parsed = Number.parseFloat(value.replace(',', '.'));
   const kg = lbToKg(parsed);
   const valid = Number.isFinite(parsed) && kg >= 20 && kg <= 400;
+  const bigJump =
+    valid && latestLb !== null && Math.abs(parsed - latestLb) > 5;
 
   return (
     <>
@@ -515,7 +529,22 @@ function TodayWeight({
         className="border-line mt-4 flex items-center gap-2 border-t pt-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (valid) save.mutate(parsed);
+          if (!valid) return;
+          if (!confirmMsg && (loggedTodayIsScale || bigJump)) {
+            const parts: string[] = [];
+            if (loggedTodayIsScale && loggedTodayLb !== null) {
+              parts.push(`Today already has a scale reading (${round(loggedTodayLb)} lb).`);
+            }
+            if (bigJump && latestLb !== null) {
+              parts.push(
+                `That's a ${round(Math.abs(parsed - latestLb), 1)} lb jump from ${round(latestLb)} lb.`,
+              );
+            }
+            setConfirmMsg(`${parts.join(' ')} Tap Save again to confirm.`);
+            return;
+          }
+          setConfirmMsg(null);
+          save.mutate(parsed);
         }}
       >
         <span className="text-muted shrink-0 text-[13px]">Today</span>
@@ -523,6 +552,7 @@ function TodayWeight({
           <StepperField
             value={value}
             onChange={(next) => {
+              setConfirmMsg(null);
               if (value === '' && latestLb !== null) {
                 const n = Number.parseFloat(next);
                 if (n === 0.2 || n === 50) {
@@ -552,6 +582,11 @@ function TodayWeight({
           {save.isPending ? 'Saving…' : loggedTodayLb === null ? 'Save' : 'Update'}
         </Button>
       </form>
+      {confirmMsg && (
+        <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-200">
+          {confirmMsg}
+        </p>
+      )}
       {save.error instanceof ApiError && (
         <p className="mt-2">
           <ErrorNote>{save.error.message}</ErrorNote>
@@ -589,12 +624,15 @@ function humanSpan(days: number): string {
   return `${Math.round(days / 30.4)} months`;
 }
 
-/** Trailing mean over the last `AVERAGE_DAYS` entries, once enough exist. */
+/** Date-windowed 7-day trailing mean (calendar days [d-6, d], not last-7-entries). */
 function withTrend(rows: WeightEntryResponse[]) {
-  return rows.map((row, i) => {
-    const window = rows.slice(Math.max(0, i - AVERAGE_DAYS + 1), i + 1);
+  return rows.map((row) => {
+    const start = addDays(row.measuredOn, -(AVERAGE_DAYS - 1));
+    const window = rows.filter(
+      (r) => r.measuredOn >= start && r.measuredOn <= row.measuredOn,
+    );
     const trendKg =
-      window.length >= Math.min(AVERAGE_DAYS, 3)
+      window.length >= 2
         ? window.reduce((a, r) => a + r.weightKg, 0) / window.length
         : null;
     return {

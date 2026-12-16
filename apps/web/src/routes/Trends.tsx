@@ -320,6 +320,32 @@ export function Trends() {
                     {excludesToday ? ' (through yesterday)' : ''}
                     {stats.missing > 0 && ` · ${stats.missing} not logged`}
                   </p>
+                  {(() => {
+                    const wSlice = (weights.data ?? []).filter(
+                      (w) => w.measuredOn >= from && w.measuredOn <= to,
+                    );
+                    if (wSlice.length < 2 || stats.logged === 0) return null;
+                    const firstW = wSlice[0]!;
+                    const lastW = wSlice.at(-1)!;
+                    const spanDays = Math.max(
+                      1,
+                      Math.round(
+                        (new Date(`${lastW.measuredOn}T00:00:00Z`).getTime() -
+                          new Date(`${firstW.measuredOn}T00:00:00Z`).getTime()) /
+                          86_400_000,
+                      ),
+                    );
+                    if (spanDays < 4) return null;
+                    const lbPerWk = ((lastW.weightLb - firstW.weightLb) / spanDays) * 7;
+                    const impliedDelta = Math.round((lbPerWk * 3500) / 7);
+                    return (
+                      <p className="text-muted figure mt-1 text-[11px]">
+                        Same window: {lbPerWk >= 0 ? '+' : ''}
+                        {round(lbPerWk, 2)} lb/wk · implied{' '}
+                        {impliedDelta >= 0 ? `+${impliedDelta}` : impliedDelta} kcal/day
+                      </p>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -337,7 +363,7 @@ export function Trends() {
                   ...(maintenance
                     ? [
                         {
-                          label: 'Maintenance',
+                          label: `Maintenance ~${Math.round(maintenance * 0.9)}–${Math.round(maintenance * 1.1)} kcal (Mifflin-St Jeor)`,
                           color: 'var(--color-faint)',
                           dashed: true,
                         },

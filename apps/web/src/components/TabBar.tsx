@@ -32,33 +32,100 @@ const TABS = [
 
 export function TabBar() {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search, key } = useLocation();
   const ref = useRef<HTMLElement>(null);
+  const focusedElRef = useRef<Element | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
 
   // On iOS Safari/PWA, a fixed bottom-0 tab bar jumps to mid-screen above the
-  // virtual keyboard whenever a form field is focused. Hide it while typing.
+  // virtual keyboard whenever a form field is focused. Hide it while typing,
+  // and ALWAYS re-sync when routes change, swipe-back happens, or the focused
+  // input is unmounted (removing a focused element from the DOM does not fire
+  // `focusout` in WebKit/iOS Safari).
   useEffect(() => {
     let blurTimer: number | undefined;
+    const syncFocus = () => {
+      const active = document.activeElement;
+      const focused =
+        active !== null &&
+        active !== document.body &&
+        active.isConnected &&
+        isTextInputElement(active);
+      if (!focused) focusedElRef.current = null;
+      setInputFocused(focused);
+    };
     const onFocusIn = (e: FocusEvent) => {
       if (blurTimer !== undefined) window.clearTimeout(blurTimer);
-      if (isTextInputElement(e.target as Element | null)) {
+      const target = e.target as Element | null;
+      if (isTextInputElement(target)) {
+        focusedElRef.current = target;
         setInputFocused(true);
       }
     };
     const onFocusOut = () => {
-      blurTimer = window.setTimeout(() => {
-        setInputFocused(isTextInputElement(document.activeElement));
-      }, 60);
+      blurTimer = window.setTimeout(syncFocus, 60);
     };
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('popstate', syncFocus);
+    window.addEventListener('pageshow', syncFocus);
+    window.addEventListener('blur', syncFocus);
+    document.addEventListener('visibilitychange', syncFocus);
     return () => {
       if (blurTimer !== undefined) window.clearTimeout(blurTimer);
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('popstate', syncFocus);
+      window.removeEventListener('pageshow', syncFocus);
+      window.removeEventListener('blur', syncFocus);
+      document.removeEventListener('visibilitychange', syncFocus);
     };
   }, []);
+
+  // Re-evaluate focus on every route transition (including iOS swipe-back from
+  // Add, food detail, or Settings sub-screens) so an unmounted autofocused input
+  // never leaves the tab bar hidden.
+  useEffect(() => {
+    const check = () => {
+      const active = document.activeElement;
+      const focused =
+        active !== null &&
+        active !== document.body &&
+        active.isConnected &&
+        isTextInputElement(active);
+      if (!focused) focusedElRef.current = null;
+      setInputFocused(focused);
+    };
+    check();
+    const raf = window.requestAnimationFrame(check);
+    const timer = window.setTimeout(check, 120);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [pathname, search, key]);
+
+  // Safety net while hidden: if the focused input is unmounted on the same route
+  // (e.g. closing QuantitySheet, EntrySheet, or a modal without firing focusout),
+  // restore the tab bar immediately. Costs zero CPU when no input is focused.
+  useEffect(() => {
+    if (!inputFocused) return;
+    const id = window.setInterval(() => {
+      const el = focusedElRef.current;
+      const active = document.activeElement;
+      if (
+        !active ||
+        active === document.body ||
+        !active.isConnected ||
+        !isTextInputElement(active) ||
+        (el && !el.isConnected)
+      ) {
+        focusedElRef.current = null;
+        setInputFocused(false);
+      }
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [inputFocused]);
 
   // Published rather than assumed: the bar above this one needs to clear it,
   // and its real height depends on the border, the safe-area inset and

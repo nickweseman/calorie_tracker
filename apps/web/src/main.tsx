@@ -1,10 +1,26 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App } from './App.tsx';
+import { ApiError } from './lib/api.ts';
+import { showToast } from './lib/toastStore.ts';
 import './styles.css';
 
 const queryClient = new QueryClient({
+  mutationCache: new MutationCache({
+    onError: (error) => {
+      if (error instanceof ApiError) {
+        if (error.requiresAccessAuth) return;
+        showToast(error.message, { tone: 'error' });
+        return;
+      }
+      if (error instanceof Error && error.message) {
+        showToast(error.message, { tone: 'error' });
+        return;
+      }
+      showToast('Something went wrong. Please try again.', { tone: 'error' });
+    },
+  }),
   defaultOptions: {
     queries: {
       // A food's macros don't change while you're looking at them, and phone

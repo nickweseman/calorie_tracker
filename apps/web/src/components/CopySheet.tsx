@@ -4,11 +4,12 @@ import {
   formatAmount,
   type DaySlotResponse,
 } from '@eats/shared';
+import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { Button, ErrorNote, Field } from './ui.tsx';
-import { ApiError } from '../lib/api.ts';
-import { useLogMutations, useMealSlots } from '../lib/queries.ts';
+import { api, ApiError } from '../lib/api.ts';
+import { keys, useLogMutations, useMealSlots } from '../lib/queries.ts';
 
 /**
  * Copy selected meals and individual items from a day (or a single meal slot)
@@ -45,6 +46,17 @@ export function CopySheet({
   const [toSlotId, setToSlotId] = useState(singleSlot?.id ?? '');
   const [status, setStatus] = useState<'auto' | 'planned' | 'eaten'>('auto');
   const [result, setResult] = useState<{ copied: number; days: number } | null>(null);
+  const [confirmOccupied, setConfirmOccupied] = useState(false);
+
+  const rangeValid = Boolean(from && to && from <= to && daysBetween(from, to) <= 366);
+  const targetSummary = useQuery({
+    queryKey: keys.summary(from, to),
+    queryFn: ({ signal }) => api.summary(from, to, signal),
+    enabled: rangeValid,
+  });
+  const occupiedDays = (targetSummary.data ?? []).filter(
+    (d) => (d.kcal ?? 0) > 0 || (d.planned?.kcal ?? 0) > 0,
+  ).length;
 
   const toggleItem = (id: string) =>
     setSelected((prev) => {
@@ -263,10 +275,61 @@ export function CopySheet({
           </p>
         )}
 
+        {confirmOccupied && occupiedDays > 0 && (
+          <div className="border-amber-500/40 bg-amber-500/10 space-y-2 rounded-xl border p-3 text-[12px]">
+            <p className="text-ink font-medium">
+              {occupiedDays} of {dayCount} target {dayCount === 1 ? 'day' : 'days'} already{' '}
+              {occupiedDays === 1 ? 'has' : 'have'} logged entries. Copy anyway?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmOccupied(false)}
+                className="text-muted min-h-9 px-3 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={copyRange.isPending}
+                onClick={() => {
+                  setConfirmOccupied(false);
+                  copyRange.mutate(
+                    {
+                      fromDate,
+                      ...(singleSlot ? { fromSlotId: singleSlot.id } : {}),
+                      ...(singleSlot && toSlotId && toSlotId !== singleSlot.id
+                        ? { toSlotId }
+                        : {}),
+                      entryIds: [...selected],
+                      toRange: { from, to },
+                      status,
+                      includeDefaults: true,
+                    },
+                    {
+                      onSuccess: (res) => {
+                        setResult(res);
+                        if (res.copied > 0) setTimeout(onClose, 700);
+                      },
+                    },
+                  );
+                }}
+                className="bg-accent text-surface min-h-9 rounded-lg px-3 font-medium"
+              >
+                Copy anyway
+              </button>
+            </div>
+          </div>
+        )}
+
         <Button
           className="w-full"
           disabled={!valid || copyRange.isPending}
-          onClick={() =>
+          onClick={() => {
+            if (occupiedDays > 0 && !confirmOccupied) {
+              setConfirmOccupied(true);
+              return;
+            }
             copyRange.mutate(
               {
                 fromDate,
@@ -285,8 +348,8 @@ export function CopySheet({
                   if (res.copied > 0) setTimeout(onClose, 700);
                 },
               },
-            )
-          }
+            );
+          }}
         >
           {copyRange.isPending
             ? 'Copying…'

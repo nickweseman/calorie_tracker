@@ -1,8 +1,15 @@
-import { barcodeKey, foodThumbUrl, type FoodAttributes } from '@eats/shared';
+import {
+  barcodeKey,
+  foodThumbUrl,
+  isGenericFood,
+  matchCuratedGenericIcon,
+  type FoodAttributes,
+} from '@eats/shared';
 import { eq } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { foodPhotos, foods } from '../db/schema.ts';
 
+const MIN_PHOTO_BYTES = 1_500;
 const MAX_PHOTO_BYTES = 200_000;
 const FETCH_TIMEOUT_MS = 8_000;
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -21,8 +28,8 @@ export async function fetchOffImageByBarcode(
   const variants = [
     ...new Set([digits, barcodeKey(digits), digits.padStart(12, '0'), digits.padStart(13, '0')]),
   ];
-  for (const code of variants) {
-    try {
+  const settled = await Promise.allSettled(
+    variants.map(async (code) => {
       const res = await fetchImpl(
         `https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=code,image_front_small_url,image_front_thumb_url,image_front_url`,
         {
@@ -30,7 +37,7 @@ export async function fetchOffImageByBarcode(
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         },
       );
-      if (!res.ok) continue;
+      if (!res.ok) return null;
       const body = (await res.json()) as {
         product?: {
           image_front_small_url?: string;
@@ -40,10 +47,11 @@ export async function fetchOffImageByBarcode(
       };
       const p = body?.product;
       const url = p?.image_front_small_url || p?.image_front_thumb_url || p?.image_front_url;
-      if (url && /^https?:\/\//i.test(url)) return url;
-    } catch {
-      // ignore transient network errors
-    }
+      return url && /^https?:\/\//i.test(url) ? url : null;
+    }),
+  );
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value) return r.value;
   }
   return null;
 }
@@ -157,8 +165,17 @@ export async function cacheFoodPhotoFromUrl(
   imageUrl: string,
   userAgent = 'BodyTracker/1.0',
   fetchImpl: typeof fetch = fetch,
+  opts?: { manual?: boolean },
 ): Promise<boolean> {
   try {
+    if (!opts?.manual) {
+      const [existing] = await db
+        .select({ isManual: foodPhotos.isManual })
+        .from(foodPhotos)
+        .where(eq(foodPhotos.foodId, foodId))
+        .limit(1);
+      if (existing?.isManual) return false;
+    }
     const res = await fetchImpl(imageUrl, {
       headers: { 'User-Agent': userAgent },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -168,7 +185,8 @@ export async function cacheFoodPhotoFromUrl(
     const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
     if (!ALLOWED_MIME.has(mime)) return false;
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength === 0 || buf.byteLength > MAX_PHOTO_BYTES) return false;
+    // Quality gate (Phase 14 WS4): reject tiny/placeholder thumbnails (<1.5 KB) or oversized blobs.
+    if (buf.byteLength < MIN_PHOTO_BYTES || buf.byteLength > MAX_PHOTO_BYTES) return false;
 
     await db
       .insert(foodPhotos)
@@ -176,11 +194,17 @@ export async function cacheFoodPhotoFromUrl(
         foodId,
         mime,
         dataBase64: buf.toString('base64'),
+        isManual: Boolean(opts?.manual),
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: foodPhotos.foodId,
-        set: { mime, dataBase64: buf.toString('base64'), updatedAt: new Date() },
+        set: {
+          mime,
+          dataBase64: buf.toString('base64'),
+          ...(opts?.manual ? { isManual: true } : {}),
+          updatedAt: new Date(),
+        },
       });
     return true;
   } catch {
@@ -237,7 +261,13 @@ export async function ensureFoodIconCached(
     }
   }
 
-  if (opts?.allowSearchFallback) {
+  // Phase 14 WS4 source preference: for generic staples (banana, egg, chicken breast, etc.)
+  // prefer FatSecret generic images (attrUrl above) or our clean curated generic illustration
+  // over hand-held OFF name-search photos.
+  if (
+    opts?.allowSearchFallback &&
+    !(isGenericFood(food.name, food.brand) && matchCuratedGenericIcon(food.name, food.brand, food.attributes))
+  ) {
     const hit = await fetchOffImageBySearch(food.name, food.brand, ua, fetchImpl);
     if (hit) {
       const ok = await cacheFoodPhotoFromUrl(db, food.id, hit.url, ua, fetchImpl);

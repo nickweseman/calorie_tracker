@@ -1,3 +1,6 @@
+import { existsSync, readdirSync, readFileSync, statfsSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   activityLevelSchema,
   ageFrom,
@@ -20,7 +23,7 @@ import {
   weightEntryResponse,
   withDefaultKinds,
 } from '@eats/shared';
-import { and, asc, between, desc, eq } from 'drizzle-orm';
+import { and, asc, between, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -480,4 +483,113 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return { ok: true };
     },
   );
+
+  /** System & ops health snapshot for Settings -> System status (Phase 14 WS7). */
+  r.get('/ops/status', async (req) => {
+    const user = await requireUser(req);
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+
+    let dbOk = false;
+    try {
+      await db.execute(sql`select 1`);
+      dbOk = true;
+    } catch {
+      dbOk = false;
+    }
+
+    const [latestScale] = await db
+      .select({ measuredAt: weights.measuredAt, weightKg: weights.weightKg })
+      .from(weights)
+      .where(and(eq(weights.userId, user.id), eq(weights.origin, 'scale')))
+      .orderBy(desc(weights.measuredAt))
+      .limit(1);
+
+    let lastBackup: { filename: string; ageHours: number; sizeKb: number } | null = null;
+    try {
+      const backupsDir = resolve(repoRoot, 'backups');
+      if (existsSync(backupsDir)) {
+        const dumps = readdirSync(backupsDir)
+          .filter((f) => f.endsWith('.dump'))
+          .map((f) => {
+            const st = statSync(resolve(backupsDir, f));
+            return { filename: f, mtimeMs: st.mtimeMs, size: st.size };
+          })
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        if (dumps[0]) {
+          lastBackup = {
+            filename: dumps[0].filename,
+            ageHours: Math.round(((Date.now() - dumps[0].mtimeMs) / 3_600_000) * 10) / 10,
+            sizeKb: Math.round(dumps[0].size / 1024),
+          };
+        }
+      }
+    } catch {
+      // ignore fs errors
+    }
+
+    let listenerHeartbeat: {
+      updatedAt: string;
+      ageMinutes: number;
+      status: string;
+      lastError: string | null;
+    } | null = null;
+    try {
+      const hbPath = resolve(repoRoot, 'captures', 'scale-heartbeat.json');
+      if (existsSync(hbPath)) {
+        const parsed = JSON.parse(readFileSync(hbPath, 'utf8')) as {
+          updatedAt?: string;
+          status?: string;
+          lastError?: string;
+        };
+        const ts = parsed.updatedAt ? Date.parse(parsed.updatedAt) : statSync(hbPath).mtimeMs;
+        listenerHeartbeat = {
+          updatedAt: parsed.updatedAt ?? new Date(ts).toISOString(),
+          ageMinutes: Math.max(0, Math.round((Date.now() - ts) / 60_000)),
+          status: parsed.status ?? 'ok',
+          lastError: parsed.lastError ?? null,
+        };
+      }
+    } catch {
+      // ignore parse errors
+    }
+
+    let diskFreeGb: number | null = null;
+    try {
+      const sf = statfsSync(repoRoot);
+      diskFreeGb = Math.round(((sf.bavail * sf.bsize) / (1024 ** 3)) * 10) / 10;
+    } catch {
+      diskFreeGb = null;
+    }
+
+    const fsStatus = deps.fatsecret ? deps.fatsecret.status() : null;
+    const ipBlocked = Boolean(fsStatus?.lastError && /21|invalid ip/i.test(fsStatus.lastError));
+
+    return {
+      serverVersion: process.env.npm_package_version ?? '1.0.0',
+      uptimeSec: Math.round(process.uptime()),
+      dbOk,
+      fatsecret: fsStatus
+        ? {
+            edition: fsStatus.edition,
+            ipBlocked,
+            lastError: fsStatus.lastError,
+          }
+        : { edition: 'disabled', ipBlocked: false, lastError: null },
+      usdaConfigured: Boolean(deps.usda),
+      labelReader: {
+        enabled: Boolean(deps.labelReader),
+        provider: deps.labelReader?.provider ?? null,
+      },
+      lastBackup,
+      lastScaleReading: latestScale
+        ? {
+            measuredAt: latestScale.measuredAt.toISOString(),
+            ageHours:
+              Math.round(((Date.now() - latestScale.measuredAt.getTime()) / 3_600_000) * 10) / 10,
+          }
+        : null,
+      listenerHeartbeat,
+      diskFreeGb,
+    };
+  });
 };

@@ -71,8 +71,11 @@ const SORTS: {
 ];
 
 /** Every word of the query somewhere in the name or brand, as on Add. */
-const matches = (f: { name: string; brand: string | null }, words: string[]) => {
-  const hay = `${f.name} ${f.brand ?? ''}`.toLowerCase();
+const matches = (
+  f: { name: string; originalName?: string | null; brand: string | null },
+  words: string[],
+) => {
+  const hay = `${f.name} ${f.originalName ?? ''} ${f.brand ?? ''}`.toLowerCase();
   return words.every((w) => hay.includes(w.toLowerCase()));
 };
 
@@ -266,11 +269,16 @@ export function Foods() {
 
   return (
     <>
-      <div className="mb-1 flex items-center justify-between gap-3">
+      <div className="mb-1 flex items-center justify-between gap-2">
         <h1 className="text-ink text-lg font-medium">Your foods</h1>
-        <Button variant="ghost" onClick={() => navigate('/foods/new?from=foods')}>
-          New food
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" onClick={() => navigate('/curation')}>
+            Polish
+          </Button>
+          <Button variant="ghost" onClick={() => navigate('/foods/new?from=foods')}>
+            New food
+          </Button>
+        </div>
       </div>
       <p className="text-muted mb-4 text-[13px]">
         Tap one of yours to edit it. Public foods (FatSecret, USDA, Open Food Facts) can

@@ -12,6 +12,7 @@ import type {
   CreateLogBody,
   CreateMealSlotBody,
   CreateSavedMealBody,
+  CurationQueueResponse,
   DayNoteResponse,
   DayResponse,
   DaySummaryResponse,
@@ -30,6 +31,7 @@ import type {
   HealthSyncStatusResponse,
   HistoryImportBody,
   HistoryImportResponse,
+  IconCandidatesResponse,
   LabelScanResponse,
   LogEntryResponse,
   LogMealBody,
@@ -42,15 +44,25 @@ import type {
   ProfileBody,
   QuickAddBody,
   ExternalSource,
+  RepeatYesterdayBody,
+  RepeatYesterdayResponse,
   SaveDefaultMealBody,
   SavedMealResponse,
   SuggestResponse,
+  UpdateFoodPrefsBody,
   UpdateMealSlotBody,
   UpsertBiometricBody,
   UpdateSavedMealBody,
   UserResponse,
+  UsualsResponse,
   WeightEntryResponse,
 } from '@eats/shared';
+import {
+  loadDaySnapshot,
+  loadSummarySnapshot,
+  saveDaySnapshot,
+  saveSummarySnapshot,
+} from './offlineSnapshot.ts';
 
 /** An API error carrying the server's message, which is written for humans. */
 export class ApiError extends Error {
@@ -116,26 +128,24 @@ async function request<T>(
   timeoutMs = TIMEOUT_MS,
 ): Promise<T> {
   let res: Response;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal =
+    init.signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : init.signal ?? timeoutSignal;
   try {
     res = await fetch(`/api${path}`, {
       ...init,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
       credentials: 'same-origin',
-      // /api/* never legitimately returns a 3xx redirect. Using 'manual' lets us
-      // distinguish an expired Cloudflare Access session (opaqueredirect) from a
-      // real network failure instead of failing with a generic CORS TypeError.
       redirect: 'manual',
-      // Only declare a JSON body when there is one. Sending the header with an
-      // empty body makes Fastify reject the request outright, which silently
-      // broke every bodyless call -- deleting a log entry, and signing out.
       headers:
         init.body === undefined || init.body instanceof FormData
           ? init.headers
           : { 'content-type': 'application/json', ...init.headers },
     });
   } catch (err) {
-    // A timeout and a refused connection are different problems and deserve
-    // different sentences: one is the server, the other is probably you.
+    if (init.signal?.aborted) throw err;
     const timedOut = err instanceof DOMException && err.name === 'TimeoutError';
     throw new ApiError(
       timedOut
@@ -222,9 +232,35 @@ export const api = {
   }) => send<UserResponse>('POST', '/auth/register', body),
   logout: () => send<{ ok: boolean }>('POST', '/auth/logout'),
 
-  day: (date: string) => get<DayResponse>(`/log?date=${date}`),
-  summary: (from: string, to: string) =>
-    get<DaySummaryResponse[]>(`/log/summary?from=${from}&to=${to}`),
+  day: async (date: string, signal?: AbortSignal) => {
+    try {
+      const data = await get<DayResponse>(`/log?date=${date}`, signal);
+      saveDaySnapshot(date, data);
+      return data;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0 && !err.isTimeout) {
+        const snap = loadDaySnapshot(date);
+        if (snap) return snap;
+      }
+      throw err;
+    }
+  },
+  summary: async (from: string, to: string, signal?: AbortSignal) => {
+    try {
+      const data = await get<DaySummaryResponse[]>(
+        `/log/summary?from=${from}&to=${to}`,
+        signal,
+      );
+      saveSummarySnapshot(from, to, data);
+      return data;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0 && !err.isTimeout) {
+        const snap = loadSummarySnapshot(from, to);
+        if (snap) return snap;
+      }
+      throw err;
+    }
+  },
   addEntry: (body: CreateLogBody) => sendIdempotent<LogEntryResponse>('POST', '/log', body),
   addEntries: (body: CreateLogBatchBody) =>
     sendIdempotent<LogEntryResponse[]>('POST', '/log/batch', body),
@@ -252,6 +288,8 @@ export const api = {
     sendIdempotent<{ ok: boolean }>('POST', '/log/confirm-slot', body),
   copyLog: (body: CopyLogBody) =>
     sendIdempotent<{ copied: number; days: number }>('POST', '/log/copy', body),
+  repeatYesterday: (body: RepeatYesterdayBody) =>
+    sendIdempotent<RepeatYesterdayResponse>('POST', '/log/repeat-yesterday', body),
   overrideDefault: (body: DefaultOverrideBody) =>
     send<{ ok: boolean }>('POST', '/log/defaults/override', body),
   materializeDefaultItem: (body: MaterializeDefaultItemBody) =>
@@ -290,6 +328,14 @@ export const api = {
     get<FoodSearchResponse>(`/foods/search?q=${encodeURIComponent(q)}&part=${part}`),
   recentFoods: (slotId?: string) =>
     get<FoodResponse[]>(`/foods/recent${slotId ? `?slotId=${slotId}` : ''}`),
+  usuals: () => get<UsualsResponse>('/foods/usuals'),
+  reorderPinnedFoods: (foodIds: string[]) =>
+    send<{ ok: true }>('PUT', '/foods/pinned/reorder', { foodIds }),
+  curationQueue: () => get<CurationQueueResponse>('/foods/curation-queue'),
+  iconCandidates: (id: string) =>
+    get<IconCandidatesResponse>(`/foods/${id}/icon-candidates`),
+  updateFoodPrefs: (id: string, body: UpdateFoodPrefsBody) =>
+    send<FoodResponse>('PATCH', `/foods/${id}/prefs`, body),
   suggest: (slotId: string, date: string, withIds: string[] = []) =>
     get<SuggestResponse>(
       `/foods/suggest?slotId=${slotId}&date=${date}` +
@@ -444,6 +490,24 @@ export const api = {
   deleteWeightById: (id: string) => send<{ ok: boolean }>('DELETE', `/weights/id/${id}`),
 
   healthSyncStatus: () => get<HealthSyncStatusResponse>('/health-sync/status'),
+  opsStatus: () =>
+    get<{
+      serverVersion: string;
+      uptimeSec: number;
+      dbOk: boolean;
+      fatsecret: { edition: string; ipBlocked: boolean; lastError: string | null };
+      usdaConfigured: boolean;
+      labelReader: { enabled: boolean; provider: string | null };
+      lastBackup: { filename: string; ageHours: number; sizeKb: number } | null;
+      lastScaleReading: { measuredAt: string; ageHours: number } | null;
+      listenerHeartbeat: {
+        updatedAt: string;
+        ageMinutes: number;
+        status: string;
+        lastError: string | null;
+      } | null;
+      diskFreeGb: number | null;
+    }>('/ops/status'),
   healthMetrics: (from: string, to: string) =>
     get<HealthMetricEntryResponse[]>(`/health-sync/metrics?from=${from}&to=${to}`),
   healthExport: (date?: string) =>

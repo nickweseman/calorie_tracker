@@ -1,4 +1,5 @@
 import {
+  addDays,
   confirmSlotBody,
   copyLogBody,
   createLogBatchBody,
@@ -16,6 +17,8 @@ import {
   materializeDefaultItemBody,
   quickAddBody,
   rangeQuery,
+  repeatYesterdayBody,
+  repeatYesterdayResponse,
   setDayNoteBody,
   toDateKey,
   updateLogBody,
@@ -26,7 +29,9 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import { foods, logEntries, mealSlots } from '../db/schema.ts';
+import { isStale } from '../lib/foods.ts';
 import { withIdempotency } from '../lib/idempotency.ts';
+import { openExternal } from '../lib/sources.ts';
 import {
   deleteEntry,
   MAX_SUMMARY_DAYS,
@@ -147,6 +152,47 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           })
           .returning();
         if (!row) throw new Error('log insert returned no row');
+
+        // Async stale-food refresh (Phase 14 WS8): never blocks logging; if a
+        // cached external food is >30 days old, refresh in the background and
+        // log/surface a notice if label macros shifted >10%.
+        if (
+          process.env.NODE_ENV !== 'test' &&
+          (food.source === 'fatsecret' || food.source === 'usda') &&
+          food.sourceId &&
+          isStale(food.offFetchedAt)
+        ) {
+          const oldKcal = food.kcal100g;
+          const oldPro = food.protein100g;
+          void openExternal(
+            db,
+            { off: deps.off, usda: deps.usda, fatsecret: deps.fatsecret },
+            food.source,
+            food.sourceId,
+            'web',
+          )
+            .then((refreshed) => {
+              if (!refreshed) return;
+              const kcalShift =
+                oldKcal > 0 ? Math.abs(refreshed.kcal100g - oldKcal) / oldKcal : 0;
+              const proShift =
+                oldPro > 0 ? Math.abs(refreshed.protein100g - oldPro) / oldPro : 0;
+              if (kcalShift > 0.1 || proShift > 0.1) {
+                req.log.info(
+                  {
+                    foodId: food.id,
+                    name: food.name,
+                    oldKcal,
+                    newKcal: refreshed.kcal100g,
+                    oldPro,
+                    newPro: refreshed.protein100g,
+                  },
+                  'stale external food macros shifted >10% on background refresh',
+                );
+              }
+            })
+            .catch(() => {});
+        }
 
         return { body: toEntryResponse(row, food, slot) };
       });
@@ -372,6 +418,80 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return withIdempotency(db, user.id, req, reply, async () => ({
         body: await copyLogEntries(db, user.id, req.body),
       }));
+    },
+  );
+
+  /** Copy yesterday's same meal slot in one tap, returning created entryIds for undo (Phase 14 WS2). */
+  r.post(
+    '/repeat-yesterday',
+    {
+      schema: {
+        body: repeatYesterdayBody,
+        response: {
+          200: repeatYesterdayResponse,
+          404: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      return withIdempotency(db, user.id, req, reply, async () => {
+        const { date, slotId } = req.body;
+        const fromDate = addDays(date, -1);
+        const [slot] = await db
+          .select()
+          .from(mealSlots)
+          .where(and(eq(mealSlots.id, slotId), eq(mealSlots.userId, user.id)))
+          .limit(1);
+        if (!slot) return { status: 404, body: { error: 'No such meal slot.' } as never };
+
+        const prevDay = await resolveDay(db, user.id, fromDate);
+        const prevSlot = prevDay.slots.find((s) => s.id === slotId);
+        // Copy real logged items (skip virtual defaults if target day already has the default active).
+        const curDay = await resolveDay(db, user.id, date);
+        const curSlot = curDay.slots.find((s) => s.id === slotId);
+        const skipVirtualDefaults = curSlot?.defaultState === 'active';
+        const sourceEntries = (prevSlot?.entries ?? []).filter(
+          (e) => !(skipVirtualDefaults && e.fromDefault),
+        );
+        if (sourceEntries.length === 0) {
+          return { body: { copied: 0, entryIds: [], fromDate } };
+        }
+
+        const foodIds = [...new Set(sourceEntries.map((e) => e.food.id))];
+        const foodRows = await db.select().from(foods).where(inArray(foods.id, foodIds));
+        const foodById = new Map(foodRows.map((f) => [f.id, f]));
+        const today = toDateKey();
+        const status = date > today ? ('planned' as const) : ('eaten' as const);
+        const eatenAt = new Date();
+
+        const insertedIds: string[] = [];
+        await db.transaction(async (tx) => {
+          for (const src of sourceEntries) {
+            const food = foodById.get(src.food.id);
+            if (!food) continue;
+            const [row] = await tx
+              .insert(logEntries)
+              .values({
+                userId: user.id,
+                foodId: food.id,
+                slotId: slot.id,
+                status,
+                loggedOn: date,
+                eatenAt,
+                grams: src.grams,
+                gramsEstimated: src.gramsEstimated,
+                note: src.note ?? null,
+                origin: 'web',
+                ...snapshotFor(food, src.grams),
+              })
+              .returning({ id: logEntries.id });
+            if (row) insertedIds.push(row.id);
+          }
+        });
+
+        return { body: { copied: insertedIds.length, entryIds: insertedIds, fromDate } };
+      });
     },
   );
 

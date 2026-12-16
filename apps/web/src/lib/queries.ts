@@ -41,6 +41,9 @@ export const keys = {
     ['meal-slots', includeArchived ? 'all' : 'active'] as const,
   defaultMeals: (date?: string) => ['default-meals', date ?? 'today'] as const,
   savedMeals: ['saved-meals'] as const,
+  usuals: ['recent', 'usuals'] as const,
+  curationQueue: ['foods', 'curation-queue'] as const,
+  iconCandidates: (id: string) => ['foods', 'icon-candidates', id] as const,
   recent: (slotId?: string) => ['recent', slotId ?? 'any'] as const,
   // Under 'recent' so that logging anything refreshes it along with recents.
   suggest: (slotId: string, date: string, withIds: string[] = []) =>
@@ -87,7 +90,7 @@ export function useDay(date: string) {
   );
   return useQuery({
     queryKey: keys.day(date),
-    queryFn: () => api.day(date),
+    queryFn: ({ signal }) => api.day(date, signal),
     select,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
@@ -117,6 +120,12 @@ export const useRecentFoods = (slotId?: string) =>
   useQuery({
     queryKey: keys.recent(slotId),
     queryFn: () => api.recentFoods(slotId),
+  });
+
+export const useUsuals = () =>
+  useQuery({
+    queryKey: keys.usuals,
+    queryFn: api.usuals,
   });
 
 /**
@@ -168,7 +177,7 @@ export function useAdaptiveExpenditure(today: string): AdaptiveExpenditureResult
   const staticKcal = useMaintenance();
   const summary = useQuery({
     queryKey: keys.summary(from, today),
-    queryFn: () => api.summary(from, today),
+    queryFn: ({ signal }) => api.summary(from, today, signal),
     staleTime: 5 * 60_000,
   });
   const weights = useQuery({

@@ -47,13 +47,22 @@ const newId = (): string =>
  * cleared site data); this is a convenience, so any failure just means
  * starting empty.
  */
-const storageKey = (date: string) => `eats.weighin.${date}`;
+const storageKey = (date: string, slotId?: string) =>
+  `eats.weighin.${date}.${slotId ?? 'default'}`;
+const PLATE_EXPIRY_MS = 4 * 60 * 60 * 1000;
 
-function load(date: string): State {
+function load(date: string, slotId?: string): State {
   try {
-    const raw = localStorage.getItem(storageKey(date));
+    const raw = localStorage.getItem(storageKey(date, slotId));
     if (!raw) return EMPTY;
-    const saved = JSON.parse(raw) as Partial<State>;
+    const saved = JSON.parse(raw) as Partial<State> & { savedAt?: number };
+    if (
+      typeof saved.savedAt === 'number' &&
+      Date.now() - saved.savedAt > PLATE_EXPIRY_MS
+    ) {
+      localStorage.removeItem(storageKey(date, slotId));
+      return EMPTY;
+    }
     return {
       ...EMPTY,
       text: typeof saved.text === 'string' ? saved.text : '',
@@ -64,14 +73,14 @@ function load(date: string): State {
   }
 }
 
-function save(date: string, state: State) {
+function save(date: string, slotId: string | undefined, state: State) {
   try {
     if (!state.text && state.slots.length === 0)
-      localStorage.removeItem(storageKey(date));
+      localStorage.removeItem(storageKey(date, slotId));
     else
       localStorage.setItem(
-        storageKey(date),
-        JSON.stringify({ text: state.text, slots: state.slots }),
+        storageKey(date, slotId),
+        JSON.stringify({ text: state.text, slots: state.slots, savedAt: Date.now() }),
       );
   } catch {
     // Unsaved is fine; see load().
@@ -95,35 +104,29 @@ function committed(s: State): State {
   return { ...s, text: '', slots: [...s.slots, ...toSlots([g])] };
 }
 
-export function useWeighIn(date: string) {
-  const [state, setState] = useState<State>(() => load(date));
-  // Handlers read and write through this, so two actions in one event (commit
-  // the typed weight, then take it for a food) see each other's result rather
-  // than the render they were both created in.
+export function useWeighIn(date: string, slotId?: string) {
+  const [state, setState] = useState<State>(() => load(date, slotId));
   const ref = useRef(state);
-  // Which day the weights in `ref` belong to, and so which key they are
-  // saved under.
+  const forKey = useRef(`${date}|${slotId ?? ''}`);
   const forDate = useRef(date);
+  const forSlot = useRef(slotId);
 
-  /**
-   * Every change is saved as it is made, not from an effect after the next
-   * render: a change that also closes or leaves the screen would otherwise
-   * be unmounted before its save ran.
-   */
   const apply = (next: State) => {
     ref.current = next;
-    save(forDate.current, next);
+    save(forDate.current, forSlot.current, next);
     setState(next);
   };
 
-  // A different day is a different set of weights.
   useEffect(() => {
-    if (forDate.current === date) return;
+    const nextKey = `${date}|${slotId ?? ''}`;
+    if (forKey.current === nextKey) return;
+    forKey.current = nextKey;
     forDate.current = date;
-    const loaded = load(date);
+    forSlot.current = slotId;
+    const loaded = load(date, slotId);
     ref.current = loaded;
     setState(loaded);
-  }, [date]);
+  }, [date, slotId]);
 
   return {
     text: state.text,

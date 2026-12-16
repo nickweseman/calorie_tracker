@@ -3,6 +3,7 @@ import {
   barcodeLookupResponse,
   barcodeScanItem,
   companionsQuery,
+  curationQueueResponse,
   myFoodResponse,
   createFoodBody,
   errorResponse,
@@ -13,6 +14,7 @@ import {
   foodSearchQuery,
   duplicateGroupResponse,
   foodSearchResponse,
+  iconCandidatesResponse,
   labelScanBody,
   labelScanResponse,
   mealPhotoScanBody,
@@ -22,9 +24,12 @@ import {
   openExternalBody,
   bulkFoodsBody,
   bulkFoodsResponse,
+  reorderPinnedFoodsBody,
   suggestQuery,
   suggestResponse,
   updateFoodBody,
+  updateFoodPrefsBody,
+  usualsResponse,
 } from '@eats/shared';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
@@ -79,6 +84,16 @@ import {
   MealPhotoReadError,
   MealPhotoUnavailableError,
 } from '../lib/meal-photo.ts';
+import {
+  applyFoodPref,
+  foodPrefsMap,
+  getCurationQueue,
+  getIconCandidates,
+  getUsualsAndPinned,
+  reorderPinnedFoods,
+  updateFoodPrefs,
+} from '../lib/curation.ts';
+import { cacheFoodPhotoFromUrl } from '../lib/icons.ts';
 import { lookupBarcode, openExternal, searchExternal } from '../lib/sources.ts';
 
 const barcodeParam = z.object({ code: z.string().regex(/^\d{6,14}$/) });
@@ -240,18 +255,34 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
   r.get(
     '/mine',
-    { schema: { response: { 200: z.array(myFoodResponse), 304: z.null() } } },
+    {
+      schema: {
+        querystring: z.object({
+          limit: z.coerce.number().int().min(1).max(2000).optional(),
+          offset: z.coerce.number().int().min(0).optional(),
+        }),
+        response: { 200: z.array(myFoodResponse), 304: z.null() },
+      },
+    },
     async (req, reply) => {
       const user = await requireUser(req);
       const list = await myFoods(db, user.id);
+      const offset = req.query.offset ?? 0;
+      const page =
+        req.query.limit !== undefined
+          ? list.slice(offset, offset + req.query.limit)
+          : offset > 0
+            ? list.slice(offset)
+            : list;
       // Lightweight ETag revalidation (Phase 13 WS10) so warm polls return 304.
-      const sig = `${list.length}:${list.reduce((a, f) => a + f.entries, 0)}:${list.filter((f) => f.hasPhoto).length}`;
+      const sig = `${list.length}:${offset}:${page.length}:${list.reduce((a, f) => a + f.entries, 0)}:${list.filter((f) => f.hasPhoto).length}`;
       const etag = `W/"mine-${sig}"`;
       if (req.headers['if-none-match'] === etag) {
         return reply.status(304).send(null);
       }
       reply.header('ETag', etag);
-      return list;
+      reply.header('X-Total-Count', String(list.length));
+      return page;
     },
   );
 
@@ -618,6 +649,104 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
   );
 
+  /** Pinned staples + frequency-ranked usuals + strictly-last-logged recents (Phase 14 WS2). */
+  r.get(
+    '/usuals',
+    { schema: { response: { 200: usualsResponse } } },
+    async (req) => {
+      const user = await requireUser(req);
+      return getUsualsAndPinned(db, user.id);
+    },
+  );
+
+  /** Save drag-and-drop order of pinned staples (Phase 14 WS2). */
+  r.put(
+    '/pinned/reorder',
+    {
+      schema: {
+        body: reorderPinnedFoodsBody,
+        response: { 200: z.object({ ok: z.literal(true) }) },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      await reorderPinnedFoods(db, user.id, req.body.foodIds);
+      return { ok: true as const };
+    },
+  );
+
+  /** Uncapped frequency-ranked curation queue with resumable progress (Phase 14 WS3). */
+  r.get(
+    '/curation-queue',
+    { schema: { response: { 200: curationQueueResponse } } },
+    async (req) => {
+      const user = await requireUser(req);
+      return getCurationQueue(db, user.id);
+    },
+  );
+
+  /** Gather all icon candidates for a food (Phase 14 WS3). */
+  r.get(
+    '/:id/icon-candidates',
+    {
+      schema: {
+        params: idParam,
+        response: { 200: iconCandidatesResponse, 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const result = await getIconCandidates(db, user.id, req.params.id);
+      if (!result) return reply.status(404).send({ error: 'No such food.' });
+      return result;
+    },
+  );
+
+  /** Update per-user display name, pin state, icon override, and/or curation flag (Phase 14 WS2 & WS3). */
+  r.patch(
+    '/:id/prefs',
+    {
+      schema: {
+        params: idParam,
+        body: updateFoodPrefsBody,
+        response: { 200: foodResponse, 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      let effectiveOverride = req.body.iconOverride;
+      // When the user picks a remote candidate URL, cache it locally into food_photos
+      // with isManual=true so it loads fast, works offline, and survives refresh.
+      if (effectiveOverride && effectiveOverride.startsWith('url:')) {
+        const remoteUrl = effectiveOverride.slice(4);
+        const cached = await cacheFoodPhotoFromUrl(
+          db,
+          req.params.id,
+          remoteUrl,
+          'BodyTracker/1.0',
+          fetch,
+          { manual: true },
+        );
+        if (cached) effectiveOverride = 'photo';
+      }
+      const updated = await updateFoodPrefs(db, user.id, req.params.id, {
+        ...req.body,
+        ...(effectiveOverride !== undefined ? { iconOverride: effectiveOverride } : {}),
+      });
+      if (!updated) return reply.status(404).send({ error: 'No such food.' });
+
+      const [row] = await db
+        .select()
+        .from(foods)
+        .where(eq(foods.id, req.params.id))
+        .limit(1);
+      if (!row) return reply.status(404).send({ error: 'No such food.' });
+      const [hydrated] = await forPicking(db, user.id, [row]);
+      const codes = await barcodesOf(db, user.id, row.id, row.barcode);
+      return { ...hydrated!, barcodes: codes };
+    },
+  );
+
   r.get(
     '/:id',
     {
@@ -635,11 +764,20 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .limit(1);
       if (!row) return reply.status(404).send({ error: 'No such food.' });
 
-      const [servings, codes] = await Promise.all([
+      const [servings, codes, prefs, photoRow] = await Promise.all([
         db.select().from(foodServings).where(eq(foodServings.foodId, row.id)),
         barcodesOf(db, user.id, row.id, row.barcode),
+        foodPrefsMap(db, user.id, [row.id]),
+        db
+          .select({ foodId: foodPhotos.foodId })
+          .from(foodPhotos)
+          .where(eq(foodPhotos.foodId, row.id))
+          .limit(1),
       ]);
-      return toFoodResponse(row, servings, codes);
+      return applyFoodPref(
+        { ...toFoodResponse(row, servings, codes), hasPhoto: photoRow.length > 0 },
+        prefs.get(row.id),
+      );
     },
   );
 
@@ -783,7 +921,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       },
     },
     async (req, reply) => {
-      await requireUser(req);
+      const user = await requireUser(req);
       const [food] = await db
         .select({ id: foods.id })
         .from(foods)
@@ -804,11 +942,12 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       }
       await db
         .insert(foodPhotos)
-        .values({ foodId: food.id, mime, dataBase64, updatedAt: new Date() })
+        .values({ foodId: food.id, mime, dataBase64, isManual: true, updatedAt: new Date() })
         .onConflictDoUpdate({
           target: foodPhotos.foodId,
-          set: { mime, dataBase64, updatedAt: new Date() },
+          set: { mime, dataBase64, isManual: true, updatedAt: new Date() },
         });
+      await updateFoodPrefs(db, user.id, food.id, { iconOverride: 'photo' });
       return { ok: true as const };
     },
   );

@@ -129,11 +129,45 @@ export function AppleHealthCard() {
     setDoneResult(null);
     setPreview(null);
     try {
-      const raw = await file.text();
-      const isXml =
-        file.name.toLowerCase().endsWith('.xml') ||
-        raw.trimStart().startsWith('<');
-      const content = isXml ? filterAppleHealthXml(raw) : raw;
+      const looksXml = file.name.toLowerCase().endsWith('.xml');
+      let content: string;
+      if (looksXml && typeof file.stream === 'function') {
+        // Stream potentially 100+ MB Apple Health export.xml chunk-by-chunk so
+        // phone memory never spikes (Phase 14 WS8).
+        const reader = file.stream().getReader();
+        const decoder = new TextDecoder('utf-8');
+        let leftover = '';
+        const kept: string[] = [];
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const chunk = leftover + decoder.decode(value, { stream: true });
+          const lines = chunk.split(/\r?\n/);
+          leftover = lines.pop() ?? '';
+          for (const line of lines) {
+            if (
+              line.includes('HKQuantityTypeIdentifierBodyMass') ||
+              line.includes('HKQuantityTypeIdentifierBodyFatPercentage') ||
+              line.includes('HKQuantityTypeIdentifierBodyMassIndex')
+            ) {
+              kept.push(line);
+            }
+          }
+        }
+        if (
+          leftover &&
+          (leftover.includes('HKQuantityTypeIdentifierBodyMass') ||
+            leftover.includes('HKQuantityTypeIdentifierBodyFatPercentage') ||
+            leftover.includes('HKQuantityTypeIdentifierBodyMassIndex'))
+        ) {
+          kept.push(leftover);
+        }
+        content = `<HealthData>\n${kept.join('\n')}\n</HealthData>`;
+      } else {
+        const raw = await file.text();
+        const isXml = raw.trimStart().startsWith('<');
+        content = isXml ? filterAppleHealthXml(raw) : raw;
+      }
       setPendingFile({ name: file.name, content });
       dryRunMut.mutate(content);
     } catch {

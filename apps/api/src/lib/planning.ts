@@ -51,6 +51,7 @@ import {
   toEntryResponse,
 } from './log.ts';
 import { foodPhotoSet } from './foods.ts';
+import { foodPrefsMap } from './curation.ts';
 
 export type SlotRow = typeof mealSlots.$inferSelect;
 type DefaultMealRow = typeof defaultMeals.$inferSelect;
@@ -445,7 +446,24 @@ export async function resolveDay(
       ...[...defaultsBySlot.values()].flatMap((d) => d.items.map((i) => i.food.id)),
     ]),
   ];
-  const photoIds = await foodPhotoSet(db, dayFoodIds);
+  const [photoIds, prefsMap] = await Promise.all([
+    foodPhotoSet(db, dayFoodIds),
+    foodPrefsMap(db, userId, dayFoodIds),
+  ]);
+  const applyEntryPref = (entry: LogEntryResponse): LogEntryResponse => {
+    const pref = prefsMap.get(entry.food.id);
+    if (!pref) return entry;
+    const customName = pref.displayName?.trim() || null;
+    return {
+      ...entry,
+      food: {
+        ...entry.food,
+        name: customName ?? entry.food.name,
+        originalName: customName && customName !== entry.food.name ? entry.food.name : null,
+        iconOverride: pref.iconOverride ?? null,
+      },
+    };
+  };
 
   const slots: DaySlotResponse[] = [];
   const allEntries: LogEntryResponse[] = [];
@@ -475,14 +493,16 @@ export async function resolveDay(
         defaultState = 'active';
         for (const { item, food } of activeDefault.items) {
           entries.push(
-            defaultItemToEntry(
-              item,
-              food,
-              slot,
-              date,
-              virtualStatus,
-              activeDefault.meal.origin,
-              photoIds.has(food.id),
+            applyEntryPref(
+              defaultItemToEntry(
+                item,
+                food,
+                slot,
+                date,
+                virtualStatus,
+                activeDefault.meal.origin,
+                photoIds.has(food.id),
+              ),
             ),
           );
         }
@@ -490,7 +510,7 @@ export async function resolveDay(
     }
 
     for (const { entry, food } of real) {
-      entries.push(toEntryResponse(entry, food, slot, photoIds.has(food.id)));
+      entries.push(applyEntryPref(toEntryResponse(entry, food, slot, photoIds.has(food.id))));
     }
 
     slots.push({

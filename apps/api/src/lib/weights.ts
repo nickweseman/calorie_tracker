@@ -95,13 +95,12 @@ export function toWeightEntry(row: WeightRow, isCanonical?: boolean): WeightEntr
 /**
  * Pick the canonical weigh-in for each calendar day:
  *  1. Prefer authoritative origins (scale / web / assistant / api) over imported (apple_health / vesync).
- *  2. Within the winning tier, pick the EARLIEST measuredAt (first weigh-in of the day —
- *     morning weigh-in convention; evening/clothed weigh-ins stay in history without
- *     overwriting the morning reading).
+ *  2. Within the winning tier, pick the LOWEST weightKg of the day.
+ *  3. Tie-break among equal lowest readings: earliest measuredAt, then createdAt, then id.
  * Returned sorted ascending by measuredOn.
  */
 export function pickCanonicalWeights<
-  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt'>,
+  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt' | 'weightKg'>,
 >(rows: readonly T[]): T[] {
   const byDate = new Map<string, T>();
   for (const row of rows) {
@@ -116,13 +115,18 @@ export function pickCanonicalWeights<
       if (rowAuth) byDate.set(row.measuredOn, row);
       continue;
     }
-    const tDiff = row.measuredAt.getTime() - cur.measuredAt.getTime();
-    if (tDiff < 0) {
+    const wDiff = row.weightKg - cur.weightKg;
+    if (wDiff < 0) {
       byDate.set(row.measuredOn, row);
-    } else if (tDiff === 0) {
-      const cDiff = row.createdAt.getTime() - cur.createdAt.getTime();
-      if (cDiff < 0 || (cDiff === 0 && row.id < cur.id)) {
+    } else if (wDiff === 0) {
+      const tDiff = row.measuredAt.getTime() - cur.measuredAt.getTime();
+      if (tDiff < 0) {
         byDate.set(row.measuredOn, row);
+      } else if (tDiff === 0) {
+        const cDiff = row.createdAt.getTime() - cur.createdAt.getTime();
+        if (cDiff < 0 || (cDiff === 0 && row.id < cur.id)) {
+          byDate.set(row.measuredOn, row);
+        }
       }
     }
   }
@@ -130,7 +134,7 @@ export function pickCanonicalWeights<
 }
 
 export function canonicalWeightIds<
-  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt'>,
+  T extends Pick<WeightRow, 'id' | 'measuredOn' | 'measuredAt' | 'origin' | 'createdAt' | 'weightKg'>,
 >(rows: readonly T[]): Set<string> {
   return new Set(pickCanonicalWeights(rows).map((r) => r.id));
 }
@@ -138,7 +142,7 @@ export function canonicalWeightIds<
 /**
  * Append a body weight reading (stored in kg, returned in both lb and kg).
  * Multiple readings per day are preserved; charts and trends read the canonical
- * (earliest authoritative) reading per day.
+ * (lowest authoritative) reading per day.
  */
 export async function upsertWeight(
   db: Database,

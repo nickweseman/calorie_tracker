@@ -26,6 +26,33 @@ interface ContinuousHit {
 
 let sharedBeepCtx: AudioContext | null = null;
 const SOUND_PREF_KEY = 'bt.scanner.sound';
+const QUEUE_STORAGE_KEY = 'bt.scanner.queue';
+const SAME_CODE_COOLDOWN_MS = 5000;
+
+function loadPersistedQueue(): ContinuousHit[] {
+  if (typeof sessionStorage === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ContinuousHit[];
+    return Array.isArray(parsed)
+      ? parsed.filter((h) => h && typeof h.barcode === 'string' && h.state !== 'loading')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedQueue(items: ContinuousHit[]): void {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    const toSave = items.filter((h) => h.state !== 'loading');
+    if (toSave.length === 0) sessionStorage.removeItem(QUEUE_STORAGE_KEY);
+    else sessionStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(toSave.slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
 
 function readSoundPref(): boolean {
   try {
@@ -98,13 +125,23 @@ export function BarcodeScanner({
   const [error, setError] = useState<string | null>(null);
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
-  const [continuous, setContinuous] = useState(false);
+  const [queue, setQueue] = useState<ContinuousHit[]>(() =>
+    allowContinuous ? loadPersistedQueue() : [],
+  );
+  const [continuous, setContinuous] = useState(
+    () => allowContinuous && loadPersistedQueue().length > 0,
+  );
   const [soundOn, setSoundOn] = useState(readSoundPref);
-  const [queue, setQueue] = useState<ContinuousHit[]>([]);
   const [flash, setFlash] = useState(false);
+  const [alreadyScannedFlash, setAlreadyScannedFlash] = useState<string | null>(null);
+  const recentCodesRef = useRef<Map<string, number>>(new Map());
   const [manualCode, setManualCode] = useState('');
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (allowContinuous) savePersistedQueue(queue);
+  }, [allowContinuous, queue]);
 
   const history = useQuery({
     queryKey: keys.barcodeScans,
@@ -114,6 +151,17 @@ export function BarcodeScanner({
 
   const handleContinuousHit = useCallback(
     (code: string) => {
+      const now = Date.now();
+      const last = recentCodesRef.current.get(code);
+      if (last !== undefined && now - last < SAME_CODE_COOLDOWN_MS) {
+        setAlreadyScannedFlash(code);
+        window.setTimeout(
+          () => setAlreadyScannedFlash((cur) => (cur === code ? null : cur)),
+          1400,
+        );
+        return;
+      }
+      recentCodesRef.current.set(code, now);
       if (soundOn) beep();
       setFlash(true);
       window.setTimeout(() => setFlash(false), 260);
@@ -394,6 +442,12 @@ export function BarcodeScanner({
           </Button>
         </form>
 
+        {alreadyScannedFlash && (
+          <p className="bg-amber-500/15 text-ink rounded-xl px-3 py-1.5 text-center text-[12px] font-medium">
+            Already scanned ({alreadyScannedFlash})
+          </p>
+        )}
+
         {/* Continuous mode queue. */}
         {continuous && queue.length > 0 && (
           <div className="border-line space-y-2 border-t pt-3">
@@ -459,11 +513,13 @@ export function BarcodeScanner({
             {readyItems.length > 0 && onContinuousDone && (
               <Button
                 className="w-full"
-                onClick={() =>
+                onClick={() => {
+                  const usedIds = new Set(readyItems.map((h) => h.id));
+                  setQueue((prev) => prev.filter((h) => !usedIds.has(h.id)));
                   onContinuousDone(
                     readyItems.map((h) => ({ barcode: h.barcode, food: h.food })),
-                  )
-                }
+                  );
+                }}
               >
                 Use {readyItems.length}{' '}
                 {readyItems.length === 1 ? 'item' : 'items'}

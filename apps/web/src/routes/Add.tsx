@@ -1,4 +1,4 @@
-import { guessSlot, type SavedMealResponse } from '@eats/shared';
+import { addDays, guessSlot, type SavedMealResponse } from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -45,6 +45,24 @@ export function Add() {
   const [quickAdding, setQuickAdding] = useState(false);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [applyingFavorite, setApplyingFavorite] = useState<SavedMealResponse | null>(null);
+  const [lateNightDismissed, setLateNightDismissed] = useState(false);
+
+  const chicagoHour = (() => {
+    try {
+      const h = Number(
+        new Intl.DateTimeFormat('en-US', {
+          timeZone: 'America/Chicago',
+          hour: 'numeric',
+          hour12: false,
+        }).format(new Date()),
+      );
+      return Number.isFinite(h) ? h % 24 : 12;
+    } catch {
+      return 12;
+    }
+  })();
+  const showLateNightPrompt =
+    !lateNightDismissed && date === today && chicagoHour >= 0 && chicagoHour < 4;
   const savedMeals = useSavedMeals();
   const labelStatus = useQuery({
     queryKey: keys.labelStatus,
@@ -208,6 +226,30 @@ export function Add() {
             </button>
           </div>
         </div>
+        {showLateNightPrompt && (
+          <div className="bg-amber-500/12 border-amber-500/30 mt-1.5 flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[12px]">
+            <span className="text-ink">
+              After midnight — still logging for yesterday ({addDays(today, -1)})?
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDate(addDays(today, -1))}
+                className="text-accent font-semibold underline underline-offset-4"
+              >
+                Yesterday
+              </button>
+              <button
+                type="button"
+                onClick={() => setLateNightDismissed(true)}
+                aria-label="Dismiss"
+                className="text-faint px-1"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {date < today && (

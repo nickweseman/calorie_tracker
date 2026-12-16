@@ -35,6 +35,7 @@ import {
   AvoidAllergenBadge,
   FoodAttributesDetail,
 } from './FoodAttributes.tsx';
+import { FoodCurationEditor } from './FoodCurationEditor.tsx';
 import { FoodIcon } from './FoodIcon.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
 import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner, StepperField, selectInputContents } from './ui.tsx';
@@ -45,7 +46,7 @@ import {
   keys,
   useLogMutations,
   useProfile,
-  useRecentFoods,
+  useUsuals,
 } from '../lib/queries.ts';
 import { useWeighIn, type Slot } from '../lib/useWeighIn.ts';
 
@@ -105,7 +106,7 @@ export function FoodPicker({
     barcode?: string;
     conflicts?: BarcodeConflictItem[];
   } | null>(null);
-  const weighIn = useWeighIn(date);
+  const weighIn = useWeighIn(date, slot.id);
 
   // One-flow scan-to-log: after saving a newly created food from an unknown
   // barcode, open it straight into the amount sheet ready to log.
@@ -207,9 +208,51 @@ export function FoodPicker({
   const open = weighIn.slots.filter((s) => !s.food);
   const next = weighIn.tapped ?? open[0] ?? null;
 
-  // Strictly last-logged-first recents (Phase 13 WS1: no slot partitioning, no suggestions).
-  const recent = useRecentFoods();
-  const recentList = recent.data ?? [];
+  // Pinned staples + frequency-ranked usuals + strictly last-logged recents (Phase 14 WS2).
+  const usualsQuery = useUsuals();
+  const pinnedList = usualsQuery.data?.pinned ?? [];
+  const usualList = usualsQuery.data?.usuals ?? [];
+  const recentList = usualsQuery.data?.recents ?? [];
+  const [listMode, setListMode] = useState<'usuals' | 'recents'>('usuals');
+  const [reorderingPins, setReorderingPins] = useState(false);
+
+  const togglePin = useMutation({
+    mutationFn: (vars: { id: string; pinned: boolean }) =>
+      api.updateFoodPrefs(vars.id, { pinned: vars.pinned }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.usuals });
+      void qc.invalidateQueries({ queryKey: keys.myFoods });
+    },
+  });
+
+  const reorderPins = useMutation({
+    mutationFn: (foodIds: string[]) => api.reorderPinnedFoods(foodIds),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.usuals }),
+  });
+
+  const movePin = (idx: number, delta: number) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= pinnedList.length) return;
+    const ids = pinnedList.map((f) => f.id);
+    const [moved] = ids.splice(idx, 1);
+    ids.splice(nextIdx, 0, moved!);
+    reorderPins.mutate(ids);
+  };
+
+  const repeatYesterday = useMutation({
+    mutationFn: () => api.repeatYesterday({ date, slotId: slot.id }),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: keys.day(date) });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+      void qc.invalidateQueries({ queryKey: ['recent'] });
+      if (res.copied > 0) {
+        setLast({
+          label: `${res.copied} ${res.copied === 1 ? 'item' : 'items'} from yesterday`,
+          entryIds: res.entryIds,
+        });
+      }
+    },
+  });
 
   // Runs again on every repeat tap, because the token changes each time.
   useEffect(() => {
@@ -481,36 +524,175 @@ export function FoodPicker({
       onAddManually={manual}
     />
   ) : (
-    <section>
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="text-muted text-[13px] font-medium">Recent</h2>
+    <div className="space-y-4">
+      {/* Repeat yesterday one-tap action (Phase 14 WS2) */}
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          disabled={repeatYesterday.isPending}
+          onClick={() => repeatYesterday.mutate()}
+          className="border-line bg-card active:bg-raised text-ink inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium disabled:opacity-50"
+        >
+          <span aria-hidden>↺</span>
+          {repeatYesterday.isPending
+            ? 'Copying…'
+            : `Repeat yesterday’s ${slot.name}`}
+        </button>
         <button
           type="button"
           onClick={manual}
-          className="text-accent text-[12px] font-medium underline underline-offset-4"
+          className="text-accent shrink-0 text-[12px] font-medium underline underline-offset-4"
         >
           New food
         </button>
       </div>
-      {recent.isPending && <Spinner />}
-      {!recent.isPending && recentList.length === 0 && (
-        <Empty title="Nothing logged yet">
-          <p className="mb-3">Search, scan a barcode, or add a food yourself.</p>
-          <Button variant="ghost" onClick={manual}>
-            Add a new food
-          </Button>
-        </Empty>
+
+      {repeatYesterday.isSuccess && repeatYesterday.data.copied === 0 && (
+        <p className="text-faint text-[12px]">
+          Nothing to copy from yesterday&apos;s {slot.name}.
+        </p>
       )}
-      {recentList.length > 0 && (
-        <FoodList
-          foods={recentList}
-          onPick={choose}
-          onQuickLog={quickLog}
-          quickLogging={add.isPending}
-          avoidAllergens={profile.data?.avoidAllergens}
-        />
+
+      {/* Pinned staples grid (Phase 14 WS2) */}
+      {pinnedList.length > 0 && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-muted text-[13px] font-medium">Pinned staples</h2>
+            {pinnedList.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setReorderingPins((v) => !v)}
+                className="text-accent text-[12px] font-medium underline underline-offset-4"
+              >
+                {reorderingPins ? 'Done' : 'Reorder'}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {pinnedList.map((f, idx) => {
+              const preview = formatRowPreview(f);
+              return (
+                <div
+                  key={f.id}
+                  className="bg-card border-line relative flex items-center gap-2 rounded-2xl border p-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => choose(f)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <FoodIcon
+                      foodId={f.id}
+                      hasPhoto={f.hasPhoto}
+                      iconOverride={f.iconOverride}
+                      attributes={f.attributes}
+                      name={f.name}
+                      brand={f.brand}
+                      size="xs"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="text-ink line-clamp-2 block text-[12px] leading-tight font-medium">
+                        {f.name}
+                      </span>
+                      <span className="text-faint nums block truncate text-[11px]">
+                        {preview.label} · {preview.kcal}
+                      </span>
+                    </span>
+                  </button>
+                  {reorderingPins ? (
+                    <div className="flex shrink-0 flex-col gap-0.5">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || reorderPins.isPending}
+                        onClick={() => movePin(idx, -1)}
+                        aria-label={`Move ${f.name} earlier`}
+                        className="border-line text-muted grid size-6 place-items-center rounded border text-[11px] disabled:opacity-30"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === pinnedList.length - 1 || reorderPins.isPending}
+                        onClick={() => movePin(idx, 1)}
+                        aria-label={`Move ${f.name} later`}
+                        className="border-line text-muted grid size-6 place-items-center rounded border text-[11px] disabled:opacity-30"
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={add.isPending}
+                      onClick={() => quickLog(f)}
+                      aria-label={`Log ${preview.label} of ${f.name}`}
+                      className="bg-accent-soft text-accent active:bg-accent active:text-surface grid size-9 shrink-0 place-items-center rounded-full text-lg font-medium disabled:opacity-40"
+                    >
+                      +
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
-    </section>
+
+      {/* Frequency-ranked Usuals + strictly-last-logged Recents (Phase 14 WS2) */}
+      <section>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="bg-card border-line inline-flex rounded-full border p-0.5 text-[12px]">
+            <button
+              type="button"
+              onClick={() => setListMode('usuals')}
+              className={`min-h-8 rounded-full px-3 font-medium ${
+                listMode === 'usuals' ? 'bg-accent text-surface' : 'text-muted'
+              }`}
+            >
+              Usuals
+            </button>
+            <button
+              type="button"
+              onClick={() => setListMode('recents')}
+              className={`min-h-8 rounded-full px-3 font-medium ${
+                listMode === 'recents' ? 'bg-accent text-surface' : 'text-muted'
+              }`}
+            >
+              Recent
+            </button>
+          </div>
+          <span className="text-faint text-[11px]">
+            {listMode === 'usuals' ? 'Most logged first' : 'Last logged first'}
+          </span>
+        </div>
+
+        {usualsQuery.isPending && <Spinner />}
+        {!usualsQuery.isPending &&
+          (listMode === 'usuals' ? usualList : recentList).length === 0 && (
+            <Empty title="Nothing logged yet">
+              <p className="mb-3">Search, scan a barcode, or add a food yourself.</p>
+              <Button variant="ghost" onClick={manual}>
+                Add a new food
+              </Button>
+            </Empty>
+          )}
+        {(listMode === 'usuals' ? usualList : recentList).length > 0 && (
+          <FoodList
+            foods={listMode === 'usuals' ? usualList : recentList}
+            onPick={choose}
+            onQuickLog={quickLog}
+            onTogglePin={(f) =>
+              togglePin.mutate({
+                id: f.id,
+                pinned: f.pinnedOrder === null || f.pinnedOrder === undefined,
+              })
+            }
+            quickLogging={add.isPending}
+            avoidAllergens={profile.data?.avoidAllergens}
+          />
+        )}
+      </section>
+    </div>
   );
 
   return (
@@ -927,15 +1109,20 @@ function FoodList({
   foods,
   onPick,
   onQuickLog,
+  onTogglePin,
   quickLogging = false,
   avoidAllergens,
 }: {
   foods: FoodResponse[];
   onPick: (f: FoodResponse) => void;
   onQuickLog?: (f: FoodResponse) => void;
+  onTogglePin?: (f: FoodResponse) => void;
   quickLogging?: boolean;
   avoidAllergens?: readonly AllergenKey[] | undefined;
 }) {
+  const longPressTimer = useRef<number | null>(null);
+  const longPressFired = useRef(false);
+
   return (
     <ul className="divide-line divide-y">
       {foods.map((f) => {
@@ -945,12 +1132,39 @@ function FoodList({
           <li key={f.id} className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onPick(f)}
+              onPointerDown={() => {
+                if (!onTogglePin) return;
+                longPressFired.current = false;
+                longPressTimer.current = window.setTimeout(() => {
+                  longPressFired.current = true;
+                  onTogglePin(f);
+                }, 550);
+              }}
+              onPointerUp={() => {
+                if (longPressTimer.current) {
+                  window.clearTimeout(longPressTimer.current);
+                  longPressTimer.current = null;
+                }
+              }}
+              onPointerCancel={() => {
+                if (longPressTimer.current) {
+                  window.clearTimeout(longPressTimer.current);
+                  longPressTimer.current = null;
+                }
+              }}
+              onClick={() => {
+                if (longPressFired.current) {
+                  longPressFired.current = false;
+                  return;
+                }
+                onPick(f);
+              }}
               className={`${ROW} min-w-0 flex-1 gap-3`}
             >
               <FoodIcon
                 foodId={f.id}
                 hasPhoto={f.hasPhoto}
+                iconOverride={f.iconOverride}
                 attributes={f.attributes}
                 name={f.name}
                 brand={f.brand}
@@ -1034,6 +1248,21 @@ function QuantitySheet({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [reassigning, setReassigning] = useState(false);
+  const [curating, setCurating] = useState(false);
+
+  if (curating) {
+    return (
+      <Sheet title="Customize name & icon" onClose={() => setCurating(false)}>
+        <FoodCurationEditor
+          food={food}
+          onSaved={(updated) => {
+            setCurating(false);
+            onReassigned?.(updated);
+          }}
+        />
+      </Sheet>
+    );
+  }
   const pickConflict = useMutation({
     mutationFn: (altFood: FoodResponse) =>
       scannedBarcode
@@ -1136,6 +1365,38 @@ function QuantitySheet({
       onClose={handleClose}
     >
       <div className="space-y-4">
+        <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <FoodIcon
+              foodId={food.id}
+              hasPhoto={food.hasPhoto}
+              iconOverride={food.iconOverride}
+              attributes={food.attributes}
+              name={food.name}
+              brand={food.brand}
+              size="xs"
+            />
+            <div className="min-w-0">
+              {food.originalName && (
+                <p className="text-faint truncate text-[11px]">
+                  Original: {food.originalName}
+                </p>
+              )}
+              <p className="text-muted truncate text-[11px]">
+                {food.pinnedOrder !== null && food.pinnedOrder !== undefined
+                  ? '★ Pinned staple'
+                  : 'Tap Customize to rename, pin, or change icon'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCurating(true)}
+            className="text-accent shrink-0 font-medium underline underline-offset-4"
+          >
+            Customize
+          </button>
+        </div>
         {scannedBarcode && (
           <div className="bg-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px]">
             <span className="text-muted nums truncate">

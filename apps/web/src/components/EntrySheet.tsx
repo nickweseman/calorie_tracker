@@ -9,7 +9,7 @@ import {
   type LogEntryResponse,
 } from '@eats/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
@@ -66,6 +66,70 @@ export function EntrySheet({
   const { update, copy, materializeDefault } = useLogMutations(date);
   const qc = useQueryClient();
 
+  const [freshEntry, setFreshEntry] = useState<LogEntryResponse | null>(null);
+  const [staleConflict, setStaleConflict] = useState(false);
+  const [discardWarn, setDiscardWarn] = useState(false);
+
+  const initialGramsStr = String(
+    byServing ? round(entry.grams / 100, 2) : round(entry.grams),
+  );
+  const dirty =
+    grams !== initialGramsStr ||
+    guessed !== entry.gramsEstimated ||
+    slotId !== entry.slotId ||
+    status !== entry.status ||
+    loggedOn !== entry.loggedOn ||
+    time !== clockOf(entry.eatenAt) ||
+    note !== (entry.note ?? '');
+
+  useEffect(() => {
+    if (entry.fromDefault) return;
+    let cancelled = false;
+    api
+      .day(date)
+      .then((freshDay) => {
+        if (cancelled) return;
+        const match = freshDay.slots
+          .flatMap((s) => s.entries)
+          .find((e) => e.id === entry.id);
+        if (!match) return;
+        if (match.updatedAt && entry.updatedAt && match.updatedAt !== entry.updatedAt) {
+          setFreshEntry(match);
+          setStaleConflict(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [date, entry.id, entry.fromDefault, entry.updatedAt]);
+
+  const applyFreshEntry = () => {
+    if (!freshEntry) return;
+    setGrams(
+      String(
+        freshEntry.food.gramsUnknown
+          ? round(freshEntry.grams / 100, 2)
+          : round(freshEntry.grams),
+      ),
+    );
+    setGuessed(freshEntry.gramsEstimated);
+    setSlotId(freshEntry.slotId);
+    setStatus(freshEntry.status);
+    setLoggedOn(freshEntry.loggedOn);
+    setTime(clockOf(freshEntry.eatenAt));
+    setNote(freshEntry.note ?? '');
+    setStaleConflict(false);
+  };
+
+  const handleClose = () => {
+    if (dirty && !discardWarn) {
+      setDiscardWarn(true);
+      return;
+    }
+    onClose();
+  };
+
   const food = useQuery({
     queryKey: ['food', entry.food.id],
     queryFn: () => api.food(entry.food.id),
@@ -113,7 +177,7 @@ export function EntrySheet({
         loggedOn,
         eatenAt,
         note: note.trim() || null,
-        expectedUpdatedAt: entry.updatedAt,
+        expectedUpdatedAt: freshEntry?.updatedAt ?? entry.updatedAt,
       },
       { onSuccess: onClose },
     );
@@ -132,9 +196,44 @@ export function EntrySheet({
           <EstimatedMark show={entry.food.estimated} />
         </>
       }
-      onClose={onClose}
+      onClose={handleClose}
     >
       <div className="space-y-4">
+        {discardWarn && (
+          <div className="border-amber-500/40 bg-amber-500/10 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+            <span className="text-ink">Discard unsaved changes?</span>
+            <div className="flex shrink-0 gap-2">
+              <button
+                type="button"
+                onClick={() => setDiscardWarn(false)}
+                className="text-muted px-2 py-1 font-medium"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-danger px-2 py-1 font-semibold"
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+        {staleConflict && freshEntry && (
+          <div className="border-amber-500/40 bg-amber-500/10 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+            <span className="text-ink">
+              Updated elsewhere ({round(freshEntry.grams)} g · {freshEntry.status}).
+            </span>
+            <button
+              type="button"
+              onClick={applyFreshEntry}
+              className="text-accent shrink-0 font-semibold underline underline-offset-4"
+            >
+              Load latest
+            </button>
+          </div>
+        )}
         {entry.fromDefault && (
           <p className="bg-surface text-muted rounded-xl px-3 py-2 text-[12px]">
             From your default meal. Changes here apply to{' '}

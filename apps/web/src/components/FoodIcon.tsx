@@ -1,33 +1,41 @@
 import {
   foodThumbUrl,
+  getCuratedGenericIcon,
   inferFoodIconCategory,
+  matchCuratedGenericIcon,
   type FoodAttributes,
   type FoodIconCategory,
 } from '@eats/shared';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const CATEGORY_COLORS: Record<FoodIconCategory, string> = {
-  poultry: 'bg-amber-500/15 text-amber-400',
-  meat: 'bg-rose-500/15 text-rose-400',
-  seafood: 'bg-sky-500/15 text-sky-400',
-  egg: 'bg-yellow-500/15 text-yellow-400',
-  dairy: 'bg-blue-400/15 text-blue-300',
-  fruit: 'bg-emerald-500/15 text-emerald-400',
-  vegetable: 'bg-green-500/15 text-green-400',
-  grain: 'bg-orange-400/15 text-orange-300',
-  bread: 'bg-amber-600/15 text-amber-300',
-  nut: 'bg-yellow-600/15 text-yellow-300',
-  sweet: 'bg-pink-500/15 text-pink-400',
-  drink: 'bg-cyan-500/15 text-cyan-400',
-  condiment: 'bg-lime-500/15 text-lime-400',
-  meal: 'bg-violet-500/15 text-violet-400',
+  poultry: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+  meat: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+  seafood: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+  egg: 'bg-yellow-500/15 text-yellow-600 dark:text-yellow-400',
+  dairy: 'bg-blue-400/15 text-blue-600 dark:text-blue-300',
+  fruit: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+  vegetable: 'bg-green-500/15 text-green-600 dark:text-green-400',
+  grain: 'bg-orange-400/15 text-orange-600 dark:text-orange-300',
+  bread: 'bg-amber-600/15 text-amber-700 dark:text-amber-300',
+  nut: 'bg-yellow-600/15 text-yellow-700 dark:text-yellow-300',
+  sweet: 'bg-pink-500/15 text-pink-600 dark:text-pink-400',
+  drink: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400',
+  condiment: 'bg-lime-500/15 text-lime-600 dark:text-lime-400',
+  meal: 'bg-violet-500/15 text-violet-600 dark:text-violet-400',
   other: 'bg-raised text-muted',
 };
 
-function CategoryGlyph({ category, className }: { category: FoodIconCategory; className?: string }) {
+function CategoryGlyph({
+  category,
+  className,
+}: {
+  category: FoodIconCategory;
+  className?: string;
+}) {
   const props = {
     viewBox: '0 0 24 24',
-    className: className ?? 'size-5',
+    className: className ?? 'size-6',
     fill: 'none',
     stroke: 'currentColor',
     strokeWidth: '1.75',
@@ -146,64 +154,159 @@ function CategoryGlyph({ category, className }: { category: FoodIconCategory; cl
 }
 
 /**
- * Layered food icon (Phase 13 WS1):
- *   1. User-uploaded photo (`/api/foods/:id/photo` when `hasPhoto` is true)
- *   2. FatSecret / Open Food Facts thumbnail (`attributes.images`)
- *   3. Clean SVG category glyph (NEVER blank)
+ * Layered food icon (Phase 14 WS3 & WS4):
+ *  1. Manual iconOverride ('photo' | 'generic:<slug>' | 'url:<url>')
+ *  2. Local cached/uploaded photo (`/api/foods/:id/photo`)
+ *  3. Source thumbnail (`attributes.images`)
+ *  4. Curated generic stock-style illustration (`matchCuratedGenericIcon`)
+ *  5. Clean SVG category glyph (NEVER blank)
+ *
+ * Presentation (WS4):
+ *  - Add/recents/search/Foods (`size="sm"`): 56x56 px (12 px radius)
+ *  - Today meal cards (`size="xs"`): 48x48 px (10 px radius)
+ *  - Contain-on-light-tile (`#FAF8F5`) so whole packages stay visible and centered,
+ *    with mild contrast/saturation polish.
  */
 export function FoodIcon({
   foodId,
   hasPhoto,
+  iconOverride,
   attributes,
   name,
   brand,
   size = 'sm',
+  cacheBust,
 }: {
   foodId?: string | null;
   hasPhoto?: boolean;
+  iconOverride?: string | null;
   attributes?: FoodAttributes | null | undefined;
   name: string;
   brand?: string | null;
-  size?: 'xs' | 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  cacheBust?: string | number;
 }) {
   const [failedUploaded, setFailedUploaded] = useState(false);
   const [failedRemote, setFailedRemote] = useState(false);
 
+  useEffect(() => {
+    setFailedUploaded(false);
+    setFailedRemote(false);
+  }, [foodId, iconOverride, hasPhoto, cacheBust]);
+
   const dim =
     size === 'xs'
-      ? 'size-8 rounded-lg'
+      ? 'size-12 rounded-[10px]' // 48x48 Today meal cards
       : size === 'sm'
-        ? 'size-10 rounded-xl'
-        : 'size-14 rounded-2xl';
-  const glyphSize = size === 'xs' ? 'size-4' : size === 'sm' ? 'size-5' : 'size-7';
+        ? 'size-14 rounded-[12px]' // 56x56 Add/recents/search/Foods
+        : size === 'md'
+          ? 'size-16 rounded-[14px]'
+          : 'size-20 rounded-2xl';
+  const glyphSize =
+    size === 'xs' ? 'size-5' : size === 'sm' ? 'size-6' : size === 'md' ? 'size-7' : 'size-8';
+  const tilePadding = size === 'xs' ? 'p-0.5' : 'p-1';
 
-  const uploadedUrl = hasPhoto && foodId && !failedUploaded ? `/api/foods/${foodId}/photo` : null;
-  const remoteUrl = !failedRemote ? foodThumbUrl(attributes) : null;
+  const photoUrl =
+    foodId && !failedUploaded
+      ? `/api/foods/${foodId}/photo${cacheBust ? `?v=${cacheBust}` : ''}`
+      : null;
 
-  if (uploadedUrl) {
+  // 1. Explicit manual override wins everywhere.
+  if (iconOverride) {
+    if (iconOverride.startsWith('generic:')) {
+      const generic = getCuratedGenericIcon(iconOverride.slice(8));
+      if (generic) {
+        return (
+          <span
+            className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+          >
+            <img
+              src={generic.dataUrl}
+              alt={name}
+              className="size-full object-contain"
+            />
+          </span>
+        );
+      }
+    } else if (iconOverride === 'photo' && photoUrl) {
+      return (
+        <span
+          className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+        >
+          <img
+            src={photoUrl}
+            alt={name}
+            loading="lazy"
+            onError={() => setFailedUploaded(true)}
+            className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+          />
+        </span>
+      );
+    } else if (iconOverride.startsWith('url:') && !failedRemote) {
+      return (
+        <span
+          className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+        >
+          <img
+            src={iconOverride.slice(4)}
+            alt={name}
+            loading="lazy"
+            onError={() => setFailedRemote(true)}
+            className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+          />
+        </span>
+      );
+    }
+  }
+
+  // 2. Cached or uploaded photo in food_photos.
+  if (hasPhoto && photoUrl) {
     return (
-      <img
-        src={uploadedUrl}
-        alt={name}
-        loading="lazy"
-        onError={() => setFailedUploaded(true)}
-        className={`${dim} bg-raised border-line/60 shrink-0 border object-cover`}
-      />
+      <span
+        className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+      >
+        <img
+          src={photoUrl}
+          alt={name}
+          loading="lazy"
+          onError={() => setFailedUploaded(true)}
+          className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+        />
+      </span>
     );
   }
 
+  // 3. Remote source thumbnail (FatSecret / OFF).
+  const remoteUrl = !failedRemote ? foodThumbUrl(attributes) : null;
   if (remoteUrl) {
     return (
-      <img
-        src={remoteUrl}
-        alt={name}
-        loading="lazy"
-        onError={() => setFailedRemote(true)}
-        className={`${dim} bg-raised border-line/60 shrink-0 border object-cover`}
-      />
+      <span
+        className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+      >
+        <img
+          src={remoteUrl}
+          alt={name}
+          loading="lazy"
+          onError={() => setFailedRemote(true)}
+          className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+        />
+      </span>
     );
   }
 
+  // 4. Curated generic stock-style illustration for Nick's staples + obvious generics.
+  const generic = matchCuratedGenericIcon(name, brand, attributes);
+  if (generic) {
+    return (
+      <span
+        className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+      >
+        <img src={generic.dataUrl} alt={name} className="size-full object-contain" />
+      </span>
+    );
+  }
+
+  // 5. Clean SVG category glyph (never blank).
   const category = inferFoodIconCategory(name, brand, attributes);
   return (
     <span

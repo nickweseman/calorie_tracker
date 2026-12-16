@@ -9,6 +9,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { api } from './api.ts';
 import { keys } from './queries.ts';
+import { showToast } from './toastStore.ts';
 
 /** How long a removed entry can still be brought back. */
 export const UNDO_MS = 5000;
@@ -23,6 +24,8 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
   /** The delete has been sent; too late to undo. */
   sent: boolean;
+  /** The delete failed on the server; keep hidden while user retries. */
+  failed: boolean;
 }
 
 /**
@@ -45,9 +48,10 @@ const subscribe = (l: () => void) => {
 };
 
 async function commit(p: Pending) {
-  if (p.sent) return;
+  if (p.sent && !p.failed) return;
   clearTimeout(p.timer);
   p.sent = true;
+  p.failed = false;
   emit();
   try {
     if (p.fromDefault && p.defaultItemId) {
@@ -63,9 +67,19 @@ async function commit(p: Pending) {
     await client?.invalidateQueries({ queryKey: keys.day(p.date) });
     void client?.invalidateQueries({ queryKey: ['summary'] });
     void client?.invalidateQueries({ queryKey: ['recent'] });
-  } finally {
     pending = pending.filter((q) => q !== p);
     emit();
+  } catch {
+    p.failed = true;
+    emit();
+    showToast(`Couldn't remove ${p.food}.`, {
+      tone: 'error',
+      durationMs: 10_000,
+      actionLabel: 'Retry',
+      onAction: () => {
+        void commit(p);
+      },
+    });
   }
 }
 
@@ -87,6 +101,7 @@ export function removeEntry(
     slotId: entry.slotId,
     defaultItemId: entry.defaultItemId,
     sent: false,
+    failed: false,
     timer: setTimeout(() => void commit(p), UNDO_MS),
   };
   pending.push(p);
@@ -96,7 +111,7 @@ export function removeEntry(
 /** Bring back everything still waiting. */
 export function undoRemovals() {
   for (const p of pending) if (!p.sent) clearTimeout(p.timer);
-  pending = pending.filter((p) => p.sent);
+  pending = pending.filter((p) => p.sent && !p.failed);
   emit();
 }
 
@@ -104,11 +119,8 @@ export function commitRemovals() {
   for (const p of pending) void commit(p);
 }
 
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') commitRemovals();
-  });
-}
+// Intentionally do NOT commit removals on visibilitychange so delete undo survives
+// brief phone lock or backgrounding.
 
 /** The ones still waiting, newest last. */
 export function useUndoable() {

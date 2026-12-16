@@ -787,8 +787,38 @@ export const foodPhotos = pgTable('food_photos', {
     .references(() => foods.id, { onDelete: 'cascade' }),
   mime: text('mime').notNull(),
   dataBase64: text('data_base64').notNull(),
+  /** True when uploaded or explicitly picked by the user; auto-cache never overwrites. */
+  isManual: boolean('is_manual').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Per-user food preferences (Phase 14 WS2 & WS3):
+ *  - displayName: overrides the displayed name everywhere (source name retained & searchable).
+ *  - pinnedOrder: non-null pins the food to the fixed staples grid at top of Add.
+ *  - iconOverride: explicit icon selection ('photo' | 'generic:<slug>' | 'url:<url>').
+ *  - curatedAt: stamped when polished in the curation queue for resumable progress.
+ */
+export const userFoodPrefs = pgTable(
+  'user_food_prefs',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    foodId: uuid('food_id')
+      .notNull()
+      .references(() => foods.id, { onDelete: 'cascade' }),
+    displayName: text('display_name'),
+    pinnedOrder: integer('pinned_order'),
+    iconOverride: text('icon_override'),
+    curatedAt: timestamp('curated_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.foodId] }),
+    index('user_food_prefs_pinned_idx').on(t.userId, t.pinnedOrder),
+  ],
+);
 
 /**
  * Client-supplied idempotency keys for mutating endpoints (Phase 13 WS2) so

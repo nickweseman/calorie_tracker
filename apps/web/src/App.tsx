@@ -1,11 +1,13 @@
 import { type ComponentType, lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ErrorToast } from './components/ErrorToast.tsx';
 import { UndoToast } from './components/UndoToast.tsx';
 import { UpdatePrompt } from './components/UpdatePrompt.tsx';
 import { TabBar } from './components/TabBar.tsx';
 import { Button, Spinner } from './components/ui.tsx';
 import { accessReauthUrl, ApiError } from './lib/api.ts';
+import { useOfflineSnapshotState } from './lib/offlineSnapshot.ts';
 import { useBottomInsets } from './lib/useBottomInsets.ts';
 import { useMe, useWarmCache } from './lib/queries.ts';
 import { Login } from './routes/Login.tsx';
@@ -54,6 +56,7 @@ const loadTrends = () => import('./routes/Trends.tsx');
 const loadWeek = () => import('./routes/Week.tsx');
 const loadDefaults = () => import('./routes/Defaults.tsx');
 const loadFavorites = () => import('./routes/Favorites.tsx');
+const loadCuration = () => import('./routes/Curation.tsx');
 
 /**
  * Fetched once the first screen has settled, so the first tap on a tab shows
@@ -80,6 +83,9 @@ const Defaults = lazyRoute(() =>
 const Favorites = lazyRoute(() =>
   loadFavorites().then((m) => ({ default: m.Favorites })),
 );
+const Curation = lazyRoute(() =>
+  loadCuration().then((m) => ({ default: m.Curation })),
+);
 const NewFood = lazyRoute(() =>
   import('./routes/NewFood.tsx').then((m) => ({ default: m.NewFood })),
 );
@@ -88,6 +94,18 @@ const Foods = lazyRoute(() => loadFoods().then((m) => ({ default: m.Foods })));
 const Settings = lazyRoute(() =>
   import('./routes/Settings.tsx').then((m) => ({ default: m.Settings })),
 );
+
+function OfflineSnapshotBar() {
+  const offline = useOfflineSnapshotState();
+  if (offline.isOnline && !offline.usingSnapshot) return null;
+  return (
+    <div className="bg-amber-500/12 border-amber-500/30 text-ink mb-3 rounded-xl border px-3 py-2 text-center text-[12px]">
+      {!offline.isOnline
+        ? 'Offline — viewing cached snapshot (read-only)'
+        : 'Showing cached snapshot'}
+    </div>
+  );
+}
 
 function Shell() {
   useWarmCache(true);
@@ -115,6 +133,7 @@ function Shell() {
         }`}
         style={{ paddingTop: 'calc(1.25rem + env(safe-area-inset-top, 0px))' }}
       >
+        <OfflineSnapshotBar />
         <ErrorBoundary>
           <Suspense fallback={<Spinner label="" />}>
             <Routes>
@@ -125,6 +144,7 @@ function Shell() {
               <Route path="/defaults" element={<Defaults />} />
               <Route path="/defaults/:slotId" element={<Defaults />} />
               <Route path="/favorites" element={<Favorites />} />
+              <Route path="/curation" element={<Curation />} />
               <Route path="/add" element={<Add />} />
               <Route path="/foods/new" element={<NewFood />} />
               {/* Same form, populated. */}
@@ -141,6 +161,7 @@ function Shell() {
       </div>
       <TabBar />
       <UndoToast />
+      <ErrorToast />
       <UpdatePrompt />
     </>
   );

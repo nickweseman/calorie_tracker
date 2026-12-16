@@ -1,12 +1,13 @@
 import {
   addDays,
+  daysBetween,
   formatAmount,
   isHighProtein,
   round,
   type DaySlotResponse,
   type LogEntryResponse,
 } from '@eats/shared';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { CopySheet } from '../components/CopySheet.tsx';
@@ -27,6 +28,7 @@ import {
 } from '../components/Macros.tsx';
 import {
   AboutMark,
+  Button,
   Card,
   Empty,
   ErrorNote,
@@ -37,6 +39,7 @@ import {
 import { api } from '../lib/api.ts';
 import { formatTime12h, humanDate } from '../lib/labels.ts';
 import {
+  keys,
   useDay,
   useLogMutations,
   useMaintenance,
@@ -94,6 +97,25 @@ export function Today() {
     window.setTimeout(() => setNotice((prev) => (prev === msg ? null : prev)), 2500);
   };
 
+  const [repeatUndoIds, setRepeatUndoIds] = useState<string[] | null>(null);
+  const repeatYesterday = useMutation({
+    mutationFn: (slotId: string) => api.repeatYesterday({ date, slotId }),
+    onSuccess: (res, slotId) => {
+      void qc.invalidateQueries({ queryKey: keys.day(date) });
+      void qc.invalidateQueries({ queryKey: ['summary'] });
+      void qc.invalidateQueries({ queryKey: ['recent'] });
+      const slotName = day.data?.slots.find((s) => s.id === slotId)?.name ?? 'meal';
+      if (res.copied > 0) {
+        setRepeatUndoIds(res.entryIds);
+        showNotice(
+          `Copied ${res.copied} ${res.copied === 1 ? 'item' : 'items'} from yesterday’s ${slotName}`,
+        );
+      } else {
+        showNotice(`Nothing in yesterday’s ${slotName} to copy`);
+      }
+    },
+  });
+
   const saveAsDefault = useMutation({
     mutationFn: (slot: DaySlotResponse) =>
       api.saveDefaultMeal(slot.id, {
@@ -113,6 +135,41 @@ export function Today() {
   });
 
   const [confirmRemove, setConfirmRemove] = useState<LogEntryResponse | null>(null);
+  const [dismissedWeighBanner, setDismissedWeighBanner] = useState(false);
+  const [dismissedStalePlanBanner, setDismissedStalePlanBanner] = useState(false);
+
+  const recentPastSummary = useQuery({
+    queryKey: keys.summary(addDays(today, -14), addDays(today, -1)),
+    queryFn: ({ signal }) => api.summary(addDays(today, -14), addDays(today, -1), signal),
+    enabled: date === today,
+    staleTime: 5 * 60_000,
+  });
+  const stalePlannedDays = (recentPastSummary.data ?? []).filter(
+    (d) => (d.planned?.kcal ?? 0) > (d.kcal ?? 0) + 1,
+  );
+
+  const recentWeights = useQuery({
+    queryKey: keys.weights(addDays(today, -14), today),
+    queryFn: () => api.weights(addDays(today, -14), today),
+    enabled: date === today,
+    staleTime: 5 * 60_000,
+  });
+  const weighInAlert = (() => {
+    if (date !== today || dismissedWeighBanner || !recentWeights.data) return null;
+    const list = recentWeights.data;
+    if (list.length === 0) return null;
+    const latest = list.at(-1)!;
+    const daysSinceAny = daysBetween(latest.measuredOn, today) - 1;
+    const latestScale = [...list].reverse().find((w) => w.origin === 'scale');
+    const daysSinceScale = latestScale ? daysBetween(latestScale.measuredOn, today) - 1 : null;
+    if (daysSinceAny >= 3) {
+      return `No weigh-in in ${daysSinceAny} days`;
+    }
+    if (daysSinceScale !== null && daysSinceScale >= 3) {
+      return `Last scale reading ${daysSinceScale} days ago — check scale listener`;
+    }
+    return null;
+  })();
 
   const drag = useMealDrag(
     (entryId, targetSlotId) => {
@@ -285,12 +342,25 @@ export function Today() {
         </header>
 
         {notice && (
-          <p
+          <div
             role="status"
-            className="bg-accent-soft text-accent mb-3 rounded-xl px-3 py-2 text-center text-[12px] font-medium"
+            className="bg-accent-soft text-accent mb-3 flex items-center justify-center gap-3 rounded-xl px-3 py-2 text-center text-[12px] font-medium"
           >
-            {notice}
-          </p>
+            <span>{notice}</span>
+            {repeatUndoIds && repeatUndoIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  for (const id of repeatUndoIds) remove.mutate(id);
+                  setRepeatUndoIds(null);
+                  setNotice(null);
+                }}
+                className="underline underline-offset-4"
+              >
+                Undo
+              </button>
+            )}
+          </div>
         )}
 
         {(() => {
@@ -308,6 +378,56 @@ export function Today() {
           }
           return null;
         })()}
+
+        {date === today && !dismissedStalePlanBanner && stalePlannedDays.length > 0 && (
+          <div className="bg-accent-soft border-accent/30 mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+            <span className="text-ink">
+              {stalePlannedDays.length} past{' '}
+              {stalePlannedDays.length === 1 ? 'day still has' : 'days still have'} planned
+              meals — eaten?
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigate(`/day/${stalePlannedDays[0]!.date}`)}
+                className="text-accent font-semibold underline underline-offset-4"
+              >
+                Review
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setDismissedStalePlanBanner(true)}
+                className="text-faint px-1"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
+        {weighInAlert && (
+          <div className="bg-raised border-line mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+            <span className="text-muted">{weighInAlert}</span>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigate('/trends')}
+                className="text-accent font-semibold underline underline-offset-4"
+              >
+                Trends
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setDismissedWeighBanner(true)}
+                className="text-faint px-1"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
 
         {day.isPending && <Spinner />}
         {day.isError && <ErrorNote>Couldn't load this day.</ErrorNote>}
@@ -448,6 +568,7 @@ export function Today() {
                             overrideDefault.mutate({ slotId: slot.id, mode: 'restore' })
                           }
                           onCopyMeal={() => setCopyTarget({ slot })}
+                          onRepeatYesterday={() => repeatYesterday.mutate(slot.id)}
                         />
 
                         <button
@@ -532,10 +653,27 @@ export function Today() {
               </div>
             )}
 
+            {allEntries.length === 0 && (
+              <div className="flex justify-center pt-1">
+                <Button type="button" onClick={() => navigate(`/add?date=${date}`)}>
+                  Add food
+                </Button>
+              </div>
+            )}
+
             {day.data.totals.kcal === 0 && !day.data.goal && (
-              <Empty title="No goal set yet">
-                Set one in Settings to see how the day is tracking.
-              </Empty>
+              <div className="space-y-2 text-center">
+                <Empty title="No goal set yet">
+                  Set one in Settings to see how the day is tracking.
+                </Empty>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => navigate('/settings')}
+                >
+                  Set daily goal
+                </Button>
+              </div>
             )}
 
             <p className="text-faint pt-0.5 text-center text-[11px]">
@@ -663,6 +801,7 @@ function SlotOverflowMenu({
   onSkipDefault,
   onRestoreDefault,
   onCopyMeal,
+  onRepeatYesterday,
 }: {
   slot: DaySlotResponse;
   open: boolean;
@@ -674,6 +813,7 @@ function SlotOverflowMenu({
   onSkipDefault: () => void;
   onRestoreDefault: () => void;
   onCopyMeal: () => void;
+  onRepeatYesterday: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -692,7 +832,9 @@ function SlotOverflowMenu({
     };
   }, [open, onClose]);
 
-  const items: { label: string; onClick: () => void }[] = [];
+  const items: { label: string; onClick: () => void }[] = [
+    { label: `Repeat yesterday’s ${slot.name}`, onClick: onRepeatYesterday },
+  ];
   if (slot.entries.length > 0) {
     items.push({ label: 'Save as favorite meal…', onClick: onSaveFavorite });
     items.push({ label: 'Copy meal to dates…', onClick: onCopyMeal });
@@ -789,6 +931,7 @@ function EntryTile({
             size="xs"
             foodId={entry.food.id}
             hasPhoto={entry.food.hasPhoto}
+            iconOverride={entry.food.iconOverride}
             attributes={entry.food.attributes}
             name={entry.food.name}
             brand={entry.food.brand}

@@ -51,6 +51,7 @@ export interface FoodScaleSnapshot {
   status: FoodScaleStatus;
   deviceName: string | null;
   reading: Esn00Measurement | null;
+  stableGrams: number | null;
   updatedAt: number | null;
   error: string | null;
   canReconnect: boolean;
@@ -82,19 +83,49 @@ function formatConnectError(err: unknown): string {
   return "Couldn't connect to the food scale. Turn it on and close VeSync, then try again.";
 }
 
+const STABLE_MS = 500;
+const CONNECT_TIMEOUT_MS = 12_000;
+
 let activeDevice: WebBluetoothDevice | null = null;
 let activeChar: WebBluetoothCharacteristic | null = null;
 let connectInFlight: Promise<void> | null = null;
+let stabilityTimer: ReturnType<typeof setTimeout> | null = null;
+let candidateGrams: number | null = null;
 
 let snapshot: FoodScaleSnapshot = {
   supported: isFoodScaleSupported(),
   status: 'disconnected',
   deviceName: null,
   reading: null,
+  stableGrams: null,
   updatedAt: null,
   error: null,
   canReconnect: false,
 };
+
+function clearStabilityTimer() {
+  if (stabilityTimer) {
+    clearTimeout(stabilityTimer);
+    stabilityTimer = null;
+  }
+  candidateGrams = null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 const listeners = new Set<() => void>();
 
@@ -121,14 +152,34 @@ function handleNotification(event: Event) {
       continue;
     }
     emit({ reading: m, updatedAt: Date.now(), error: null });
+    if (m.settled && m.grams !== null && m.grams > 0) {
+      const g = Math.round(m.grams * 10) / 10;
+      if (candidateGrams === null || Math.abs(g - candidateGrams) > 0.5) {
+        clearStabilityTimer();
+        candidateGrams = g;
+        stabilityTimer = setTimeout(() => {
+          stabilityTimer = null;
+          if (snapshot.status === 'connected' && snapshot.reading?.settled) {
+            emit({ stableGrams: g });
+          }
+        }, STABLE_MS);
+      }
+    } else {
+      clearStabilityTimer();
+      if (snapshot.stableGrams !== null) {
+        emit({ stableGrams: null });
+      }
+    }
   }
 }
 
 function handleDisconnected() {
+  clearStabilityTimer();
   detachChar();
   emit({
     status: 'disconnected',
     reading: null,
+    stableGrams: null,
     updatedAt: null,
     canReconnect: Boolean(activeDevice?.gatt),
   });
@@ -199,18 +250,34 @@ async function attachAndListen(device: WebBluetoothDevice): Promise<void> {
   activeDevice = device;
   device.addEventListener('gattserverdisconnected', handleDisconnected);
 
-  const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
-  const service = await getPrimaryServiceWithFallback(server);
-  const char = await getNotifyCharacteristicWithFallback(service);
+  const server = device.gatt.connected
+    ? device.gatt
+    : await withTimeout(
+        device.gatt.connect(),
+        CONNECT_TIMEOUT_MS,
+        'Timed out connecting to food scale. Make sure it is awake and VeSync is closed.',
+      );
+  const service = await withTimeout(
+    getPrimaryServiceWithFallback(server),
+    CONNECT_TIMEOUT_MS,
+    'Timed out reading food scale GATT service.',
+  );
+  const char = await withTimeout(
+    getNotifyCharacteristicWithFallback(service),
+    CONNECT_TIMEOUT_MS,
+    'Timed out subscribing to food scale notifications.',
+  );
 
   activeChar = char;
   char.addEventListener('characteristicvaluechanged', handleNotification);
   await char.startNotifications();
 
+  clearStabilityTimer();
   emit({
     status: 'connected',
     deviceName: device.name || 'Etekcity Nutrition Scale',
     reading: null,
+    stableGrams: null,
     updatedAt: null,
     error: null,
     canReconnect: true,
@@ -273,6 +340,7 @@ export function connectFoodScale(opts?: { preferReconnect?: boolean }): Promise<
 }
 
 export function disconnectFoodScale(): void {
+  clearStabilityTimer();
   const char = activeChar;
   const device = activeDevice;
   detachChar();
@@ -285,6 +353,7 @@ export function disconnectFoodScale(): void {
   emit({
     status: 'disconnected',
     reading: null,
+    stableGrams: null,
     updatedAt: null,
     error: null,
     canReconnect: Boolean(activeDevice?.gatt),

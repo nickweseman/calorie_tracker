@@ -49,6 +49,9 @@ foreach ($p in $existing) {
 
 $proc = $null
 $consecutiveFailures = 0
+$restartTimestamps = New-Object System.Collections.Generic.List[datetime]
+$maxRestartsPerHour = 10
+$heartbeatFile = Join-Path $repoRoot 'captures\scale-heartbeat.json'
 
 try {
     while ($true) {
@@ -56,6 +59,23 @@ try {
         Get-ChildItem -Path $logsDir -Filter 'scale-*.log' -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } |
             Remove-Item -Force -ErrorAction SilentlyContinue
+
+        # Enforce restart-rate cap (Phase 14 WS7) so a broken setup doesn't storm forever
+        $oneHourAgo = (Get-Date).AddHours(-1)
+        for ($i = $restartTimestamps.Count - 1; $i -ge 0; $i--) {
+            if ($restartTimestamps[$i] -lt $oneHourAgo) {
+                $restartTimestamps.RemoveAt($i)
+            }
+        }
+        if ($restartTimestamps.Count -ge $maxRestartsPerHour) {
+            $msg = "Scale listener hit restart cap ($maxRestartsPerHour restarts/hour). Stopping supervisor to prevent crash loop; check logs\scale-*.err.log."
+            Write-SupervisorLog $msg
+            New-Item -ItemType Directory -Path (Split-Path $heartbeatFile) -Force | Out-Null
+            @{ updatedAt = (Get-Date).ToString('o'); status = 'stopped_restart_cap'; lastError = $msg } |
+                ConvertTo-Json | Set-Content -Path $heartbeatFile -Encoding UTF8
+            break
+        }
+        $restartTimestamps.Add((Get-Date))
 
         $stamp      = Get-Date -Format 'yyyy-MM-dd'
         $outLog     = Join-Path $logsDir "scale-$stamp.out.log"

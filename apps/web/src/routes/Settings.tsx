@@ -76,6 +76,8 @@ export function Settings() {
 
         <ExportCard />
 
+        <OpsStatusCard />
+
         <VersionCard />
 
         <Card>
@@ -144,6 +146,9 @@ function AgentAccessCard() {
     queryFn: api.connections,
   });
 
+  const [armedDisconnect, setArmedDisconnect] = useState<string | null>(null);
+  const [armedRevoke, setArmedRevoke] = useState<string | null>(null);
+
   const disconnect = useMutation({
     mutationFn: api.disconnect,
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['connections'] }),
@@ -209,10 +214,24 @@ function AgentAccessCard() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => disconnect.mutate(c.clientId)}
-                  className="text-danger min-h-11 shrink-0 px-1 text-[13px] underline underline-offset-4"
+                  onClick={() => {
+                    if (armedDisconnect !== c.clientId) {
+                      setArmedDisconnect(c.clientId);
+                      window.setTimeout(
+                        () =>
+                          setArmedDisconnect((cur) => (cur === c.clientId ? null : cur)),
+                        4000,
+                      );
+                      return;
+                    }
+                    setArmedDisconnect(null);
+                    disconnect.mutate(c.clientId);
+                  }}
+                  className={`text-danger min-h-11 shrink-0 px-1 text-[13px] underline underline-offset-4 ${
+                    armedDisconnect === c.clientId ? 'font-semibold' : ''
+                  }`}
                 >
-                  Disconnect
+                  {armedDisconnect === c.clientId ? 'Tap again' : 'Disconnect'}
                 </button>
               </li>
             ))}
@@ -329,10 +348,23 @@ function AgentAccessCard() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => revoke.mutate(t.id)}
-                    className="text-danger min-h-11 shrink-0 px-1 text-[13px] underline underline-offset-4"
+                    onClick={() => {
+                      if (armedRevoke !== t.id) {
+                        setArmedRevoke(t.id);
+                        window.setTimeout(
+                          () => setArmedRevoke((cur) => (cur === t.id ? null : cur)),
+                          4000,
+                        );
+                        return;
+                      }
+                      setArmedRevoke(null);
+                      revoke.mutate(t.id);
+                    }}
+                    className={`text-danger min-h-11 shrink-0 px-1 text-[13px] underline underline-offset-4 ${
+                      armedRevoke === t.id ? 'font-semibold' : ''
+                    }`}
                   >
-                    Revoke
+                    {armedRevoke === t.id ? 'Tap again' : 'Revoke'}
                   </button>
                 </li>
               ))}
@@ -668,6 +700,119 @@ function ExportCard() {
           </div>
         </div>
       </div>
+    </Disclosure>
+  );
+}
+
+function OpsStatusCard() {
+  const status = useQuery({
+    queryKey: ['ops', 'status'] as const,
+    queryFn: api.opsStatus,
+    staleTime: 30_000,
+  });
+
+  const d = status.data;
+  const hasWarn = Boolean(
+    d &&
+      (!d.dbOk ||
+        d.fatsecret.ipBlocked ||
+        (d.lastBackup && d.lastBackup.ageHours > 36) ||
+        (d.listenerHeartbeat && (d.listenerHeartbeat.ageMinutes > 15 || d.listenerHeartbeat.status !== 'ok')) ||
+        (d.diskFreeGb !== null && d.diskFreeGb < 10)),
+  );
+
+  return (
+    <Disclosure
+      title="System status"
+      hint={d ? (hasWarn ? 'Needs attention' : 'All healthy') : undefined}
+      description="Live health of the database, food APIs, backups, scale listener, and host disk."
+    >
+      {status.isPending && <p className="text-faint text-xs">Checking…</p>}
+      {status.isError && <ErrorNote>Couldn&apos;t load system status.</ErrorNote>}
+      {d && (
+        <div className="space-y-2 text-[12px]">
+          {d.fatsecret.ipBlocked && (
+            <ErrorNote>
+              FatSecret refused this IP (Error 21 — home IP changed). Update the allowlist in the
+              FatSecret Platform console.
+            </ErrorNote>
+          )}
+          <dl className="divide-line divide-y">
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">Database</dt>
+              <dd className={d.dbOk ? 'text-accent font-medium' : 'text-danger font-semibold'}>
+                {d.dbOk ? 'Connected' : 'Error'}
+              </dd>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">FatSecret / USDA</dt>
+              <dd className="text-ink">
+                {d.fatsecret.ipBlocked
+                  ? 'IP allowlist blocked'
+                  : `${d.fatsecret.edition}`}{' '}
+                · USDA {d.usdaConfigured ? 'on' : 'off'}
+              </dd>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">Label &amp; meal vision</dt>
+              <dd className="text-ink">
+                {d.labelReader.enabled ? (d.labelReader.provider ?? 'enabled') : 'disabled'}
+              </dd>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">Last DB backup</dt>
+              <dd
+                className={`nums ${
+                  !d.lastBackup || d.lastBackup.ageHours > 36
+                    ? 'text-amber-600 dark:text-amber-300 font-medium'
+                    : 'text-ink'
+                }`}
+              >
+                {d.lastBackup
+                  ? `${d.lastBackup.ageHours}h ago (${d.lastBackup.sizeKb} KB)`
+                  : 'None found'}
+              </dd>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">Last scale reading</dt>
+              <dd className="nums text-ink">
+                {d.lastScaleReading ? `${d.lastScaleReading.ageHours}h ago` : 'None yet'}
+              </dd>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">Scale listener</dt>
+              <dd
+                className={`nums ${
+                  d.listenerHeartbeat &&
+                  d.listenerHeartbeat.ageMinutes <= 15 &&
+                  d.listenerHeartbeat.status === 'ok'
+                    ? 'text-accent'
+                    : 'text-muted'
+                }`}
+              >
+                {d.listenerHeartbeat
+                  ? `${d.listenerHeartbeat.status} (${d.listenerHeartbeat.ageMinutes}m ago)`
+                  : 'No heartbeat'}
+              </dd>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <dt className="text-muted">Server / Disk</dt>
+              <dd className="nums text-ink">
+                {d.serverVersion} · up {Math.round(d.uptimeSec / 60)}m
+                {d.diskFreeGb !== null ? ` · ${d.diskFreeGb} GB free` : ''}
+              </dd>
+            </div>
+          </dl>
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            onClick={() => void status.refetch()}
+          >
+            Refresh status
+          </Button>
+        </div>
+      )}
     </Disclosure>
   );
 }
@@ -1084,6 +1229,54 @@ function GoalsCard() {
           <p className="text-faint text-[13px]">{tdee.error.message}</p>
         )}
 
+        {(() => {
+          const nextTargets = targetsOf(form);
+          const prevTargets = goals.data?.targets ?? {};
+          const removedLabels = (Object.keys(prevTargets) as NutrientKey[])
+            .filter((k) => prevTargets[k] && !nextTargets[k])
+            .map((k) => NUTRIENTS.find((n) => n.key === k)?.label ?? k);
+
+          // Live implied-kcal overlap check: fat*9 + carbs*4 + protein*4 vs kcal goal.
+          const kcalGoal = nextTargets.kcal;
+          const fG = nextTargets.fatG;
+          const cG = nextTargets.netCarbsG ?? nextTargets.carbsG;
+          const pG = nextTargets.proteinG;
+          let overlapWarning: string | null = null;
+          if (kcalGoal && (fG || cG || pG)) {
+            const minOf = (t: GoalTargets[NutrientKey]) =>
+              !t ? 0 : t.kind === 'target' ? t.amount : t.kind === 'range' ? (t.min ?? 0) : 0;
+            const maxOf = (t: GoalTargets[NutrientKey]) =>
+              !t ? Infinity : t.kind === 'target' ? Infinity : t.amount;
+            const impliedMin = Math.round(minOf(fG) * 9 + minOf(cG) * 4 + minOf(pG) * 4);
+            const impliedMax =
+              Number.isFinite(maxOf(fG)) && Number.isFinite(maxOf(cG)) && Number.isFinite(maxOf(pG))
+                ? Math.round(maxOf(fG) * 9 + maxOf(cG) * 4 + maxOf(pG) * 4)
+                : Infinity;
+            const kcalMin = minOf(kcalGoal);
+            const kcalMax = maxOf(kcalGoal);
+            if (impliedMin > kcalMax + 25) {
+              overlapWarning = `Macro minimums imply at least ~${impliedMin} kcal, which exceeds your ${Math.round(kcalMax)} kcal ceiling.`;
+            } else if (Number.isFinite(impliedMax) && impliedMax < kcalMin - 25) {
+              overlapWarning = `Macro limits cap out at ~${impliedMax} kcal, below your ${Math.round(kcalMin)} kcal floor.`;
+            }
+          }
+
+          return (
+            <>
+              {overlapWarning && (
+                <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-200">
+                  {overlapWarning}
+                </p>
+              )}
+              {removedLabels.length > 0 && (
+                <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12px] text-ink">
+                  Saving will remove goal for: <strong>{removedLabels.join(', ')}</strong>.
+                </p>
+              )}
+            </>
+          );
+        })()}
+
         {save.error instanceof ApiError && <ErrorNote>{save.error.message}</ErrorNote>}
 
         <Button type="submit" className="w-full" disabled={!complete || save.isPending}>
@@ -1191,12 +1384,13 @@ function MealSlotsCard() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const profile = useProfile();
-  const slots = useMealSlots();
+  const slots = useMealSlots(true);
   const [newName, setNewName] = useState('');
   const [newTime, setNewTime] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editTime, setEditTime] = useState('');
+  const [armedRemoveId, setArmedRemoveId] = useState<string | null>(null);
 
   const settle = () => {
     void qc.invalidateQueries({ queryKey: ['meal-slots'] });
@@ -1248,12 +1442,19 @@ function MealSlotsCard() {
     onSuccess: settle,
   });
 
+  const restoreSlot = useMutation({
+    mutationFn: (id: string) => api.updateMealSlot(id, { archived: false }),
+    onSuccess: settle,
+  });
+
   const reorder = useMutation({
     mutationFn: api.reorderMealSlots,
     onSuccess: settle,
   });
 
-  const list = slots.data ?? [];
+  const allSlotRows = slots.data ?? [];
+  const list = allSlotRows.filter((s) => !s.archivedAt);
+  const archivedList = allSlotRows.filter((s) => Boolean(s.archivedAt));
   const move = (idx: number, dir: -1 | 1) => {
     const nextIdx = idx + dir;
     if (nextIdx < 0 || nextIdx >= list.length) return;
@@ -1406,10 +1607,26 @@ function MealSlotsCard() {
                           type="button"
                           aria-label={`Remove ${slot.name}`}
                           disabled={deleteSlot.isPending}
-                          onClick={() => deleteSlot.mutate(slot.id)}
-                          className="text-danger px-1 text-[12px] underline underline-offset-4"
+                          onClick={() => {
+                            if (armedRemoveId !== slot.id) {
+                              setArmedRemoveId(slot.id);
+                              window.setTimeout(
+                                () =>
+                                  setArmedRemoveId((cur) =>
+                                    cur === slot.id ? null : cur,
+                                  ),
+                                4000,
+                              );
+                              return;
+                            }
+                            setArmedRemoveId(null);
+                            deleteSlot.mutate(slot.id);
+                          }}
+                          className={`text-danger px-1 text-[12px] underline underline-offset-4 ${
+                            armedRemoveId === slot.id ? 'font-semibold' : ''
+                          }`}
                         >
-                          Remove
+                          {armedRemoveId === slot.id ? 'Tap again' : 'Remove'}
                         </button>
                       )}
                     </div>
@@ -1453,6 +1670,30 @@ function MealSlotsCard() {
           </Button>
         </form>
 
+        {archivedList.length > 0 && (
+          <div className="border-line space-y-1.5 border-t pt-3">
+            <p className="text-faint text-[12px] font-medium">Archived meal slots</p>
+            <ul className="divide-line divide-y">
+              {archivedList.map((s) => (
+                <li
+                  key={s.id}
+                  className="flex items-center justify-between gap-2 py-1.5 text-[13px]"
+                >
+                  <span className="text-muted truncate">{s.name}</span>
+                  <button
+                    type="button"
+                    disabled={restoreSlot.isPending}
+                    onClick={() => restoreSlot.mutate(s.id)}
+                    className="text-accent shrink-0 text-[12px] font-medium underline underline-offset-4"
+                  >
+                    Restore
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {error instanceof ApiError && <ErrorNote>{error.message}</ErrorNote>}
       </div>
     </Disclosure>
@@ -1468,6 +1709,8 @@ function ProfileCard() {
   const [heightIn, setHeightIn] = useState('');
   const [activityLevel, setActivityLevel] = useState<ActivityLevel | ''>('');
   const [targetWeight, setTargetWeight] = useState('');
+  const [scaleMinLb, setScaleMinLb] = useState('');
+  const [scaleMaxLb, setScaleMaxLb] = useState('');
 
   useEffect(() => {
     if (!profile.data) return;
@@ -1486,6 +1729,16 @@ function ProfileCard() {
       profile.data.targetWeightKg === null
         ? ''
         : String(round(kgToLb(profile.data.targetWeightKg))),
+    );
+    setScaleMinLb(
+      profile.data.scaleMinLb === null || profile.data.scaleMinLb === undefined
+        ? ''
+        : String(round(profile.data.scaleMinLb, 1)),
+    );
+    setScaleMaxLb(
+      profile.data.scaleMaxLb === null || profile.data.scaleMaxLb === undefined
+        ? ''
+        : String(round(profile.data.scaleMaxLb, 1)),
     );
   }, [profile.data]);
 
@@ -1516,6 +1769,14 @@ function ProfileCard() {
           targetWeight.trim() === ''
             ? null
             : round(lbToKg(Number(targetWeight.replace(',', '.'))), 4),
+        scaleMinLb:
+          scaleMinLb.trim() === ''
+            ? null
+            : round(Number(scaleMinLb.replace(',', '.')), 1),
+        scaleMaxLb:
+          scaleMaxLb.trim() === ''
+            ? null
+            : round(Number(scaleMaxLb.replace(',', '.')), 1),
         // Carried through untouched: they belong to Food sources, and a PUT of
         // the whole profile would otherwise reset them whenever this is saved.
         useOff: profile.data?.useOff ?? true,
@@ -1615,6 +1876,44 @@ function ProfileCard() {
           placeholder="—"
           hint="Trends marks this on the weight chart and estimates when your trend reaches it. Leave empty for no goal."
         />
+
+        <div>
+          <span className="text-muted mb-1.5 block text-[13px] font-medium">
+            Body scale acceptance window (optional)
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            <StepperField
+              compact
+              label="Min"
+              suffix="lb"
+              step={5}
+              min={50}
+              max={600}
+              dp={1}
+              inputMode="decimal"
+              value={scaleMinLb}
+              placeholder="Auto"
+              onChange={setScaleMinLb}
+            />
+            <StepperField
+              compact
+              label="Max"
+              suffix="lb"
+              step={5}
+              min={50}
+              max={600}
+              dp={1}
+              inputMode="decimal"
+              value={scaleMaxLb}
+              placeholder="Auto"
+              onChange={setScaleMaxLb}
+            />
+          </div>
+          <p className="text-faint mt-1 text-[11px]">
+            Leave blank for automatic ±25 lb around your recent median weight (ignores other
+            household members).
+          </p>
+        </div>
 
         {save.error instanceof ApiError && <ErrorNote>{save.error.message}</ErrorNote>}
 

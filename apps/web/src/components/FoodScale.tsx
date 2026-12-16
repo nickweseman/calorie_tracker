@@ -1,5 +1,5 @@
 import { round } from '@eats/shared';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFoodScale } from '../lib/foodScale.ts';
 import { ErrorNote } from './ui.tsx';
 
@@ -106,11 +106,22 @@ export function FoodScalePanel({
     reading.grams > 0
       ? round(reading.grams, 1)
       : null;
+  const autoFillGrams = scale.status === 'connected' ? scale.stableGrams : null;
+
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (scale.status !== 'connected' || scale.updatedAt === null) return;
+    const id = setInterval(() => setNow(Date.now()), 2000);
+    return () => clearInterval(id);
+  }, [scale.status, scale.updatedAt]);
+
+  const ageSec =
+    scale.updatedAt !== null ? Math.max(0, Math.floor((now - scale.updatedAt) / 1000)) : null;
 
   useEffect(() => {
-    if (!synced || usableGrams === null) return;
-    onUseGramsRef.current(usableGrams);
-  }, [synced, usableGrams]);
+    if (!synced || autoFillGrams === null) return;
+    onUseGramsRef.current(autoFillGrams);
+  }, [synced, autoFillGrams]);
 
   if (!scale.supported) return null;
 
@@ -175,6 +186,7 @@ export function FoodScalePanel({
                 }`}
               >
                 {reading.settled ? 'Stable' : 'Settling'}
+                {ageSec !== null && ageSec >= 3 ? ` · ${ageSec}s ago` : ''}
               </span>
             </span>
           ) : (

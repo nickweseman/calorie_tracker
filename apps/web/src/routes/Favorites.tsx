@@ -86,6 +86,7 @@ export function Favorites() {
   const slots = useMealSlots();
   const [applying, setApplying] = useState<SavedMealResponse | null>(null);
   const [editing, setEditing] = useState<SavedMealResponse | 'new' | null>(null);
+  const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
 
   const remove = useMutation({
     mutationFn: api.deleteSavedMeal,
@@ -155,10 +156,15 @@ export function Favorites() {
       {meals.isError && <ErrorNote>Couldn&apos;t load favorite meals.</ErrorNote>}
 
       {meals.data && meals.data.length === 0 && (
-        <Empty title="No favorite meals yet">
-          Build one here with + New, or tap ⋯ → &ldquo;Save as favorite meal&rdquo; on any
-          meal on Today.
-        </Empty>
+        <div className="space-y-3 text-center">
+          <Empty title="No favorite meals yet">
+            Build one here, or tap ⋯ → &ldquo;Save as favorite meal&rdquo; on any meal on
+            Today.
+          </Empty>
+          <Button type="button" onClick={() => setEditing('new')}>
+            New favorite meal
+          </Button>
+        </div>
       )}
 
       {meals.data && meals.data.length > 0 && (
@@ -242,10 +248,23 @@ export function Favorites() {
                 <button
                   type="button"
                   disabled={remove.isPending}
-                  onClick={() => remove.mutate(meal.id)}
-                  className="text-danger underline underline-offset-4"
+                  onClick={() => {
+                    if (armedDeleteId !== meal.id) {
+                      setArmedDeleteId(meal.id);
+                      window.setTimeout(
+                        () => setArmedDeleteId((cur) => (cur === meal.id ? null : cur)),
+                        4000,
+                      );
+                      return;
+                    }
+                    setArmedDeleteId(null);
+                    remove.mutate(meal.id);
+                  }}
+                  className={`underline underline-offset-4 ${
+                    armedDeleteId === meal.id ? 'text-danger font-semibold' : 'text-danger'
+                  }`}
                 >
-                  Delete
+                  {armedDeleteId === meal.id ? 'Tap again to delete' : 'Delete'}
                 </button>
               </div>
             </Card>

@@ -36,6 +36,7 @@ import {
   users,
 } from '../db/schema.ts';
 import type { ExternalFood } from './external.ts';
+import { applyFoodPref, foodPrefsMap } from './curation.ts';
 import { ensureFoodIconCached } from './icons.ts';
 import type { OffProduct } from './off.ts';
 
@@ -477,25 +478,31 @@ export async function myFoods(db: Database, userId: string) {
   }));
 }
 
-/** Servings, usual amounts, last-logged amounts, and custom photo flags together. */
+/** Servings, usual amounts, last-logged amounts, custom photo flags, and user prefs together. */
 export async function forPicking(
   db: Database,
   userId: string,
   rows: FoodRow[],
 ): Promise<FoodResponse[]> {
   const ids = rows.map((r) => r.id);
-  const [withS, usual, lastLogged, photos] = await Promise.all([
+  const [withS, usual, lastLogged, photos, prefs] = await Promise.all([
     withServings(db, rows),
     usualGrams(db, userId, ids),
     lastLoggedGramsMap(db, userId, ids),
     foodPhotoSet(db, ids),
+    foodPrefsMap(db, userId, ids),
   ]);
-  return withS.map((f) => ({
-    ...f,
-    usualGrams: usual.get(f.id) ?? null,
-    lastLoggedGrams: lastLogged.get(f.id) ?? null,
-    hasPhoto: photos.has(f.id),
-  }));
+  return withS.map((f) =>
+    applyFoodPref(
+      {
+        ...f,
+        usualGrams: usual.get(f.id) ?? null,
+        lastLoggedGrams: lastLogged.get(f.id) ?? null,
+        hasPhoto: photos.has(f.id),
+      },
+      prefs.get(f.id),
+    ),
+  );
 }
 
 /**
@@ -1022,9 +1029,9 @@ export async function searchLocal(
   const words = searchWords(query);
   if (words.length === 0) return [];
   const like = (w: string) => w.replace(/[%_\\]/g, (c) => `\\${c}`);
-  // Name and brand as one string, with a space in front of every word so
-  // "% utan%" means "a word starting with utan".
-  const haystack = sql`(' ' || ${foods.name} || ' ' || coalesce(${foods.brand}, ''))`;
+  // Name, original source name, display-name override, and brand as one string,
+  // with a space in front of every word so "% utan%" means "a word starting with utan".
+  const haystack = sql`(' ' || ${foods.name} || ' ' || coalesce(${foods.brand}, '') || ' ' || coalesce((select ufp.display_name from user_food_prefs ufp where ufp.food_id = foods.id and ufp.user_id = ${userId}), ''))`;
   // Table names spelled out, as Drizzle leaves hand-written ones unqualified.
   const lastLogged = sql`(select max(le.logged_on) from log_entries le
     where le.food_id = foods.id and le.user_id = ${userId})`;

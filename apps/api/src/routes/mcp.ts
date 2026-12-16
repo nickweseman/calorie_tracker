@@ -673,7 +673,7 @@ export const TOOLS = [
         date: {
           type: 'string',
           description:
-            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+            'YYYY-MM-DD, today or yesterday (earlier if enabled in Settings, or future dates when status is "planned"). Defaults to today.',
         },
         status: {
           type: 'string',
@@ -784,7 +784,7 @@ export const TOOLS = [
         date: {
           type: 'string',
           description:
-            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+            'YYYY-MM-DD, today or yesterday (earlier if enabled in Settings, or future dates when status is "planned"). Defaults to today.',
         },
         estimated: {
           type: 'boolean',
@@ -832,7 +832,7 @@ export const TOOLS = [
         date: {
           type: 'string',
           description:
-            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+            'YYYY-MM-DD, today or yesterday (earlier if enabled in Settings, or future dates when status is "planned"). Defaults to today.',
         },
         status: {
           type: 'string',
@@ -940,7 +940,7 @@ export const TOOLS = [
         date: {
           type: 'string',
           description:
-            'YYYY-MM-DD, today or yesterday (or earlier if enabled in Settings). Defaults to today.',
+            'YYYY-MM-DD, today or yesterday (earlier if enabled in Settings, or future dates when status is "planned"). Defaults to today.',
         },
         status: {
           type: 'string',

@@ -136,6 +136,7 @@ export function formatAmount(grams: number, gramsUnknown = false): string {
 
 interface Searchable {
   name: string;
+  originalName?: string | null | undefined;
   brand: string | null;
   source: RankedSource;
   kcal100g: number;
@@ -179,10 +180,14 @@ export function matchFoods<T extends Searchable>(
       return f.kcal100g > 0 || f.protein100g > 0 || f.carbs100g > 0 || f.fat100g > 0;
     })
     .flatMap((food) => {
-      const hay = ` ${food.name} ${food.brand ?? ''}`.toLowerCase();
+      const hay = ` ${food.name} ${food.originalName ?? ''} ${food.brand ?? ''}`.toLowerCase();
       if (!words.every((w) => hay.includes(w))) return [];
       const starts = words.filter((w) => hay.includes(` ${w}`)).length;
-      const first = food.name.toLowerCase().startsWith(start) ? 0 : 1;
+      const first =
+        food.name.toLowerCase().startsWith(start) ||
+        (food.originalName?.toLowerCase().startsWith(start) ?? false)
+          ? 0
+          : 1;
       return [{ food, starts, first }];
     })
     .sort(

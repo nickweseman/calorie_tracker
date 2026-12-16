@@ -1,13 +1,20 @@
-# Periodic 5-minute watchdog for Body Tracker services.
+# Periodic 5-minute watchdog for Body Tracker services (Phase 14 WS7).
 # Intended to be launched by the BodyTracker-Watchdog Windows Scheduled Task.
-# Verifies http://127.0.0.1:3000/api/health and that BodyTracker-ScaleListener is running;
-# restarts the corresponding Scheduled Task if either is down.
+# Checks:
+#   1. PostgreSQL service (starts it before restarting server)
+#   2. Local http://127.0.0.1:3000/api/health (restarts BodyTracker-Server if down)
+#   3. Cloudflare Tunnel service (cloudflared) + public URL health probe
+#   4. BodyTracker-ScaleListener running state + heartbeat freshness (<15 min)
+#   5. Newest backup age (>36 hours logged)
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot    = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$logsDir     = Join-Path $repoRoot 'logs'
-$watchdogLog = Join-Path $logsDir 'watchdog.log'
+$repoRoot      = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$envFile       = Join-Path $repoRoot '.env'
+$logsDir       = Join-Path $repoRoot 'logs'
+$backupsDir    = Join-Path $repoRoot 'backups'
+$heartbeatFile = Join-Path $repoRoot 'captures\scale-heartbeat.json'
+$watchdogLog   = Join-Path $logsDir 'watchdog.log'
 
 function Write-WatchdogLog {
     param([string]$Message)
@@ -22,7 +29,30 @@ if ((Test-Path $watchdogLog) -and ((Get-Item $watchdogLog).Length -gt 524288)) {
     Set-Content -Path $watchdogLog -Value $tail -Encoding UTF8
 }
 
-# 1. Check BodyTracker-Server via local health endpoint (2 tries, 3s apart)
+# Read PUBLIC_URL from .env if present
+$publicUrl = $null
+if (Test-Path $envFile) {
+    foreach ($line in Get-Content -Path $envFile) {
+        if ($line -match '^\s*PUBLIC_URL\s*=\s*(.+?)\s*$') {
+            $publicUrl = $matches[1].Trim().Trim('"').Trim("'").TrimEnd('/')
+            break
+        }
+    }
+}
+
+# 1. Ensure PostgreSQL is running BEFORE checking/restarting server
+$pg = Get-Service -Name 'postgresql-17' -ErrorAction SilentlyContinue
+if ($pg -and $pg.Status -ne 'Running') {
+    Write-WatchdogLog "postgresql-17 is $($pg.Status); attempting Start-Service"
+    try {
+        Start-Service -Name 'postgresql-17'
+        Start-Sleep -Seconds 3
+    } catch {
+        Write-WatchdogLog "Failed to start postgresql-17: $_"
+    }
+}
+
+# 2. Check BodyTracker-Server via local health endpoint (2 tries, 3s apart)
 $healthy = $false
 for ($i = 0; $i -lt 2; $i++) {
     try {
@@ -37,11 +67,8 @@ for ($i = 0; $i -lt 2; $i++) {
 }
 
 if (-not $healthy) {
-    $pg = Get-Service -Name 'postgresql-17' -ErrorAction SilentlyContinue
-    $cf = Get-Service -Name 'cloudflared' -ErrorAction SilentlyContinue
-    $pgState = if ($pg) { $pg.Status } else { 'Missing' }
-    $cfState = if ($cf) { $cf.Status } else { 'Missing' }
-    Write-WatchdogLog "Health check failed (postgresql-17=$pgState, cloudflared=$cfState); starting BodyTracker-Server"
+    $pgState = if ($pg) { (Get-Service -Name 'postgresql-17').Status } else { 'Missing' }
+    Write-WatchdogLog "Local health check failed (postgresql-17=$pgState); starting BodyTracker-Server"
     try {
         Start-ScheduledTask -TaskName 'BodyTracker-Server'
     } catch {
@@ -49,13 +76,54 @@ if (-not $healthy) {
     }
 }
 
-# 2. Ensure BodyTracker-ScaleListener is running (ignore if Disabled)
+# 3. Check Cloudflare Tunnel service and public URL reachability
+$cf = Get-Service -Name 'cloudflared' -ErrorAction SilentlyContinue
+if ($cf -and $cf.Status -ne 'Running') {
+    Write-WatchdogLog "cloudflared tunnel service is $($cf.Status); attempting Start-Service"
+    try {
+        Start-Service -Name 'cloudflared'
+        Start-Sleep -Seconds 3
+    } catch {
+        Write-WatchdogLog "Failed to start cloudflared: $_"
+    }
+}
+
+if ($healthy -and $publicUrl) {
+    try {
+        $pubResp = Invoke-RestMethod -Uri "$publicUrl/api/health" -TimeoutSec 8
+        if ($pubResp.ok -ne $true) {
+            Write-WatchdogLog "Public health probe ($publicUrl/api/health) returned non-ok"
+        }
+    } catch {
+        Write-WatchdogLog "Public health probe ($publicUrl/api/health) failed while local server is healthy: $($_.Exception.Message)"
+    }
+}
+
+# 4. Ensure BodyTracker-ScaleListener is running and its heartbeat is fresh
 try {
     $scaleTask = Get-ScheduledTask -TaskName 'BodyTracker-ScaleListener' -ErrorAction SilentlyContinue
     if ($scaleTask -and $scaleTask.State -eq 'Ready') {
         Write-WatchdogLog "BodyTracker-ScaleListener is Ready (not running); starting it"
         Start-ScheduledTask -TaskName 'BodyTracker-ScaleListener'
+    } elseif ($scaleTask -and $scaleTask.State -eq 'Running' -and (Test-Path $heartbeatFile)) {
+        $hbAgeMin = ((Get-Date) - (Get-Item $heartbeatFile).LastWriteTime).TotalMinutes
+        if ($hbAgeMin -gt 15) {
+            Write-WatchdogLog ("BodyTracker-ScaleListener heartbeat stale ({0:N1} min); restarting task" -f $hbAgeMin)
+            Start-ScheduledTask -TaskName 'BodyTracker-ScaleListener'
+        }
     }
 } catch {
     Write-WatchdogLog "Failed to check/start BodyTracker-ScaleListener: $_"
+}
+
+# 5. Surface stale backups (>36 hours) in watchdog log
+if (Test-Path $backupsDir) {
+    $latestDump = Get-ChildItem -Path $backupsDir -Filter 'calories-*.dump' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($latestDump) {
+        $ageHours = ((Get-Date) - $latestDump.LastWriteTime).TotalHours
+        if ($ageHours -gt 36) {
+            Write-WatchdogLog ("WARNING: newest backup ($($latestDump.Name)) is {0:N1} hours old (>36h)" -f $ageHours)
+        }
+    }
 }

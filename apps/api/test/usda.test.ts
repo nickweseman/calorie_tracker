@@ -196,8 +196,8 @@ describe('usda client', () => {
     assert.equal(f?.sourceId, '2102157');
     assert.deepEqual(
       calls.map((x) => (x.body as { query: string }).query),
-      ['41303024942', '041303024942', '0041303024942'],
-      'stops at the first form that matches',
+      ['41303024942', '041303024942', '0041303024942', '00041303024942'],
+      'queries GTIN variants concurrently and returns exact match',
     );
     assert.deepEqual((calls[0]!.body as { dataType: string[] }).dataType, ['Branded']);
   });

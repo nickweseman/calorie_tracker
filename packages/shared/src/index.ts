@@ -18,4 +18,5 @@ export * from './biometrics.ts';
 export * from './expenditure.ts';
 export * from './conflicts.ts';
 export * from './parse.ts';
+export * from './genericIcons.ts';
 export { DAY_ZONE, dayOfWeek, weekStart, weekDates } from './days.ts';

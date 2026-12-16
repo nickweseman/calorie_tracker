@@ -301,16 +301,27 @@ export function createUsdaClient(opts: UsdaClientOptions) {
       const want = barcodeKey(code);
       const hit = barcodes.get(want);
       if (hit !== undefined) return hit;
+      const variants = gtinVariants(code);
+      const settled = await Promise.allSettled(
+        variants.map((variant) => searchRaw(variant, ['Branded'], 5)),
+      );
       let found: ExternalFood | null = null;
-      for (const variant of gtinVariants(code)) {
-        const hits = await searchRaw(variant, ['Branded'], 5);
-        const exact = hits.find(
+      let anySucceeded = false;
+      for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        anySucceeded = true;
+        const exact = res.value.find(
           (h) =>
             typeof (h as { gtinUpc?: unknown }).gtinUpc === 'string' &&
             barcodeKey(((h as { gtinUpc: string }).gtinUpc).trim()) === want,
         );
-        found = exact ? mapUsdaFood(exact) : null;
-        if (found) break;
+        if (exact) {
+          found = mapUsdaFood(exact);
+          if (found) break;
+        }
+      }
+      if (!anySucceeded && settled.length > 0 && settled[0]!.status === 'rejected') {
+        throw settled[0]!.reason;
       }
       barcodes.set(want, found, found ? SEARCH_TTL_MS : MISS_TTL_MS);
       return found;

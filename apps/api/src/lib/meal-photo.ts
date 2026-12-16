@@ -346,19 +346,36 @@ export async function matchMealPhotoItems(
 ): Promise<Omit<MealPhotoScanResponse, 'provider'>> {
   const sources = await foodSources(db, userId);
 
-  const items: MealPhotoDetectedItem[] = await Promise.all(
-    parsed.items.map(async (item): Promise<MealPhotoDetectedItem> => {
+  // Bounded concurrency (3 workers) + per-item degradation so one flaky upstream
+  // source never discards the entire vision scan result (Phase 14 WS8).
+  const matchOne = async (
+    item: ParsedMealPhoto['items'][number],
+  ): Promise<MealPhotoDetectedItem> => {
+    try {
       const localRows = await searchLocal(db, userId, item.searchQuery, 4, sources);
-      const external = await searchExternal(
-        db,
-        userId,
-        item.searchQuery,
-        4,
-        clients,
-        sources,
-        localRows,
-        log ?? { warn: () => {} },
-      );
+      const qLower = item.searchQuery.trim().toLowerCase();
+      const strongLocal =
+        localRows.length > 0 &&
+        localRows[0]!.name.toLowerCase().includes(qLower);
+      const external = strongLocal
+        ? {
+            usda: [],
+            fatsecret: [],
+            off: [],
+            usdaUnavailable: false,
+            fatsecretUnavailable: false,
+            offUnavailable: false,
+          }
+        : await searchExternal(
+            db,
+            userId,
+            item.searchQuery,
+            4,
+            clients,
+            sources,
+            localRows,
+            log ?? { warn: () => {} },
+          );
 
       const candidates: MealPhotoCandidate[] = [];
 
@@ -462,12 +479,32 @@ export async function matchMealPhotoItems(
         candidates,
         recommendedIndex,
       };
+    } catch (err) {
+      log?.warn({ err, query: item.searchQuery }, 'meal photo item match failed; keeping AI estimate');
+      return {
+        ...item,
+        candidates: [],
+        recommendedIndex: null,
+      };
+    }
+  };
+
+  // Run with bounded concurrency of 3 workers.
+  const results: MealPhotoDetectedItem[] = new Array(parsed.items.length);
+  let cursor = 0;
+  const concurrency = Math.min(3, Math.max(1, parsed.items.length));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < parsed.items.length) {
+        const idx = cursor++;
+        results[idx] = await matchOne(parsed.items[idx]!);
+      }
     }),
   );
 
   return {
     summary: parsed.summary,
-    items,
+    items: results,
     warnings: parsed.warnings,
   };
 }
