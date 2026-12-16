@@ -72,6 +72,15 @@ logged or opened, so repeats never hit the network.
 - `users.avoid_allergens` (`text[]`, default `{}`): optional per-user allergen watch list that
   highlights confirmed matches and unverified/unknown foods.
 
+### Per-user food preferences & manual curation (Phase 14, `0031_phase14_curation_and_pins`)
+- `user_food_prefs` (PK `(user_id, food_id)`): stores per-user `display_name` (overrides displayed name
+  everywhere while keeping `foods.name` intact, searchable, and safe across external macro refreshes),
+  `pinned_order` (nullable integer for fixed-position Pinned staples grid), `icon_override` (`photo` |
+  `generic:<slug>` | `url:<url>` | null for auto), and `curated_at` (resumable `/curation` progress).
+- `food_photos.is_manual` (boolean): marks user-uploaded or explicitly selected icons so automatic icon
+  caching never overwrites manual choices. `PATCH /api/foods/:id/prefs` supports optional `photoDataUrl`
+  to commit photo upload and preference updates atomically in one transaction.
+
 ### Barcodes and scan history (Phase 3)
 `food_barcodes` holds one or more barcodes per food (pack sizes, regional codes), normalized by
 `barcode_key` (leading zeros stripped so UPC-A and EAN-13 match). Rows with `user_id` set belong to
@@ -165,10 +174,11 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
   (`web`, `claude`, `gemini`, `muse`, `api`, `scale`, `apple_health`, `vesync`), `measured_at` (exact
   timestamp), `stable` (boolean, default `true`), optional body-composition fields (`impedance_ohm`,
   `body_fat_pct`, `body_composition` jsonb; migration `0023_scale_weights`), and optional `external_id`
-  (migration `0025_apple_health`) for import deduplication. Charts, averages, projections, adaptive
-  expenditure, and Apple Health export derive one **canonical** reading per day via `pickCanonicalWeights`
-  (preferring authoritative origins over imported, then earliest `measured_at` — morning weigh-in convention);
-  deleting the canonical row via `DELETE /api/weights/id/:id` promotes the next reading on that day.
+  (migration `0025_apple_health`) for import deduplication. Charts, averages, projections, static TDEE,
+  adaptive expenditure, daily CSV export, and Apple Health export derive one **canonical** reading per
+  day via `pickCanonicalWeights` (**literal lowest reading of the day across ALL origins**, tie-break
+  earliest `measured_at` — Phase 14 WS1, 2026-12-16); deleting the canonical row via
+  `DELETE /api/weights/id/:id` promotes the next-lowest reading on that day.
 - `health_metrics` (migration `0025_apple_health`) stores inbound Apple Health activity/recovery samples
   (`steps`, `active_kcal`, `sleep_min`, `resting_hr`, `workout`), deduplicated on `(user_id, metric_type,
   dedupe_key)` where `dedupe_key` is `external_id` when supplied or `${metric_type}:${measured_on}` for
@@ -183,10 +193,11 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
   the top external match so database macros are used whenever available; unmatched items are saved via
   `log_meal` explicit macros with `estimated = true`.
 - `POST /v1/scale/reading` (authenticated with `X-API-Key` / Bearer secret phrase) is the dedicated
-  scale-ingest endpoint used by `listener/body_scale_service.py`: it rejects `stable: false`, ignores
-  readings outside **140–210 lb** (other household members), explicitly records `origin = 'scale'`,
-  derives `measured_on` in `America/Chicago` from `measured_at`, and deduplicates repeat deliveries
-  within 5 minutes (`±0.05 kg`, `±2 Ω`).
+  scale-ingest endpoint used by `listener/body_scale_service.py`: it rejects `stable: false`, filters
+  out other household members using the user's configurable `scale_min_lb`/`scale_max_lb` window
+  (Settings → About you; automatic ±25 lb around recent canonical median when blank), explicitly records
+  `origin = 'scale'`, derives `measured_on` in `America/Chicago` from `measured_at`, and deduplicates
+  repeat deliveries within 5 minutes (`±0.05 kg`, `±2 Ω`).
 - `apps/api/src/lib/weights.ts` computes 7/14/30-day averages, weekly rate (`projectWeight`), goal progress,
   and latest scale reading (`origin = 'scale'`), shared across `/api/weights`, MCP (`log_weight`,
   `get_weight_trend`, `get_latest_scale_reading`), and `/v1/tools/*`.
