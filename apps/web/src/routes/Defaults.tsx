@@ -192,6 +192,7 @@ export function Defaults() {
                             foodId={item.food.id}
                             hasPhoto={item.food.hasPhoto}
                             hasManualPhoto={item.food.hasManualPhoto}
+                            photoVersion={item.food.photoVersion}
                             barcode={item.food.barcode}
                             iconOverride={item.food.iconOverride}
                             attributes={item.food.attributes}

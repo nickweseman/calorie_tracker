@@ -17,7 +17,7 @@ type Executor = Database | Parameters<Parameters<Database['transaction']>[0]>[0]
 import { foodBarcodes, foodPhotos, foods, userFoodPrefs } from '../db/schema.ts';
 import { TtlCache } from './external.ts';
 import type { FatSecretClient } from './fatsecret.ts';
-import { forPicking, recentFoods, visibleTo } from './foods.ts';
+import { forPicking, recentFoods, SHARED_SOURCES, visibleTo } from './foods.ts';
 import { fetchOffImagesByBarcode, fetchOffImagesBySearch } from './icons.ts';
 import {
   analyzePhotoHeuristics,
@@ -236,8 +236,12 @@ export async function getUsualsAndPinned(
 }
 
 /**
- * Uncapped frequency-ranked curation queue (Phase 14 WS3 + Phase 15 WS4):
- * Unpolished foods come first (by frequency desc), polished foods sort to the bottom.
+ * Uncapped curation queue over ALL foods visible to the user (logged, opened-from-search,
+ * barcode-scanned, custom, barcode-reassigned).
+ * Ordering:
+ *   1. Logged foods first (frequency desc, recency tiebreak) — unpolished then polished
+ *   2. Never-logged cached/own foods (most recently cached/created first) — unpolished then polished
+ * Progress counts ("X polished") cover the full queue.
  */
 export async function getCurationQueue(
   db: Database,
@@ -266,12 +270,19 @@ export async function getCurationQueue(
       and(
         visibleTo(userId),
         or(
-          sql`coalesce(freq.cnt, 0) > 0`,
           and(eq(foods.source, 'custom'), eq(foods.createdBy, userId)),
+          inArray(foods.source, SHARED_SOURCES),
         ),
       ),
     )
-    .orderBy(sql`coalesce(freq.cnt, 0) desc, freq.last_at desc nulls last`, asc(foods.name));
+    .orderBy(
+      sql`case when coalesce(freq.cnt, 0) > 0 then 0 else 1 end asc`,
+      sql`coalesce(freq.cnt, 0) desc`,
+      sql`freq.last_at desc nulls last`,
+      sql`coalesce(${foods.offFetchedAt}, ${foods.createdAt}) desc`,
+      sql`${foods.createdAt} desc`,
+      asc(foods.name),
+    );
 
   const hydrated = await forPicking(
     db,
@@ -284,14 +295,19 @@ export async function getCurationQueue(
     logCount: countById.get(f.id) ?? 0,
   }));
 
-  // Phase 15 WS4: re-sort polished items to the bottom while preserving frequency order within each group.
-  const unpolished = withCounts.filter((f) => !f.curatedAt);
-  const polishedList = withCounts.filter((f) => Boolean(f.curatedAt));
-  const items = [...unpolished, ...polishedList];
+  // Logged group first, then never-logged group; polished sink to bottom within each group.
+  const logged = withCounts.filter((f) => f.logCount > 0);
+  const neverLogged = withCounts.filter((f) => f.logCount === 0);
+  const sortPolishedLast = <T extends { curatedAt?: string | null }>(list: T[]): T[] => [
+    ...list.filter((f) => !f.curatedAt),
+    ...list.filter((f) => Boolean(f.curatedAt)),
+  ];
+  const items = [...sortPolishedLast(logged), ...sortPolishedLast(neverLogged)];
+  const polishedCount = items.filter((f) => Boolean(f.curatedAt)).length;
 
   return {
     total: items.length,
-    polished: polishedList.length,
+    polished: polishedCount,
     items,
   };
 }
@@ -385,6 +401,7 @@ export interface BuildIconCandidatesInput {
     buffer: Buffer;
     isManual: boolean;
     hasOriginal: boolean;
+    version?: number;
   } | null;
   fatsecret?: Pick<FatSecretClient, 'search'> | null;
   fetchImpl?: typeof fetch;
@@ -436,7 +453,7 @@ export async function buildIconCandidates(
 
   // 1. Current / uploaded local photo
   if (storedPhoto) {
-    const localUrl = `/api/foods/${food.id}/photo`;
+    const localUrl = `/api/foods/${food.id}/photo${storedPhoto.version ? `?v=${storedPhoto.version}` : ''}`;
     const cachedSourceTag =
       !storedPhoto.isManual && attrUrl
         ? attrIsFs
@@ -768,6 +785,7 @@ export async function getIconCandidates(
       .select({
         foodId: foodPhotos.foodId,
         isManual: foodPhotos.isManual,
+        updatedAt: foodPhotos.updatedAt,
         dataBase64: foodPhotos.dataBase64,
         originalDataBase64: foodPhotos.originalDataBase64,
       })
@@ -796,6 +814,7 @@ export async function getIconCandidates(
           buffer: Buffer.from(photoRow.dataBase64, 'base64'),
           isManual: photoRow.isManual === true,
           hasOriginal: Boolean(photoRow.originalDataBase64),
+          version: photoRow.updatedAt.getTime(),
         }
       : null,
     fatsecret: opts?.fatsecret ?? null,

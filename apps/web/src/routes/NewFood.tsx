@@ -12,6 +12,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { BarcodeScanner } from '../components/BarcodeScanner.tsx';
+import { FoodCurationEditor } from '../components/FoodCurationEditor.tsx';
+import { Sheet } from '../components/Sheet.tsx';
 import { Button, Disclosure, ErrorNote, Field, Toggle, selectInputContents } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useBrands } from '../lib/queries.ts';
@@ -454,6 +456,8 @@ export function NewFood() {
 
   // Two taps, like removing an entry: deleting cannot be undone.
   const [arming, setArming] = useState(false);
+  const [curating, setCurating] = useState(false);
+  const curationDirtyRef = useRef(false);
   const remove = useMutation({
     mutationFn: () => api.deleteFood(editingId as string),
     onSuccess: () => {
@@ -468,9 +472,47 @@ export function NewFood() {
 
   return (
     <>
-      <h1 className="text-ink mb-1 text-lg font-medium">
-        {editingId ? 'Edit food' : copyFromId ? 'Edit your copy' : 'New food'}
-      </h1>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <h1 className="text-ink text-lg font-medium">
+          {editingId ? 'Edit food' : copyFromId ? 'Edit your copy' : 'New food'}
+        </h1>
+        {editingId && existing.data && (
+          <button
+            type="button"
+            onClick={() => setCurating(true)}
+            className="text-accent text-[13px] font-medium underline underline-offset-4"
+          >
+            Polish / Customize
+          </button>
+        )}
+      </div>
+      {curating && editingId && existing.data && (
+        <Sheet
+          key={`curate-${editingId}`}
+          title="Customize name & icon"
+          beforeClose={() => {
+            if (curationDirtyRef.current && !window.confirm('Discard unsaved changes?')) {
+              return false;
+            }
+            return true;
+          }}
+          onClose={() => {
+            curationDirtyRef.current = false;
+            setCurating(false);
+          }}
+        >
+          <FoodCurationEditor
+            food={existing.data}
+            onDirtyChange={(d) => {
+              curationDirtyRef.current = d;
+            }}
+            onSaved={() => {
+              curationDirtyRef.current = false;
+              setCurating(false);
+            }}
+          />
+        </Sheet>
+      )}
       <p className="text-muted mb-4 text-[13px]">
         {copyFromId && existing.data?.gramsUnknown
           ? 'The 1-serving nutrition from the database is prefilled below. Weigh 1 serving (or enter its weight in grams) and save to log this food in grams from now on.'

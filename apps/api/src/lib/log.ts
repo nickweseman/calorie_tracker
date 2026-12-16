@@ -106,6 +106,7 @@ export function toEntryResponse(
   slot: SlotInfo,
   hasPhoto?: boolean,
   hasManualPhoto?: boolean,
+  photoVersion?: number,
 ): LogEntryResponse {
   return {
     ...pickNutrients(entry),
@@ -137,6 +138,7 @@ export function toEntryResponse(
       ...(food.barcode !== undefined ? { barcode: food.barcode } : {}),
       ...(hasPhoto !== undefined ? { hasPhoto } : {}),
       ...(hasManualPhoto !== undefined ? { hasManualPhoto } : {}),
+      ...(photoVersion !== undefined ? { photoVersion } : {}),
       ...(food.attributes ? { attributes: food.attributes } : {}),
     },
   };

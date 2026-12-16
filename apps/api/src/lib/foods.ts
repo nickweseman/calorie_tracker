@@ -406,17 +406,26 @@ export async function lastLoggedGramsMap(
   return new Map(rows.map((r) => [r.foodId, Number(r.grams)]));
 }
 
-/** Map of foodId -> isManual for foods that have a row in `food_photos`. */
+/** Map of foodId -> photo metadata for foods that have a row in `food_photos`. */
 export async function foodPhotoMap(
   db: Database,
   foodIds: string[],
-): Promise<Map<string, boolean>> {
+): Promise<Map<string, { isManual: boolean; version: number }>> {
   if (foodIds.length === 0) return new Map();
   const rows = await db
-    .select({ foodId: foodPhotos.foodId, isManual: foodPhotos.isManual })
+    .select({
+      foodId: foodPhotos.foodId,
+      isManual: foodPhotos.isManual,
+      updatedAt: foodPhotos.updatedAt,
+    })
     .from(foodPhotos)
     .where(inArray(foodPhotos.foodId, foodIds));
-  return new Map(rows.map((r) => [r.foodId, Boolean(r.isManual)]));
+  return new Map(
+    rows.map((r) => [
+      r.foodId,
+      { isManual: Boolean(r.isManual), version: r.updatedAt.getTime() },
+    ]),
+  );
 }
 
 /** Which food IDs have an uploaded custom photo in `food_photos`. */
@@ -528,18 +537,20 @@ export async function forPicking(
     foodPhotoMap(db, ids),
     foodPrefsMap(db, userId, ids),
   ]);
-  return withS.map((f) =>
-    applyFoodPref(
+  return withS.map((f) => {
+    const photo = photoMap.get(f.id);
+    return applyFoodPref(
       {
         ...f,
         usualGrams: usual.get(f.id) ?? null,
         lastLoggedGrams: lastLogged.get(f.id) ?? null,
-        hasPhoto: photoMap.has(f.id),
-        hasManualPhoto: photoMap.get(f.id) === true,
+        hasPhoto: Boolean(photo),
+        hasManualPhoto: photo?.isManual === true,
+        ...(photo ? { photoVersion: photo.version } : {}),
       },
       prefs.get(f.id),
-    ),
-  );
+    );
+  });
 }
 
 /**

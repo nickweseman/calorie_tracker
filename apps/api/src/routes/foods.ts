@@ -227,14 +227,24 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const [prefs, photoRow] = await Promise.all([
         foodPrefsMap(db, user.id, [food.id]),
         db
-          .select({ foodId: foodPhotos.foodId })
+          .select({
+            foodId: foodPhotos.foodId,
+            isManual: foodPhotos.isManual,
+            updatedAt: foodPhotos.updatedAt,
+          })
           .from(foodPhotos)
           .where(eq(foodPhotos.foodId, food.id))
           .limit(1),
         recordFoodView(db, user.id, food.id),
       ]);
+      const p = photoRow[0];
       return applyFoodPref(
-        { ...food, hasPhoto: photoRow.length > 0 },
+        {
+          ...food,
+          hasPhoto: Boolean(p),
+          hasManualPhoto: p?.isManual === true,
+          ...(p ? { photoVersion: p.updatedAt.getTime() } : {}),
+        },
         prefs.get(food.id),
       );
     },
@@ -634,28 +644,47 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           barcodesOf(db, user.id, result.food.id, result.food.barcode),
           foodPrefsMap(db, user.id, allIds),
           db
-            .select({ foodId: foodPhotos.foodId })
+            .select({
+              foodId: foodPhotos.foodId,
+              isManual: foodPhotos.isManual,
+              updatedAt: foodPhotos.updatedAt,
+            })
             .from(foodPhotos)
             .where(inArray(foodPhotos.foodId, allIds)),
           recordFoodView(db, user.id, result.food.id),
           recordBarcodeScan(db, user.id, req.params.code, 'ok', result.food.id),
         ]);
-        const photoSet = new Set(photoRows.map((p) => p.foodId));
+        const photoById = new Map(photoRows.map((p) => [p.foodId, p]));
+        const p = photoById.get(result.food.id);
         return {
           status: 'ok' as const,
           food: applyFoodPref(
-            { ...result.food, barcodes: codes, hasPhoto: photoSet.has(result.food.id) },
+            {
+              ...result.food,
+              barcodes: codes,
+              hasPhoto: Boolean(p),
+              hasManualPhoto: p?.isManual === true,
+              ...(p ? { photoVersion: p.updatedAt.getTime() } : {}),
+            },
             prefs.get(result.food.id),
           ),
           ...(result.conflicts
             ? {
-                conflicts: result.conflicts.map((c) => ({
-                  ...c,
-                  food: applyFoodPref(
-                    { ...c.food, hasPhoto: photoSet.has(c.food.id) },
-                    prefs.get(c.food.id),
-                  ),
-                })),
+                conflicts: result.conflicts.map((c) => {
+                  const cp = photoById.get(c.food.id);
+                  return {
+                    ...c,
+                    food: applyFoodPref(
+                      {
+                        ...c.food,
+                        hasPhoto: Boolean(cp),
+                        hasManualPhoto: cp?.isManual === true,
+                        ...(cp ? { photoVersion: cp.updatedAt.getTime() } : {}),
+                      },
+                      prefs.get(c.food.id),
+                    ),
+                  };
+                }),
               }
             : {}),
         };
@@ -687,14 +716,24 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const [prefs, photoRow] = await Promise.all([
         foodPrefsMap(db, user.id, [food.id]),
         db
-          .select({ foodId: foodPhotos.foodId })
+          .select({
+            foodId: foodPhotos.foodId,
+            isManual: foodPhotos.isManual,
+            updatedAt: foodPhotos.updatedAt,
+          })
           .from(foodPhotos)
           .where(eq(foodPhotos.foodId, food.id))
           .limit(1),
         recordFoodView(db, user.id, food.id),
       ]);
+      const p = photoRow[0];
       return applyFoodPref(
-        { ...food, hasPhoto: photoRow.length > 0 },
+        {
+          ...food,
+          hasPhoto: Boolean(p),
+          hasManualPhoto: p?.isManual === true,
+          ...(p ? { photoVersion: p.updatedAt.getTime() } : {}),
+        },
         prefs.get(food.id),
       );
     },
@@ -1038,13 +1077,23 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         barcodesOf(db, user.id, row.id, row.barcode),
         foodPrefsMap(db, user.id, [row.id]),
         db
-          .select({ foodId: foodPhotos.foodId })
+          .select({
+            foodId: foodPhotos.foodId,
+            isManual: foodPhotos.isManual,
+            updatedAt: foodPhotos.updatedAt,
+          })
           .from(foodPhotos)
           .where(eq(foodPhotos.foodId, row.id))
           .limit(1),
       ]);
+      const p = photoRow[0];
       return applyFoodPref(
-        { ...toFoodResponse(row, servings, codes), hasPhoto: photoRow.length > 0 },
+        {
+          ...toFoodResponse(row, servings, codes),
+          hasPhoto: Boolean(p),
+          hasManualPhoto: p?.isManual === true,
+          ...(p ? { photoVersion: p.updatedAt.getTime() } : {}),
+        },
         prefs.get(row.id),
       );
     },
@@ -1143,13 +1192,23 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           tx.select().from(foodServings).where(eq(foodServings.foodId, row.id)),
           foodPrefsMap(db, user.id, [row.id]),
           tx
-            .select({ foodId: foodPhotos.foodId })
+            .select({
+              foodId: foodPhotos.foodId,
+              isManual: foodPhotos.isManual,
+              updatedAt: foodPhotos.updatedAt,
+            })
             .from(foodPhotos)
             .where(eq(foodPhotos.foodId, row.id))
             .limit(1),
         ]);
+        const p = photoRow[0];
         return applyFoodPref(
-          { ...toFoodResponse(row, current, codes), hasPhoto: photoRow.length > 0 },
+          {
+            ...toFoodResponse(row, current, codes),
+            hasPhoto: Boolean(p),
+            hasManualPhoto: p?.isManual === true,
+            ...(p ? { photoVersion: p.updatedAt.getTime() } : {}),
+          },
           prefs.get(row.id),
         );
       });
@@ -1188,12 +1247,16 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         return reply.status(304).send();
       }
 
+      const cacheControl = req.query.v
+        ? 'private, max-age=31536000, immutable'
+        : 'private, no-cache';
+
       if (wantOriginal && photo.originalDataBase64 && photo.originalMime) {
         const origBuf = Buffer.from(photo.originalDataBase64, 'base64');
         return reply
           .header('Content-Type', photo.originalMime)
           .header('ETag', etag)
-          .header('Cache-Control', 'private, max-age=86400')
+          .header('Cache-Control', cacheControl)
           .send(origBuf);
       }
 
@@ -1204,7 +1267,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           return reply
             .header('Content-Type', scaled.mime)
             .header('ETag', etag)
-            .header('Cache-Control', 'private, max-age=86400')
+            .header('Cache-Control', cacheControl)
             .send(scaled.buffer);
         } catch {
           // Fall through to master
@@ -1214,7 +1277,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return reply
         .header('Content-Type', photo.mime)
         .header('ETag', etag)
-        .header('Cache-Control', 'private, max-age=86400')
+        .header('Cache-Control', cacheControl)
         .send(buf);
     },
   );

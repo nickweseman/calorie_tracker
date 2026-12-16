@@ -173,6 +173,7 @@ export function FoodIcon({
   foodId,
   hasPhoto,
   hasManualPhoto,
+  photoVersion,
   barcode,
   iconOverride,
   attributes,
@@ -184,6 +185,7 @@ export function FoodIcon({
   foodId?: string | null;
   hasPhoto?: boolean;
   hasManualPhoto?: boolean;
+  photoVersion?: number | undefined;
   barcode?: string | null;
   iconOverride?: string | null;
   attributes?: FoodAttributes | null | undefined;
@@ -198,7 +200,7 @@ export function FoodIcon({
   useEffect(() => {
     setFailedUploaded(false);
     setFailedRemote(false);
-  }, [foodId, iconOverride, hasPhoto, cacheBust]);
+  }, [foodId, iconOverride, hasPhoto, photoVersion, cacheBust]);
 
   const dim =
     size === 'xs'
@@ -212,9 +214,10 @@ export function FoodIcon({
     size === 'xs' ? 'size-5' : size === 'sm' ? 'size-6' : size === 'md' ? 'size-7' : 'size-8';
   const tilePadding = size === 'xs' ? 'p-0.5' : 'p-1';
 
+  const effectiveVersion = cacheBust ?? photoVersion;
   const photoUrl =
     foodId && !failedUploaded
-      ? `/api/foods/${foodId}/photo${cacheBust ? `?v=${cacheBust}` : ''}`
+      ? `/api/foods/${foodId}/photo${effectiveVersion ? `?v=${effectiveVersion}` : ''}`
       : null;
 
   // 1. Explicit manual override wins everywhere.

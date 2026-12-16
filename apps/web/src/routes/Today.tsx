@@ -88,7 +88,7 @@ export function Today() {
   const date = params.date ?? today;
   const day = useDay(date);
   const maintenance = useMaintenance();
-  const { update, remove, confirmSlot, overrideDefault, materializeDefault, setDayNote } =
+  const { add, update, remove, confirmSlot, overrideDefault, materializeDefault, setDayNote } =
     useLogMutations(date);
 
   const [notice, setNotice] = useState<string | null>(null);
@@ -173,7 +173,7 @@ export function Today() {
     },
   });
 
-  const [confirmRemove, setConfirmRemove] = useState<LogEntryResponse | null>(null);
+  const [longPressEntry, setLongPressEntry] = useState<LogEntryResponse | null>(null);
   const [dismissedWeighBanner, setDismissedWeighBanner] = useState(false);
   const [dismissedStalePlanBanner, setDismissedStalePlanBanner] = useState(false);
 
@@ -233,7 +233,7 @@ export function Today() {
         .flatMap((s) => s.entries)
         .find((e) => e.id === entryId);
       if (!entry || entry.fromDefault) return;
-      setConfirmRemove(entry);
+      setLongPressEntry(entry);
     },
   );
 
@@ -799,13 +799,13 @@ export function Today() {
         </div>
       )}
 
-      {confirmRemove && (
+      {longPressEntry && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-labelledby="confirm-remove-title"
+          aria-labelledby="entry-actions-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setConfirmRemove(null)}
+          onClick={() => setLongPressEntry(null)}
         >
           <div
             className="bg-card border-line w-full max-w-xs space-y-4 rounded-2xl border p-5 shadow-xl"
@@ -813,35 +813,54 @@ export function Today() {
           >
             <div className="space-y-1">
               <h2
-                id="confirm-remove-title"
+                id="entry-actions-title"
                 className="text-ink text-base font-semibold"
               >
-                Remove {confirmRemove.food.name}?
+                {longPressEntry.food.name}
               </h2>
               <p className="text-muted text-[13px]">
-                {formatAmount(confirmRemove.grams, confirmRemove.food.gramsUnknown)} ·{' '}
-                {Math.round(confirmRemove.kcal)} kcal
+                {formatAmount(longPressEntry.grams, longPressEntry.food.gramsUnknown)} ·{' '}
+                {Math.round(longPressEntry.kcal)} kcal
               </p>
             </div>
-            <div className="flex gap-2">
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => setConfirmRemove(null)}
-                className="border-line text-muted active:bg-surface min-h-11 flex-1 rounded-xl border text-sm font-medium"
+                disabled={add.isPending}
+                onClick={() => {
+                  const target = longPressEntry;
+                  setLongPressEntry(null);
+                  add.mutate({
+                    foodId: target.food.id,
+                    grams: target.grams,
+                    slotId: target.slotId,
+                    loggedOn: date,
+                    status: target.status,
+                    ...(target.gramsEstimated ? { gramsEstimated: true } : {}),
+                  });
+                }}
+                className="bg-accent text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
               >
-                Cancel
+                Add another
               </button>
               <button
                 type="button"
                 disabled={remove.isPending}
                 onClick={() => {
-                  const id = confirmRemove.id;
-                  setConfirmRemove(null);
+                  const id = longPressEntry.id;
+                  setLongPressEntry(null);
                   remove.mutate(id);
                 }}
-                className="bg-danger text-surface min-h-11 flex-1 rounded-xl text-sm font-semibold disabled:opacity-50"
+                className="bg-danger text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
               >
                 Remove
+              </button>
+              <button
+                type="button"
+                onClick={() => setLongPressEntry(null)}
+                className="border-line text-muted active:bg-surface min-h-11 w-full rounded-xl border text-sm font-medium"
+              >
+                Cancel
               </button>
             </div>
           </div>
@@ -1033,6 +1052,7 @@ function EntryTile({
             foodId={entry.food.id}
             hasPhoto={entry.food.hasPhoto}
             hasManualPhoto={entry.food.hasManualPhoto}
+            photoVersion={entry.food.photoVersion}
             barcode={entry.food.barcode}
             iconOverride={entry.food.iconOverride}
             attributes={entry.food.attributes}

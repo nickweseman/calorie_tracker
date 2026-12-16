@@ -9,9 +9,10 @@ import {
   type LogEntryResponse,
 } from '@eats/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
+import { FoodCurationEditor } from './FoodCurationEditor.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
 import { SourceBadge } from './SourceBadge.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
@@ -70,6 +71,8 @@ export function EntrySheet({
   const [loadedUpdatedAt, setLoadedUpdatedAt] = useState<string | undefined>(entry.updatedAt);
   const [staleConflict, setStaleConflict] = useState(false);
   const [discardWarn, setDiscardWarn] = useState(false);
+  const [curating, setCurating] = useState(false);
+  const curationDirtyRef = useRef(false);
 
   const initialGramsStr = String(
     byServing ? round(entry.grams / 100, 2) : round(entry.grams),
@@ -189,9 +192,40 @@ export function EntrySheet({
     { id: entry.slotId, name: entry.slotName, slug: null, sortOrder: 0, defaultTime: null, archivedAt: null },
   ];
 
+  if (curating && food.data) {
+    return (
+      <Sheet
+        key="curate"
+        title="Customize name & icon"
+        beforeClose={() => {
+          if (curationDirtyRef.current && !window.confirm('Discard unsaved changes?')) {
+            return false;
+          }
+          return true;
+        }}
+        onClose={() => {
+          curationDirtyRef.current = false;
+          setCurating(false);
+        }}
+      >
+        <FoodCurationEditor
+          food={food.data}
+          onDirtyChange={(d) => {
+            curationDirtyRef.current = d;
+          }}
+          onSaved={() => {
+            curationDirtyRef.current = false;
+            setCurating(false);
+          }}
+        />
+      </Sheet>
+    );
+  }
+
   return (
     <Sheet
-      title={entry.food.name}
+      key="entry"
+      title={food.data?.name ?? entry.food.name}
       titleMark={
         <>
           <OneOffMark show={entry.food.oneOff} />
@@ -244,16 +278,27 @@ export function EntrySheet({
             the default.
           </p>
         )}
-        <div className="-mt-1 flex flex-wrap items-center gap-2">
-          <SourceBadge
-            source={entry.food.source}
-            estimated={entry.food.estimated}
-            oneOff={entry.food.oneOff}
-          />
-          {entry.origin !== 'web' && (
-            <span className="text-faint text-[12px]">
-              Logged via {originLabel(entry.origin)}
-            </span>
+        <div className="-mt-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <SourceBadge
+              source={entry.food.source}
+              estimated={entry.food.estimated}
+              oneOff={entry.food.oneOff}
+            />
+            {entry.origin !== 'web' && (
+              <span className="text-faint text-[12px]">
+                Logged via {originLabel(entry.origin)}
+              </span>
+            )}
+          </div>
+          {!entry.food.oneOff && food.data && (
+            <button
+              type="button"
+              onClick={() => setCurating(true)}
+              className="text-accent text-[12px] font-medium underline underline-offset-4"
+            >
+              Polish / Customize
+            </button>
           )}
         </div>
 

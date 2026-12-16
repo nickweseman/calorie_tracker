@@ -324,6 +324,7 @@ export function FoodCurationEditor({
           foodId={food.id}
           hasPhoto={sourceFood.hasPhoto || selectedOverride === 'photo'}
           hasManualPhoto={sourceFood.hasManualPhoto || selectedOverride === 'photo'}
+          photoVersion={sourceFood.photoVersion}
           barcode={sourceFood.barcode}
           iconOverride={
             stagedCrop && selectedOverride === 'photo'

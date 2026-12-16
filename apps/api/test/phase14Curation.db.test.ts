@@ -406,4 +406,117 @@ describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (
     assert.ok(queue.total >= 23, `expected uncapped queue >= 23, got ${queue.total}`);
     assert.equal(queue.polished, 1);
   });
+
+  it('includes cached never-logged FatSecret foods in curation queue, keeps them after deleting log entries, and persists polished state', async () => {
+    // 1. Cache two FatSecret foods (simulating opening detail from search without logging).
+    const olderFs = await upsertExternalFood(db, {
+      source: 'fatsecret',
+      sourceId: `${tag}-fs-never-1`,
+      name: 'StarKist Wild Pink Salmon Older',
+      brand: 'StarKist',
+      barcode: '0080000999001',
+      gramsUnknown: false,
+      per100g: per100gFields({ kcal100g: 110, fat100g: 2, carbs100g: 0, protein100g: 23 }),
+      servings: [{ label: '1 can', grams: 142 }],
+    });
+    // Ensure distinct offFetchedAt / createdAt timestamps for deterministic ordering.
+    await db
+      .update(foods)
+      .set({
+        offFetchedAt: new Date(Date.now() - 60_000),
+        createdAt: new Date(Date.now() - 60_000),
+      })
+      .where(eq(foods.id, olderFs.id));
+
+    const newerFs = await upsertExternalFood(db, {
+      source: 'fatsecret',
+      sourceId: `${tag}-fs-never-2`,
+      name: 'Chicken of the Sea Pink Salmon Newer',
+      brand: 'Chicken of the Sea',
+      barcode: '0048000999002',
+      gramsUnknown: false,
+      per100g: per100gFields({ kcal100g: 100, fat100g: 1.5, carbs100g: 0, protein100g: 21 }),
+      servings: [{ label: '1 can', grams: 142 }],
+    });
+
+    const q1Res = await app.inject({
+      method: 'GET',
+      url: '/api/foods/curation-queue',
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(q1Res.statusCode, 200);
+    const q1 = q1Res.json() as {
+      total: number;
+      polished: number;
+      items: { id: string; name: string; logCount?: number; curatedAt?: string | null }[];
+    };
+    const idxNewer = q1.items.findIndex((f) => f.id === newerFs.id);
+    const idxOlder = q1.items.findIndex((f) => f.id === olderFs.id);
+    assert.ok(idxNewer >= 0, 'cached FatSecret food (newer) should appear in curation queue');
+    assert.ok(idxOlder >= 0, 'cached FatSecret food (older) should appear in curation queue');
+    assert.equal(q1.items[idxNewer]!.logCount, 0);
+    assert.equal(q1.items[idxOlder]!.logCount, 0);
+    // Logged foods come before never-logged cached foods; newer cached comes before older cached.
+    const lastLoggedIdx = q1.items.reduce(
+      (acc, f, idx) => ((f.logCount ?? 0) > 0 ? idx : acc),
+      -1,
+    );
+    assert.ok(idxNewer > lastLoggedIdx, 'never-logged foods must come after logged foods');
+    assert.ok(idxNewer < idxOlder, 'most recently cached food must come before older cached food');
+
+    // 2. Log newerFs, polish it, then delete the log entry -> must remain in queue with polished state intact.
+    const logRes = await app.inject({
+      method: 'POST',
+      url: '/api/log',
+      headers: { cookie: cookieHeader },
+      payload: {
+        foodId: newerFs.id,
+        grams: 142,
+        slotId,
+        loggedOn: today,
+        status: 'eaten',
+      },
+    });
+    assert.equal(logRes.statusCode, 200);
+    const entryId = (logRes.json() as { id: string }).id;
+
+    const polishRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/foods/${newerFs.id}/prefs`,
+      headers: { cookie: cookieHeader },
+      payload: { displayName: 'Pink Salmon', curated: true },
+    });
+    assert.equal(polishRes.statusCode, 200);
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/log/${entryId}`,
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(delRes.statusCode, 200);
+
+    const q2Res = await app.inject({
+      method: 'GET',
+      url: '/api/foods/curation-queue',
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(q2Res.statusCode, 200);
+    const q2 = q2Res.json() as {
+      total: number;
+      polished: number;
+      items: { id: string; name: string; logCount?: number; curatedAt?: string | null }[];
+    };
+    const afterNewerIdx = q2.items.findIndex((f) => f.id === newerFs.id);
+    const afterOlderIdx = q2.items.findIndex((f) => f.id === olderFs.id);
+    assert.ok(afterNewerIdx >= 0, 'food must stay in curation queue after deleting its only log entry');
+    assert.equal(q2.items[afterNewerIdx]!.logCount, 0);
+    assert.equal(q2.items[afterNewerIdx]!.name, 'Pink Salmon');
+    assert.ok(q2.items[afterNewerIdx]!.curatedAt, 'polished state must persist after deleting log entry');
+    assert.equal(q2.polished, q1.polished + 1, 'polished count must cover full queue including never-logged');
+    // Polished sinks to bottom within the never-logged group (after unpolished olderFs).
+    assert.ok(
+      afterNewerIdx > afterOlderIdx,
+      'polished never-logged food must sink below unpolished never-logged food',
+    );
+  });
 });

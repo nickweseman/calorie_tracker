@@ -160,6 +160,7 @@ function defaultItemToEntry(
   origin: Origin,
   hasPhoto?: boolean,
   hasManualPhoto?: boolean,
+  photoVersion?: number,
 ): LogEntryResponse {
   return {
     ...pickNutrients(item),
@@ -187,6 +188,7 @@ function defaultItemToEntry(
       barcode: food.barcode ?? null,
       ...(hasPhoto !== undefined ? { hasPhoto } : {}),
       ...(hasManualPhoto !== undefined ? { hasManualPhoto } : {}),
+      ...(photoVersion !== undefined ? { photoVersion } : {}),
       ...(food.attributes ? { attributes: food.attributes } : {}),
     },
   };
@@ -260,6 +262,7 @@ export async function getDefaultMealsForUser(
     const found = active.get(slot.id);
     const items = (found?.items ?? []).map(({ item, food }) => {
       const pref = prefs.get(food.id);
+      const photo = photoMap.get(food.id);
       return {
         ...pickNutrients(item),
         id: item.id,
@@ -274,8 +277,9 @@ export async function getDefaultMealsForUser(
           oneOff: food.oneOff,
           gramsUnknown: food.gramsUnknown ?? false,
           barcode: food.barcode ?? null,
-          hasPhoto: photoMap.has(food.id),
-          hasManualPhoto: photoMap.get(food.id) === true,
+          hasPhoto: Boolean(photo),
+          hasManualPhoto: photo?.isManual === true,
+          ...(photo ? { photoVersion: photo.version } : {}),
           iconOverride: pref?.iconOverride ?? null,
           attributes: food.attributes ?? null,
         },
@@ -512,6 +516,7 @@ export async function resolveDay(
       } else {
         defaultState = 'active';
         for (const { item, food } of activeDefault.items) {
+          const photo = photoMap.get(food.id);
           entries.push(
             applyEntryPref(
               defaultItemToEntry(
@@ -521,8 +526,9 @@ export async function resolveDay(
                 date,
                 virtualStatus,
                 activeDefault.meal.origin,
-                photoMap.has(food.id),
-                photoMap.get(food.id) === true,
+                Boolean(photo),
+                photo?.isManual === true,
+                photo?.version,
               ),
             ),
           );
@@ -531,14 +537,16 @@ export async function resolveDay(
     }
 
     for (const { entry, food } of real) {
+      const photo = photoMap.get(food.id);
       entries.push(
         applyEntryPref(
           toEntryResponse(
             entry,
             food,
             slot,
-            photoMap.has(food.id),
-            photoMap.get(food.id) === true,
+            Boolean(photo),
+            photo?.isManual === true,
+            photo?.version,
           ),
         ),
       );
@@ -1357,6 +1365,7 @@ function hydrateSavedMeals(
     food: FoodRow;
     hasPhoto?: boolean;
     hasManualPhoto?: boolean;
+    photoVersion?: number;
     iconOverride?: string | null;
   }[],
 ): SavedMealResponse[] {
@@ -1367,6 +1376,7 @@ function hydrateSavedMeals(
       food: FoodRow;
       hasPhoto?: boolean;
       hasManualPhoto?: boolean;
+      photoVersion?: number;
       iconOverride?: string | null;
     }[]
   >();
@@ -1377,7 +1387,7 @@ function hydrateSavedMeals(
   }
   return mealRows.map((m) => {
     const items = (byMeal.get(m.id) ?? []).map(
-      ({ item, food, hasPhoto, hasManualPhoto, iconOverride }) => ({
+      ({ item, food, hasPhoto, hasManualPhoto, photoVersion, iconOverride }) => ({
         ...(item.snapshot ?? snapshotFor(food, item.grams)),
         id: item.id,
         sortOrder: item.sortOrder,
@@ -1393,6 +1403,7 @@ function hydrateSavedMeals(
           barcode: food.barcode ?? null,
           hasPhoto: Boolean(hasPhoto),
           hasManualPhoto: Boolean(hasManualPhoto),
+          ...(photoVersion !== undefined ? { photoVersion } : {}),
           iconOverride: iconOverride ?? null,
           attributes: food.attributes ?? null,
         },
@@ -1435,12 +1446,14 @@ export async function listSavedMeals(
   ]);
   const adjustedItems = itemRows.map((r) => {
     const pref = prefs.get(r.food.id);
+    const photo = photoMap.get(r.food.id);
     const customName = pref?.displayName?.trim();
     return {
       ...r,
       food: customName ? { ...r.food, name: customName } : r.food,
-      hasPhoto: photoMap.has(r.food.id),
-      hasManualPhoto: photoMap.get(r.food.id) === true,
+      hasPhoto: Boolean(photo),
+      hasManualPhoto: photo?.isManual === true,
+      ...(photo ? { photoVersion: photo.version } : {}),
       iconOverride: pref?.iconOverride ?? null,
     };
   });

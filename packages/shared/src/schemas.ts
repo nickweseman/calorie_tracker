@@ -304,6 +304,8 @@ export const foodResponse = nutrientsPer100gResponse.extend({
   hasPhoto: z.boolean().optional(),
   /** True when the photo in food_photos was manually uploaded or explicitly picked by the user. */
   hasManualPhoto: z.boolean().optional(),
+  /** Epoch ms timestamp of food_photos.updated_at for cache-busting `/api/foods/:id/photo?v=...`. */
+  photoVersion: z.number().int().optional(),
   /** Original source name when the user has set a custom display name override. */
   originalName: z.string().nullable().optional(),
   /** Non-null when pinned to the staples grid at top of Add (0-indexed order). */
@@ -808,6 +810,7 @@ export const defaultMealItemResponse = nutrientsResponse.extend({
     barcode: z.string().nullable().optional(),
     hasPhoto: z.boolean().optional(),
     hasManualPhoto: z.boolean().optional(),
+    photoVersion: z.number().int().optional(),
     iconOverride: z.string().nullable().optional(),
     attributes: foodAttributesSchema.nullable().optional(),
   }),
@@ -891,6 +894,7 @@ export const logEntryResponse = nutrientsResponse.extend({
     barcode: z.string().nullable().optional(),
     hasPhoto: z.boolean().optional(),
     hasManualPhoto: z.boolean().optional(),
+    photoVersion: z.number().int().optional(),
     originalName: z.string().nullable().optional(),
     iconOverride: z.string().nullable().optional(),
     attributes: foodAttributesSchema.nullable().optional(),

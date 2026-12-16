@@ -64,8 +64,8 @@ export function Curation() {
           {queue.data && (
             <p className="text-muted text-[12px]">
               <span className="nums text-ink font-semibold">{queue.data.polished}</span> of{' '}
-              <span className="nums">{queue.data.total}</span> polished · sorted by how often
-              you log them
+              <span className="nums">{queue.data.total}</span> polished · logged first, then
+              recently added
             </p>
           )}
         </div>
@@ -148,6 +148,7 @@ export function Curation() {
                     foodId={f.id}
                     hasPhoto={f.hasPhoto}
                     hasManualPhoto={f.hasManualPhoto}
+                    photoVersion={f.photoVersion}
                     barcode={f.barcode}
                     iconOverride={f.iconOverride}
                     attributes={f.attributes}
@@ -158,7 +159,8 @@ export function Curation() {
                   <div className="min-w-0 flex-1">
                     <p className="text-ink truncate text-[13px] font-medium">{f.name}</p>
                     <p className="text-faint nums text-[11px]">
-                      #{idx + 1} · Logged {f.logCount ?? 0}×
+                      #{idx + 1} ·{' '}
+                      {(f.logCount ?? 0) > 0 ? `Logged ${f.logCount}×` : 'Not logged yet'}
                       {f.curatedAt ? ' · ✓ Polished' : ''}
                     </p>
                   </div>
@@ -190,7 +192,10 @@ export function Curation() {
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="bg-surface text-muted nums rounded-full px-2.5 py-0.5 text-[11px] font-medium">
-                {activeIndex + 1} of {visibleItems.length} · Logged {activeFood.logCount ?? 0}×
+                {activeIndex + 1} of {visibleItems.length} ·{' '}
+                {(activeFood.logCount ?? 0) > 0
+                  ? `Logged ${activeFood.logCount}×`
+                  : 'Not logged yet'}
               </span>
               <SourceBadge
                 source={activeFood.source}

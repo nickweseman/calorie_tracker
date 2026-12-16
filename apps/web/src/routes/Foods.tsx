@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router';
 import { BottomBar, BottomBarSpacer } from '../components/BottomBar.tsx';
 import { DuplicatesCard } from '../components/DuplicatesCard.tsx';
 import { AvoidAllergenBadge } from '../components/FoodAttributes.tsx';
+import { FoodCurationEditor } from '../components/FoodCurationEditor.tsx';
 import { FoodIcon } from '../components/FoodIcon.tsx';
 import { SourceCredit } from '../components/SourceCredit.tsx';
 import { FoodName, ROW } from '../components/FoodRow.tsx';
@@ -139,6 +140,8 @@ export function Foods() {
   /** Select mode: null when off, else the foods ticked so far. */
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [merging, setMerging] = useState(false);
+  const [curatingFood, setCuratingFood] = useState<MyFoodResponse | null>(null);
+  const curationDirtyRef = useRef(false);
   const [visibleCount, setVisibleCount] = useState(100);
   /** What the last bulk action did, said once. */
   const [notice, setNotice] = useState<string | null>(null);
@@ -488,12 +491,13 @@ export function Foods() {
                     }}
                     onClick={(e) => {
                       if (selected) toggle(f.id, e.shiftKey, shown);
-                      // A shared food's values aren't yours to edit, so a tap
-                      // goes to what you can do with it.
-                      else if (isShared(f) || e.shiftKey) {
+                      else if (e.shiftKey) {
                         setNotice(null);
                         anchor.current = f.id;
                         setSelected(new Set([f.id]));
+                      } else if (isShared(f)) {
+                        setNotice(null);
+                        setCuratingFood(f);
                       } else navigate(`/foods/${f.id}/edit?from=foods`);
                     }}
                     className={`${ROW} gap-3`}
@@ -503,6 +507,7 @@ export function Foods() {
                       foodId={f.id}
                       hasPhoto={f.hasPhoto}
                       hasManualPhoto={f.hasManualPhoto}
+                      photoVersion={f.photoVersion}
                       barcode={f.barcode}
                       iconOverride={f.iconOverride}
                       attributes={f.attributes}
@@ -566,6 +571,15 @@ export function Foods() {
               hiddenView={active.key === 'hidden'}
               onCancel={() => setSelected(null)}
               onMerge={() => setMerging(true)}
+              onPolish={
+                picked.length === 1 && active.key !== 'hidden'
+                  ? () => {
+                      const target = picked[0]!;
+                      setSelected(null);
+                      setCuratingFood(target);
+                    }
+                  : undefined
+              }
               onDone={(message) => {
                 setNotice(message);
                 setSelected(null);
@@ -573,6 +587,53 @@ export function Foods() {
             />
           </BottomBar>
         </>
+      )}
+
+      {curatingFood && (
+        <Sheet
+          key={`curate-${curatingFood.id}`}
+          title="Customize name & icon"
+          beforeClose={() => {
+            if (curationDirtyRef.current && !window.confirm('Discard unsaved changes?')) {
+              return false;
+            }
+            return true;
+          }}
+          onClose={() => {
+            curationDirtyRef.current = false;
+            setCuratingFood(null);
+          }}
+        >
+          <FoodCurationEditor
+            food={curatingFood}
+            onDirtyChange={(d) => {
+              curationDirtyRef.current = d;
+            }}
+            onSaved={(updated) => {
+              curationDirtyRef.current = false;
+              setCuratingFood(null);
+              setNotice(`Saved ${updated.name}.`);
+            }}
+          />
+          <div className="border-line mt-4 flex items-center justify-between border-t pt-3">
+            <span className="text-faint text-[12px]">
+              Need to hide, merge, or delete this food?
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const target = curatingFood;
+                curationDirtyRef.current = false;
+                setCuratingFood(null);
+                anchor.current = target.id;
+                setSelected(new Set([target.id]));
+              }}
+              className="text-muted active:text-ink text-[12px] font-medium underline underline-offset-4"
+            >
+              Manage…
+            </button>
+          </div>
+        </Sheet>
       )}
 
       {merging && selected && (
@@ -647,6 +708,7 @@ function SelectionBar({
   hiddenView,
   onCancel,
   onMerge,
+  onPolish,
   onDone,
 }: {
   picked: MyFoodResponse[];
@@ -654,6 +716,7 @@ function SelectionBar({
   hiddenView: boolean;
   onCancel: () => void;
   onMerge: () => void;
+  onPolish?: (() => void) | undefined;
   onDone: (message: string) => void;
 }) {
   const bulk = useBulk(onDone);
@@ -736,6 +799,11 @@ function SelectionBar({
         </div>
       ) : (
         <div className="flex gap-2">
+          {onPolish && (
+            <Button variant="ghost" className="flex-1" onClick={onPolish}>
+              Polish
+            </Button>
+          )}
           <Button className="flex-1" disabled={none} onClick={onMerge}>
             Merge…
           </Button>

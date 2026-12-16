@@ -697,6 +697,7 @@ export function FoodPicker({
                       foodId={f.id}
                       hasPhoto={f.hasPhoto}
                       hasManualPhoto={f.hasManualPhoto}
+                      photoVersion={f.photoVersion}
                       barcode={f.barcode}
                       iconOverride={f.iconOverride}
                       attributes={f.attributes}
@@ -1325,6 +1326,7 @@ function FoodList({
                 foodId={f.id}
                 hasPhoto={f.hasPhoto}
                 hasManualPhoto={f.hasManualPhoto}
+                photoVersion={f.photoVersion}
                 barcode={f.barcode}
                 iconOverride={f.iconOverride}
                 attributes={f.attributes}
@@ -1556,6 +1558,7 @@ function QuantitySheet({
               foodId={food.id}
               hasPhoto={food.hasPhoto}
               hasManualPhoto={food.hasManualPhoto}
+              photoVersion={food.photoVersion}
               barcode={food.barcode}
               iconOverride={food.iconOverride}
               attributes={food.attributes}
