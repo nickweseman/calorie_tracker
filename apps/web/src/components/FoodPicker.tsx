@@ -43,7 +43,6 @@ import { AddPlate, WeighList } from './WeighIn.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import {
   keys,
-  useDay,
   useLogMutations,
   useProfile,
   useRecentFoods,
@@ -106,17 +105,7 @@ export function FoodPicker({
     barcode?: string;
     conflicts?: BarcodeConflictItem[];
   } | null>(null);
-  const [defaultConflict, setDefaultConflict] = useState<{
-    food: FoodResponse;
-    grams: number;
-  } | null>(null);
   const weighIn = useWeighIn(date);
-  const dayQuery = useDay(date);
-  const slotHasVirtualDefault = Boolean(
-    dayQuery.data?.slots.some(
-      (s) => s.id === slot.id && s.entries.some((e) => e.fromDefault),
-    ),
-  );
 
   // One-flow scan-to-log: after saving a newly created food from an unknown
   // barcode, open it straight into the amount sheet ready to log.
@@ -137,7 +126,7 @@ export function FoodPicker({
     searchRef.current?.focus();
   };
 
-  const { add, addMany, remove, overrideDefault } = useLogMutations(date);
+  const { add, addMany, remove } = useLogMutations(date);
   /** The last quick-logged item or plate, while it can still be undone. */
   const [last, setLast] = useState<{
     entryIds: string[];
@@ -147,42 +136,27 @@ export function FoodPicker({
 
   const defaultStatus: EntryStatus = date > toDateKey() ? 'planned' : 'eaten';
 
-  const commitQuickAdd = (food: FoodResponse, grams: number, replaceDefault = false) => {
-    const doAdd = () => {
-      add.mutate(
-        {
-          foodId: food.id,
-          grams,
-          slotId: slot.id,
-          status: defaultStatus,
-          loggedOn: date,
-          eatenAt,
-        },
-        {
-          onSuccess: (entry) => {
-            const amt = food.gramsUnknown
-              ? `${round(grams / 100, 2)} srv`
-              : `${round(grams)} g`;
-            setLast({ entryIds: [entry.id], label: `${amt} ${food.name}` });
-          },
-        },
-      );
-    };
-    if (replaceDefault) {
-      overrideDefault.mutate({ slotId: slot.id, mode: 'skip' }, { onSuccess: doAdd });
-    } else {
-      doAdd();
-    }
-  };
-
   /** One-tap inline + on any local/recent row: logs exactly the shown quantity. */
   const quickLog = (food: FoodResponse) => {
     const grams = defaultRowGrams(food);
-    if (slotHasVirtualDefault) {
-      setDefaultConflict({ food, grams });
-      return;
-    }
-    commitQuickAdd(food, grams, false);
+    add.mutate(
+      {
+        foodId: food.id,
+        grams,
+        slotId: slot.id,
+        status: defaultStatus,
+        loggedOn: date,
+        eatenAt,
+      },
+      {
+        onSuccess: (entry) => {
+          const amt = food.gramsUnknown
+            ? `${round(grams / 100, 2)} srv`
+            : `${round(grams)} g`;
+          setLast({ entryIds: [entry.id], label: `${amt} ${food.name}` });
+        },
+      },
+    );
   };
 
   /** Picking a food row opens the quantity/detail sheet (or fills a weigh-in slot). */
@@ -616,46 +590,6 @@ export function FoodPicker({
             onDone();
           }}
         />
-      )}
-
-      {defaultConflict && (
-        <Sheet
-          title={`${slot.name} has a default meal`}
-          onClose={() => setDefaultConflict(null)}
-        >
-          <div className="space-y-4">
-            <p className="text-muted text-[13px]">
-              You already have a default meal active for{' '}
-              <span className="text-ink font-medium">{slot.name}</span> on this day.
-              Would you like to replace it with{' '}
-              <span className="text-ink font-medium">{defaultConflict.food.name}</span> or
-              add alongside?
-            </p>
-            <div className="flex flex-col gap-2">
-              <Button
-                disabled={add.isPending || overrideDefault.isPending}
-                onClick={() => {
-                  const target = defaultConflict;
-                  setDefaultConflict(null);
-                  commitQuickAdd(target.food, target.grams, true);
-                }}
-              >
-                Replace default for today
-              </Button>
-              <Button
-                variant="ghost"
-                disabled={add.isPending || overrideDefault.isPending}
-                onClick={() => {
-                  const target = defaultConflict;
-                  setDefaultConflict(null);
-                  commitQuickAdd(target.food, target.grams, false);
-                }}
-              >
-                Add alongside default
-              </Button>
-            </div>
-          </div>
-        </Sheet>
       )}
     </>
   );

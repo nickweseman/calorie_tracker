@@ -555,6 +555,7 @@ Sources for this phase (checked 2026-12-15): [fatsecret editions and pricing](ht
 - **Full offline-first rewrite:** persisted snapshot + write outbox (workstream 1) is the scope; no local database/sync engine.
 - **Changing net carbs to total carbs:** net stays; Nick's goal numbers are his configuration to translate, not a spec change.
 - **Demo/read-only mode (cancelled 2026-12-16):** Nick confirmed the existing Settings attribution toggle is all he needs; demo mode is dropped permanently.
+- **Default-slot "replace vs. add alongside" prompt (removed 2026-12-16):** Nick always wants `+` to add directly alongside an active default meal; if he wants to replace a default he deletes/skips it first.
 
 ### Exit criteria
 
