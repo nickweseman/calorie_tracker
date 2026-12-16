@@ -486,7 +486,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 - **Tailscale note:** Nick now uses `https://body.nickweseman.com` as his iPhone Home Screen PWA (Tailscale
   bookmark retired). Tailscale port 443 proxies a separate app on `127.0.0.1:8000` — **do NOT modify or
   reset Tailscale port 443**.
-- **Accounts:** registration needs an invite code; the first is `INVITE_BOOTSTRAP_CODE` in `.env`.
+- **Accounts:** registration needs an invite code; the first is `INVITE_BOOTSTRAP_CODE` in `.env`. Local live-browser verification credentials (when populated by Nick) live in `.env` as `BROWSER_TEST_EMAIL` and `BROWSER_TEST_PASSWORD` (never commit or echo them).
 - Python: native 3.12 at `C:\programs\Python\Python312\python.exe`. The WindowsApps `python.exe` stub
   shadows `python` in PATH, so always call `.\.venv\Scripts\python.exe` (repo-root venv; bleak and
   etekcity-esf551-ble installed from `listener\requirements.txt`).
