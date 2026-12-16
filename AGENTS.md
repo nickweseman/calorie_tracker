@@ -250,7 +250,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        pre-filtering and dry-run preview), `VeSync` / `Apple Health` badges in `WeightCard.tsx`, and
        synced Apple Health activity summary on `Trends.tsx`.
   - **Second profile dropped 2026-12-15 — single-user only.**
-- **Phase 11 (FatSecret Premier Free + UI fixes): IMPLEMENTED 2026-12-15, awaiting phone sign-off.**
+- **Phase 11 (FatSecret Premier Free + UI fixes): DONE, approved 2026-12-15 (`396e21d`).**
   - **Current baseline (2026-12-15):** latest migration is `0026_fatsecret_premier.sql` (next is `0027_...`),
     **339 tests passing**, `npm run typecheck` and `npm run build` clean.
   - **Live entitlement probe (2026-12-15):** `basic premier barcode` granted (`foods/search/v6`, `food/v6`,
@@ -282,26 +282,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        with maintenance never overriding goal status (regression-tested at 2,416 in 2,400–2,800); (c)
        stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
        "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
-- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): SPEC ONLY, finalized
-  2026-12-15. Do NOT implement until Nick gives the go-ahead** (spec writing was approved separately).
-  Full detail SPEC.md → "Phase 12 detail". In: weekly budget headline (one blown day must show as
-  make-up-able inside the Sun–Sat week with per-remaining-day pace — historically a blown day makes Nick
-  give up); quick-add not tied to a food; recents strictly last-logged-first (banana regression); waist +
-  caliper biometrics app-only (1-site suprailiac, Jackson-Pollock 3-site chest/abdomen/thigh, raw mm
-  stored; caliper BF% and scale BIA BF% separate series); adaptive expenditure as a read-only displayed
-  maintenance estimate with confidence window — never changes goals, and activity NEVER adjusts anything
-  (no eat-back calories; synced activity/sleep are chart context only); data-quality signals (source
-  markers, >15% cross-source conflict flag). Apple Health sync/import itself was built in Phase 10
-  (`0025_apple_health`, export/import endpoints, VeSync CSV + Apple Health XML importer); Phase 12 keeps
-  only the remainder: Shortcuts delivered as action-by-action build guide + in-app setup checklist
-  (signed .shortcut files can't be generated on the PC; pre-filled URL/key, test button, last-sync
-  status, 3-day overlap, write-each-day-once because Shortcuts can't edit/delete health samples,
-  stale-total-after-edit accepted and documented in the settings card, one-week unattended acceptance
-  test), plus the one-time ESF-551 scale-buffering experiment (stop listener, weigh twice, restart, see
-  if readings arrive with original timestamps; record answer here). Declined 2026-12-15: micronutrient
-  additions (omega-3/magnesium/caffeine/leucine — data too unreliable; FatSecret has none of them),
-  undo (Phase 11 delete confirm popup is enough), other biometrics, progress photos, fasting help,
-  grocery list, recipe URL import, in-app voice (LLM session + MCP instead), second profile.
+- **Next — Phase 12: REWRITING IN `SPEC.md` (Nick noted 2026-12-15).**
+  **IMPORTANT for the next session:** Nick is rewriting Phase 12 in `SPEC.md` before starting it — always
+  read `SPEC.md` → "Phase 12 detail" fresh instead of relying on any earlier summary. Do not start Phase 12
+  or Phase 13 until Nick gives the go-ahead.
 - **Phase 13 (Normal-usage reliability, calorie semantics, interpretation, ops visibility): SPEC ONLY,
   added 2026-12-15. Do NOT implement until Nick gives the go-ahead** (spec writing approved separately).
   From a three-pass whole-code review refocused on ordinary daily use, not attacker scenarios (those were
@@ -320,13 +304,13 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   (tests refuse non-`_test` DB), one-command deploy, verified off-machine backups, listener supervision/
   dead-letter/heartbeat, chunked bulk inserts; precache/foods-mine/barcode performance; multi-year
   Trends, fuzzy duplicates, travel timezone banner.
-- **API keys:** USDA FDC, FatSecret (Premier Free grant provisioned 2026-12-14; code still uses Basic
-  scope `basic` until Phase 11), and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
-  `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
-  and all work (a missing key just disables that feature, logged at startup). The FatSecret allowlist
-  has the home IP (error 21 "Invalid IP address" means the home IP changed: update it in the FatSecret
-  console). **FatSecret Basic covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell found with
-  full labels); some items have no gram weight (see data-model.md).
+- **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
+  `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier,
+  `gemini-3.5-flash` on `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this
+  key) are in `.env` and all work (a missing key just disables that feature, logged at startup). The
+  FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it
+  in the FatSecret console). **FatSecret covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell
+  found with full labels); some items have no gram weight (see `docs/data-model.md`).
 - Open questions are at the end of SPEC.md; ask only when one blocks a decision, otherwise pick a
   sensible default and note it here.
 
@@ -340,19 +324,21 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     slot guessing), `days.ts` (America/Chicago date keys & Sun–Sat week helpers), `origin.ts`,
     `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`, `foodScale.ts` (ESN00 BLE
     decoder), `units.ts` (`g | oz | lb:oz | mL | mL milk` conversion), `reports.ts` (streaks, best/worst
-    days, Sun–Sat weekly & monthly rollups, RFC 4180 CSV, shareable summary).
+    days, Sun–Sat weekly & monthly rollups, RFC 4180 CSV, shareable summary), `attributes.ts` (tri-state
+    allergens/dietary preferences, images, categories, food form, nutrient tags).
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, serves the built web app when
-    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0025_apple_health`),
+    `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0026_fatsecret_premier`),
     `lib/` (foods, log, meals, meal-photo, apple-health, planning, weights, sources, usda, fatsecret,
     off, label, oauth, tokens, dedupe, client-ip),
     `routes/` (REST under `/api`, `planning.ts`, `health-sync.ts`, `export.ts` JSON v5 +
     `/api/export/csv`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
   - `apps/web/src/`: React 19 + Vite + Tailwind PWA (`routes/` Today, Week, Defaults, Favorites, Add,
     NewFood, Foods, Trends, Settings, Login; `components/` including `BarcodeScanner.tsx`,
-    `MealPhotoSheet.tsx`, `AppleHealthCard.tsx`, `FoodPicker.tsx`, `AmountUnitInput.tsx`,
-    `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`, `FavoriteMealSheets.tsx`;
-    `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill, `lib/foodScale.ts` Web Bluetooth
-    singleton, `lib/labels.ts` 12-hour AM/PM formatters).
+    `MealPhotoSheet.tsx`, `AppleHealthCard.tsx`, `FoodAttributes.tsx`, `FoodPicker.tsx`,
+    `AmountUnitInput.tsx`, `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`, `CopySheet.tsx`,
+    `FavoriteMealSheets.tsx`; `lib/scanner.ts` barcode camera via self-hosted ZXing-WASM ponyfill +
+    ambient audio session, `lib/foodScale.ts` Web Bluetooth singleton, `lib/useMealDrag.ts` drag-to-move
+    + long-press-to-remove, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites load `.env` via `process.loadEnvFile` and test
     against the local Postgres dev DB with throwaway users).
 - `scripts/`: PowerShell hosting scripts (`start-server.ps1`, `restart-server.ps1`,
