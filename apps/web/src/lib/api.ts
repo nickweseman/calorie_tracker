@@ -59,6 +59,7 @@ import type {
 } from '@eats/shared';
 import {
   clearOfflineSnapshots,
+  isOfflineReadOnly,
   loadDaySnapshot,
   loadMeSnapshot,
   loadSummarySnapshot,
@@ -200,12 +201,27 @@ function newIdempotencyKey(): string {
 
 const get = <T>(path: string, signal?: AbortSignal) =>
   request<T>(path, signal ? { signal } : {});
-const send = <T>(method: string, path: string, body?: unknown, idempotencyKey?: string) =>
-  request<T>(path, {
+const send = <T>(method: string, path: string, body?: unknown, idempotencyKey?: string) => {
+  if (
+    method !== 'GET' &&
+    path !== '/auth/login' &&
+    path !== '/auth/register' &&
+    path !== '/auth/logout' &&
+    isOfflineReadOnly()
+  ) {
+    return Promise.reject(
+      new ApiError(
+        'Offline — viewing a cached snapshot (read-only). Reconnect to save changes.',
+        0,
+      ),
+    );
+  }
+  return request<T>(path, {
     method,
     headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+};
 async function sendIdempotent<T>(method: string, path: string, body?: unknown): Promise<T> {
   const sig = `${method}:${path}:${body === undefined ? '' : JSON.stringify(body)}`;
   const key = pendingIdempotencyKeys.get(sig) ?? newIdempotencyKey();
@@ -230,21 +246,30 @@ export const api = {
       saveMeSnapshot(user);
       return user;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 0 && !err.isTimeout) {
+      if (err instanceof ApiError && err.status === 0) {
         const snap = loadMeSnapshot();
         if (snap) return snap;
       }
       throw err;
     }
   },
-  login: (body: { email: string; password: string }) =>
-    send<UserResponse>('POST', '/auth/login', body),
-  register: (body: {
+  login: async (body: { email: string; password: string }) => {
+    clearOfflineSnapshots();
+    const user = await send<UserResponse>('POST', '/auth/login', body);
+    saveMeSnapshot(user);
+    return user;
+  },
+  register: async (body: {
     email: string;
     password: string;
     displayName: string;
     inviteCode: string;
-  }) => send<UserResponse>('POST', '/auth/register', body),
+  }) => {
+    clearOfflineSnapshots();
+    const user = await send<UserResponse>('POST', '/auth/register', body);
+    saveMeSnapshot(user);
+    return user;
+  },
   logout: async () => {
     clearOfflineSnapshots();
     return send<{ ok: boolean }>('POST', '/auth/logout');
@@ -256,7 +281,7 @@ export const api = {
       saveDaySnapshot(date, data);
       return data;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 0 && !err.isTimeout) {
+      if (err instanceof ApiError && err.status === 0) {
         const snap = loadDaySnapshot(date);
         if (snap) return snap;
       }
@@ -272,7 +297,7 @@ export const api = {
       saveSummarySnapshot(from, to, data);
       return data;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 0 && !err.isTimeout) {
+      if (err instanceof ApiError && err.status === 0) {
         const snap = loadSummarySnapshot(from, to);
         if (snap) return snap;
       }
@@ -308,6 +333,17 @@ export const api = {
     sendIdempotent<{ copied: number; days: number }>('POST', '/log/copy', body),
   repeatYesterday: (body: RepeatYesterdayBody) =>
     sendIdempotent<RepeatYesterdayResponse>('POST', '/log/repeat-yesterday', body),
+  occupiedDates: (
+    from: string,
+    to: string,
+    opts?: { slotId?: string; slotIds?: string[] },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams({ from, to });
+    if (opts?.slotId) qs.set('slotId', opts.slotId);
+    else if (opts?.slotIds && opts.slotIds.length > 0) qs.set('slotIds', opts.slotIds.join(','));
+    return get<{ occupiedDates: string[] }>(`/log/occupied?${qs.toString()}`, signal);
+  },
   overrideDefault: (body: DefaultOverrideBody) =>
     send<{ ok: boolean }>('POST', '/log/defaults/override', body),
   materializeDefaultItem: (body: MaterializeDefaultItemBody) =>
@@ -342,8 +378,11 @@ export const api = {
   applySavedMeal: (id: string, body: ApplySavedMealBody) =>
     sendIdempotent<{ logged: number; days: number }>('POST', `/saved-meals/${id}/apply`, body),
 
-  searchFoods: (q: string, part: 'local' | 'remote') =>
-    get<FoodSearchResponse>(`/foods/search?q=${encodeURIComponent(q)}&part=${part}`),
+  searchFoods: (q: string, part: 'local' | 'remote', signal?: AbortSignal) =>
+    get<FoodSearchResponse>(
+      `/foods/search?q=${encodeURIComponent(q)}&part=${part}`,
+      signal,
+    ),
   recentFoods: (slotId?: string) =>
     get<FoodResponse[]>(`/foods/recent${slotId ? `?slotId=${slotId}` : ''}`),
   usuals: () => get<UsualsResponse>('/foods/usuals'),
@@ -363,9 +402,10 @@ export const api = {
   assignBarcode: (code: string, foodId: string) =>
     send<FoodResponse>('PUT', `/foods/barcode/${code}`, { foodId }),
   barcodeScans: () => get<BarcodeScanItem[]>('/foods/scans'),
-  autocompleteFoods: (q: string, limit = 8) =>
+  autocompleteFoods: (q: string, limit = 8, signal?: AbortSignal) =>
     get<{ suggestions: string[] }>(
       `/foods/autocomplete?q=${encodeURIComponent(q)}&limit=${limit}`,
+      signal,
     ),
   fatsecretStatus: () => get<FatSecretStatus>('/foods/fatsecret/status'),
   labelStatus: () =>
@@ -498,6 +538,11 @@ export const api = {
     send<{ id: string; secret: string }>('POST', '/tokens', { name, secret }),
   revokeToken: (id: string) => send<{ ok: boolean }>('DELETE', `/tokens/${id}`),
 
+  latestWeightDates: (signal?: AbortSignal) =>
+    get<{ latestMeasuredOn: string | null; latestScaleMeasuredOn: string | null }>(
+      '/weights/latest',
+      signal,
+    ),
   weights: (from: string, to: string) =>
     get<WeightEntryResponse[]>(`/weights?from=${from}&to=${to}`),
   weightsAll: (from: string, to: string) =>

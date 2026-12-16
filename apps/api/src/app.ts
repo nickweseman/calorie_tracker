@@ -61,23 +61,39 @@ let cachedVersion: { version: string; commit: string } | null = null;
 
 export function getServerVersion(): { version: string; commit: string } {
   if (cachedVersion) return cachedVersion;
-  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-  let version = process.env.npm_package_version ?? '1.0.0';
+  const apiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const repoRoot = resolve(apiRoot, '../..');
+  let version = 'unknown';
   let commit = 'unknown';
-  try {
-    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
-      version?: string;
-    };
-    if (pkg.version) version = pkg.version;
-  } catch {
-    // ignore
+  for (const pkgPath of [join(apiRoot, 'package.json'), join(repoRoot, 'package.json')]) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (pkg.version) {
+        version = pkg.version;
+        break;
+      }
+    } catch {
+      // try next candidate
+    }
   }
   try {
     const head = readFileSync(join(repoRoot, '.git', 'HEAD'), 'utf8').trim();
     if (head.startsWith('ref:')) {
-      const refPath = join(repoRoot, '.git', head.slice(4).trim());
+      const refName = head.slice(4).trim();
+      const refPath = join(repoRoot, '.git', refName);
       if (existsSync(refPath)) {
         commit = readFileSync(refPath, 'utf8').trim().slice(0, 7);
+      } else {
+        const packedPath = join(repoRoot, '.git', 'packed-refs');
+        if (existsSync(packedPath)) {
+          const line = readFileSync(packedPath, 'utf8')
+            .split(/\r?\n/)
+            .find((l) => !l.startsWith('#') && l.endsWith(` ${refName}`));
+          if (line) {
+            const sha = line.split(' ')[0];
+            if (sha && sha.length >= 7) commit = sha.slice(0, 7);
+          }
+        }
       }
     } else if (head.length >= 7) {
       commit = head.slice(0, 7);

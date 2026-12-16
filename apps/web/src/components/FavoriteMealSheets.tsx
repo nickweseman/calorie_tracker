@@ -207,14 +207,13 @@ export function ApplyFavoriteSheet({
     setConfirmOccupiedKey(v ? currentRangeKey : null);
 
   const rangeValid = Boolean(from && to && from <= to && daysBetween(from, to) <= 366);
-  const targetSummary = useQuery({
-    queryKey: keys.summary(from, to),
-    queryFn: ({ signal }) => api.summary(from, to, signal),
-    enabled: rangeValid,
+  const occupiedQ = useQuery({
+    queryKey: ['occupied', from, to, effectiveSlotId],
+    queryFn: ({ signal }) =>
+      api.occupiedDates(from, to, { slotId: effectiveSlotId }, signal),
+    enabled: rangeValid && Boolean(effectiveSlotId),
   });
-  const occupiedDays = (targetSummary.data ?? []).filter(
-    (d) => (d.kcal ?? 0) > 0 || (d.planned?.kcal ?? 0) > 0,
-  ).length;
+  const occupiedDays = occupiedQ.data?.occupiedDates.length ?? 0;
 
   const parsedItems = meal.items.map((item) => {
     const raw = Number.parseFloat((amounts[item.id] ?? '').replace(',', '.'));
@@ -470,7 +469,7 @@ export function ApplyFavoriteSheet({
 
         <Button
           className="w-full"
-          disabled={!valid || apply.isPending}
+          disabled={!valid || apply.isPending || occupiedQ.isPending}
           onClick={() => {
             if (occupiedDays > 0 && !confirmOccupied) {
               setConfirmOccupied(true);

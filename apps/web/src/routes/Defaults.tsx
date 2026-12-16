@@ -11,6 +11,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
+import { FoodIcon } from '../components/FoodIcon.tsx';
 import { Button, Card, ErrorNote, Field, Spinner, StepperField } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { keys, useDefaultMeals, useMealSlots, useRecentFoods } from '../lib/queries.ts';
@@ -184,12 +185,23 @@ export function Defaults() {
                     {dm.items.map((item) => (
                       <li
                         key={item.id}
-                        className="flex items-baseline justify-between gap-2 py-1.5"
+                        className="flex items-center justify-between gap-2 py-1.5"
                       >
-                        <span className="text-ink min-w-0 truncate">
-                          {item.food.name}
-                          <span className="text-faint nums ml-1.5 text-[11px]">
-                            {formatAmount(item.grams, item.food.gramsUnknown)}
+                        <span className="flex min-w-0 items-center gap-2">
+                          <FoodIcon
+                            foodId={item.food.id}
+                            hasPhoto={item.food.hasPhoto}
+                            iconOverride={item.food.iconOverride}
+                            attributes={item.food.attributes}
+                            name={item.food.name}
+                            brand={item.food.brand}
+                            size="xs"
+                          />
+                          <span className="text-ink min-w-0 truncate">
+                            {item.food.name}
+                            <span className="text-faint nums ml-1.5 text-[11px]">
+                              {formatAmount(item.grams, item.food.gramsUnknown)}
+                            </span>
                           </span>
                         </span>
                         <span className="figure text-muted shrink-0 text-[12px]">

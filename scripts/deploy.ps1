@@ -48,5 +48,13 @@ for ($i = 0; $i -lt 15; $i++) {
 }
 if (-not $healthy) { throw "Server failed health check after restart." }
 
+$expectedCommit = (& git rev-parse --short HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $expectedCommit) {
+    throw "Could not determine git HEAD commit."
+}
+
 $ver = Invoke-RestMethod -Uri 'http://127.0.0.1:3000/api/version' -TimeoutSec 3
+if ($ver.commit -ne $expectedCommit) {
+    throw "Live server commit mismatch: expected $expectedCommit, got '$($ver.commit)' (version=$($ver.version))."
+}
 Write-Output "DEPLOY OK: version=$($ver.version) commit=$($ver.commit) health=ok"

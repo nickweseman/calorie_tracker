@@ -384,6 +384,14 @@ async def run_service(args: argparse.Namespace) -> int:
     last_sent: LastSent | None = None
     got_one = asyncio.Event()
     reading_queue: asyncio.Queue[ScaleData] = asyncio.Queue()
+    hb_status = "ok"
+    hb_error: str | None = None
+
+    def set_heartbeat(status: str, error: str | None = None) -> None:
+        nonlocal hb_status, hb_error
+        hb_status = status
+        hb_error = error
+        write_heartbeat(status, error)
 
     def on_reading(data: ScaleData) -> None:
         loop.call_soon_threadsafe(reading_queue.put_nowait, data)
@@ -391,12 +399,15 @@ async def run_service(args: argparse.Namespace) -> int:
     async def process_readings() -> None:
         nonlocal last_sent
         while not stop_event.is_set():
-            write_heartbeat("ok")
+            # Refresh timestamp without overwriting an active error/warning status
+            write_heartbeat(hb_status, hb_error)
             try:
                 data = await asyncio.wait_for(reading_queue.get(), timeout=PENDING_FLUSH_INTERVAL_SEC)
             except asyncio.TimeoutError:
                 if not args.dry_run and PENDING_QUEUE.is_file():
                     await asyncio.to_thread(flush_pending, api_url, api_key)
+                    if not PENDING_QUEUE.is_file() and hb_status == "warning":
+                        set_heartbeat("ok")
                 continue
 
             try:
@@ -438,20 +449,22 @@ async def run_service(args: argparse.Namespace) -> int:
                     last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
                     if PENDING_QUEUE.is_file():
                         await asyncio.to_thread(flush_pending, api_url, api_key)
+                    if not PENDING_QUEUE.is_file():
+                        set_heartbeat("ok")
                 elif permanent:
                     log.error("Permanent 4xx posting reading %.1f lb (%s); moving to dead-letter", lb, detail)
                     append_dead_letter(payload, detail)
-                    write_heartbeat("warning", detail)
+                    set_heartbeat("warning", detail)
                 else:
                     log.error("Failed to post reading %.1f lb (%s); queuing for retry", lb, detail)
                     enqueue_pending(payload)
                     last_sent = LastSent(weight_kg, impedance_ohm, now_mono)
-                    write_heartbeat("warning", detail)
+                    set_heartbeat("warning", detail)
                 got_one.set()
             except Exception as exc:
                 # Per-reading error isolation (Phase 14 WS7): one bad frame must never kill the worker.
                 log.exception("Unexpected error processing scale reading: %s", exc)
-                write_heartbeat("error", str(exc))
+                set_heartbeat("error", str(exc))
 
     worker = asyncio.create_task(process_readings())
     backoff = 2.0
@@ -465,7 +478,8 @@ async def run_service(args: argparse.Namespace) -> int:
                 await scale.async_start()
                 backoff = 2.0
                 ble_errors = 0
-                write_heartbeat("ok")
+                if not PENDING_QUEUE.is_file():
+                    set_heartbeat("ok")
 
                 if args.once:
                     done, _ = await asyncio.wait(
@@ -483,7 +497,7 @@ async def run_service(args: argparse.Namespace) -> int:
             except Exception as exc:
                 ble_errors += 1
                 log.warning("Scale listener error (#%d): %s; restarting in %.0f s", ble_errors, exc, backoff)
-                write_heartbeat("error", str(exc))
+                set_heartbeat("error", str(exc))
                 if ble_errors >= REDISCOVER_AFTER_ERRORS and not os.environ.get("SCALE_BLE_ADDRESS", "").strip():
                     log.warning("Cached scale address failed %d times; clearing cache and rediscovering...", ble_errors)
                     DEVICE_CACHE.unlink(missing_ok=True)

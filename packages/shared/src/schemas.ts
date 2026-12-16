@@ -803,6 +803,9 @@ export const defaultMealItemResponse = nutrientsResponse.extend({
     estimated: z.boolean(),
     oneOff: z.boolean(),
     gramsUnknown: z.boolean().optional(),
+    hasPhoto: z.boolean().optional(),
+    iconOverride: z.string().nullable().optional(),
+    attributes: foodAttributesSchema.nullable().optional(),
   }),
 });
 
@@ -869,6 +872,8 @@ export const logEntryResponse = nutrientsResponse.extend({
   editedAfterDay: z.boolean().optional(),
   savedMealId: z.string().nullable().optional(),
   defaultMealId: z.string().nullable().optional(),
+  /** True when a stale cached external food triggered a background nutrition refresh. */
+  staleRefresh: z.boolean().optional(),
   food: z.object({
     id: z.string(),
     name: z.string(),
@@ -922,6 +927,7 @@ export const repeatYesterdayResponse = z.object({
   copied: z.number().int(),
   entryIds: z.array(z.string()),
   fromDate: dateKey,
+  replacedDefault: z.boolean().optional(),
 });
 export type RepeatYesterdayResponse = z.infer<typeof repeatYesterdayResponse>;
 

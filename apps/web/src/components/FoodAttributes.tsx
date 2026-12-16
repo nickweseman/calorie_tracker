@@ -12,6 +12,7 @@ import {
   type AllergenKey,
   type FoodAttributes,
 } from '@eats/shared';
+import { FoodIcon } from './FoodIcon.tsx';
 
 /** Small food thumbnail for search and list rows; renders nothing when absent. */
 export function FoodThumbnail({
@@ -65,10 +66,18 @@ export function AvoidAllergenBadge({
  * dietary preferences, FatSecret nutrient content tags) for food detail views.
  */
 export function FoodAttributesDetail({
+  foodId,
+  hasPhoto,
+  iconOverride,
+  brand,
   attributes,
   name,
   avoidAllergens = [],
 }: {
+  foodId?: string;
+  hasPhoto?: boolean;
+  iconOverride?: string | null;
+  brand?: string | null;
   attributes?: FoodAttributes | null | undefined;
   name: string;
   avoidAllergens?: readonly AllergenKey[] | undefined;
@@ -77,6 +86,7 @@ export function FoodAttributesDetail({
   if (!hasFoodAttributes(attributes) && !showAvoidOnly) return null;
 
   const img = foodImageUrl(attributes);
+  const showIcon = Boolean(img || iconOverride || hasPhoto);
   const categories = attributes?.categories ?? [];
   const form = attributes?.foodForm ?? null;
   const tags = attributes?.nutrientTags ?? [];
@@ -91,9 +101,19 @@ export function FoodAttributesDetail({
 
   return (
     <div className="border-line/70 bg-surface/60 space-y-2.5 rounded-xl border p-3 text-xs">
-      {(img || categories.length > 0 || form) && (
+      {(showIcon || categories.length > 0 || form) && (
         <div className="flex items-start gap-3">
-          {img && <FoodThumbnail attributes={attributes} name={name} size="md" />}
+          {showIcon && (
+            <FoodIcon
+              foodId={foodId}
+              hasPhoto={hasPhoto}
+              iconOverride={iconOverride}
+              attributes={attributes}
+              name={name}
+              brand={brand}
+              size="sm"
+            />
+          )}
           <div className="min-w-0 flex-1 space-y-1">
             {categories.length > 0 && (
               <p className="text-muted text-[12px] leading-snug">

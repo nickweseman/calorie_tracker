@@ -154,6 +154,10 @@ if (typeof window !== 'undefined') {
   window.addEventListener('offline', () => emit({ isOnline: false }));
 }
 
+export function isOfflineReadOnly(): boolean {
+  return !state.isOnline || state.usingSnapshot;
+}
+
 export function useOfflineSnapshotState(): OfflineSnapshotState {
   return useSyncExternalStore(
     (l) => {

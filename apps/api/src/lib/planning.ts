@@ -248,25 +248,34 @@ export async function getDefaultMealsForUser(
       [...active.values()].flatMap((d) => d.items.map((i) => i.food.id)),
     ),
   ];
-  const prefs = await foodPrefsMap(db, userId, allFoodIds);
+  const [prefs, photoIds] = await Promise.all([
+    foodPrefsMap(db, userId, allFoodIds),
+    foodPhotoSet(db, allFoodIds),
+  ]);
 
   return slots.map((slot) => {
     const found = active.get(slot.id);
-    const items = (found?.items ?? []).map(({ item, food }) => ({
-      ...pickNutrients(item),
-      id: item.id,
-      sortOrder: item.sortOrder,
-      grams: item.grams,
-      gramsEstimated: item.gramsEstimated,
-      food: {
-        id: food.id,
-        name: prefs.get(food.id)?.displayName?.trim() || food.name,
-        brand: food.brand,
-        estimated: food.estimated,
-        oneOff: food.oneOff,
-        gramsUnknown: food.gramsUnknown ?? false,
-      },
-    }));
+    const items = (found?.items ?? []).map(({ item, food }) => {
+      const pref = prefs.get(food.id);
+      return {
+        ...pickNutrients(item),
+        id: item.id,
+        sortOrder: item.sortOrder,
+        grams: item.grams,
+        gramsEstimated: item.gramsEstimated,
+        food: {
+          id: food.id,
+          name: pref?.displayName?.trim() || food.name,
+          brand: food.brand,
+          estimated: food.estimated,
+          oneOff: food.oneOff,
+          gramsUnknown: food.gramsUnknown ?? false,
+          hasPhoto: photoIds.has(food.id),
+          iconOverride: pref?.iconOverride ?? null,
+          attributes: food.attributes ?? null,
+        },
+      };
+    });
     return {
       slotId: slot.id,
       effectiveFrom: found && items.length > 0 ? found.meal.effectiveFrom : null,
@@ -1326,16 +1335,29 @@ export async function daySummariesWithDefaults(
 
 function hydrateSavedMeals(
   mealRows: (typeof savedMeals.$inferSelect)[],
-  itemRows: { item: typeof savedMealItems.$inferSelect; food: FoodRow }[],
+  itemRows: {
+    item: typeof savedMealItems.$inferSelect;
+    food: FoodRow;
+    hasPhoto?: boolean;
+    iconOverride?: string | null;
+  }[],
 ): SavedMealResponse[] {
-  const byMeal = new Map<string, { item: typeof savedMealItems.$inferSelect; food: FoodRow }[]>();
+  const byMeal = new Map<
+    string,
+    {
+      item: typeof savedMealItems.$inferSelect;
+      food: FoodRow;
+      hasPhoto?: boolean;
+      iconOverride?: string | null;
+    }[]
+  >();
   for (const r of itemRows) {
     const list = byMeal.get(r.item.savedMealId);
     if (list) list.push(r);
     else byMeal.set(r.item.savedMealId, [r]);
   }
   return mealRows.map((m) => {
-    const items = (byMeal.get(m.id) ?? []).map(({ item, food }) => ({
+    const items = (byMeal.get(m.id) ?? []).map(({ item, food, hasPhoto, iconOverride }) => ({
       ...(item.snapshot ?? snapshotFor(food, item.grams)),
       id: item.id,
       sortOrder: item.sortOrder,
@@ -1348,6 +1370,9 @@ function hydrateSavedMeals(
         estimated: food.estimated,
         oneOff: food.oneOff,
         gramsUnknown: food.gramsUnknown ?? false,
+        hasPhoto: Boolean(hasPhoto),
+        iconOverride: iconOverride ?? null,
+        attributes: food.attributes ?? null,
       },
     }));
     return {
@@ -1380,14 +1405,20 @@ export async function listSavedMeals(
     .where(inArray(savedMealItems.savedMealId, mealRows.map((m) => m.id)))
     .orderBy(asc(savedMealItems.sortOrder));
 
-  const prefs = await foodPrefsMap(
-    db,
-    userId,
-    [...new Set(itemRows.map((r) => r.food.id))],
-  );
+  const foodIds = [...new Set(itemRows.map((r) => r.food.id))];
+  const [prefs, photoIds] = await Promise.all([
+    foodPrefsMap(db, userId, foodIds),
+    foodPhotoSet(db, foodIds),
+  ]);
   const adjustedItems = itemRows.map((r) => {
-    const customName = prefs.get(r.food.id)?.displayName?.trim();
-    return customName ? { ...r, food: { ...r.food, name: customName } } : r;
+    const pref = prefs.get(r.food.id);
+    const customName = pref?.displayName?.trim();
+    return {
+      ...r,
+      food: customName ? { ...r.food, name: customName } : r.food,
+      hasPhoto: photoIds.has(r.food.id),
+      iconOverride: pref?.iconOverride ?? null,
+    };
   });
 
   return hydrateSavedMeals(mealRows, adjustedItems);

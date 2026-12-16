@@ -435,8 +435,29 @@ export const visibleTo = (userId: string) =>
  * it last was -- the Foods tab. That is their own and every Open Food Facts
  * product held here, since all of those come up in search.
  */
-export async function myFoods(db: Database, userId: string) {
-  const rows = await db
+export async function myFoodsCount(db: Database, userId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(foods)
+    .where(
+      or(
+        and(
+          eq(foods.source, 'custom'),
+          eq(foods.createdBy, userId),
+          eq(foods.oneOff, false),
+        ),
+        inArray(foods.source, SHARED_SOURCES),
+      ),
+    );
+  return row?.n ?? 0;
+}
+
+export async function myFoods(
+  db: Database,
+  userId: string,
+  opts?: { limit?: number; offset?: number },
+) {
+  const baseQuery = db
     .select({
       food: foods,
       // Spelled out with table names: inside a hand-written subquery Drizzle
@@ -463,7 +484,13 @@ export async function myFoods(db: Database, userId: string) {
         inArray(foods.source, SHARED_SOURCES),
       ),
     )
-    .orderBy(sql`lower(${foods.name})`);
+    .orderBy(sql`lower(${foods.name})`)
+    .$dynamic();
+  const rows = await (opts?.limit !== undefined
+    ? baseQuery.limit(opts.limit).offset(opts.offset ?? 0)
+    : opts?.offset
+      ? baseQuery.offset(opts.offset)
+      : baseQuery);
   // Usual amounts too: these are what the Add screen searches as you type.
   const picking = await forPicking(
     db,

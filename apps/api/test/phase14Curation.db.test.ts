@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import { addDays, per100gFields, toDateKey } from '@eats/shared';
 import { eq } from 'drizzle-orm';
@@ -241,6 +245,15 @@ describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (
       proteinG: 46.5,
     });
 
+    // Verify GET /api/log/occupied detects the active virtual default on today for slot2.
+    const occRes = await app.inject({
+      method: 'GET',
+      url: `/api/log/occupied?from=${today}&to=${today}&slotId=${slot2!.id}`,
+      headers: { cookie: cookieHeader },
+    });
+    assert.equal(occRes.statusCode, 200);
+    assert.deepEqual((occRes.json() as { occupiedDates: string[] }).occupiedDates, [today]);
+
     // Calling repeat-yesterday with replaceDefault: true skips today's virtual default and copies yesterday's items.
     const repRes = await app.inject({
       method: 'POST',
@@ -249,18 +262,26 @@ describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (
       payload: { date: today, slotId: slot2!.id, replaceDefault: true },
     });
     assert.equal(repRes.statusCode, 200);
-    const repBody = repRes.json() as { copied: number; entryIds: string[]; fromDate: string };
+    const repBody = repRes.json() as {
+      copied: number;
+      entryIds: string[];
+      fromDate: string;
+      replacedDefault?: boolean;
+    };
     assert.equal(repBody.fromDate, yesterday);
-    assert.ok(repBody.copied >= 1);
+    assert.equal(repBody.copied, 2);
+    assert.equal(repBody.entryIds.length, 2);
+    assert.equal(repBody.replacedDefault, true);
 
     const todayResolved = await resolveDay(db, userId, today);
     const dinnerSlot = todayResolved.slots.find((s) => s.id === slot2!.id)!;
     // Today's virtual default was skipped, so no virtual default entries remain alongside copied ones.
     assert.equal(dinnerSlot.defaultState, 'skipped');
+    assert.equal(dinnerSlot.entries.length, 2);
     assert.ok(dinnerSlot.entries.every((e) => !e.fromDefault));
   });
 
-  it('GET/PUT /api/profile round-trips scaleMinLb/scaleMaxLb and rejects min >= max', async () => {
+  it('GET/PUT /api/profile round-trips scaleMinLb/scaleMaxLb and rejects invalid full or partial windows', async () => {
     const baseProfile = {
       sex: null,
       birthDate: null,
@@ -289,6 +310,15 @@ describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (
     assert.equal(putBody.scaleMinLb, 155);
     assert.equal(putBody.scaleMaxLb, 225);
 
+    // Partial PUT with scaleMinLb >= stored scaleMaxLb (225) must be rejected with 400.
+    const partialBad = await app.inject({
+      method: 'PUT',
+      url: '/api/profile',
+      headers: { cookie: cookieHeader },
+      payload: { ...baseProfile, scaleMinLb: 240 },
+    });
+    assert.equal(partialBad.statusCode, 400);
+
     const getRes = await app.inject({
       method: 'GET',
       url: '/api/profile',
@@ -300,12 +330,21 @@ describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (
     assert.equal(getBody.scaleMaxLb, 225);
   });
 
-  it('GET /api/version returns version and commit', async () => {
+  it('GET /api/version matches apps/api/package.json and git HEAD', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/version' });
     assert.equal(res.statusCode, 200);
     const body = res.json() as { version: string; commit: string };
-    assert.ok(body.version.length > 0);
-    assert.ok(body.commit.length > 0);
+    const apiPkg = JSON.parse(
+      readFileSync(
+        join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'package.json'),
+        'utf8',
+      ),
+    ) as { version: string };
+    const expectedCommit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+      encoding: 'utf8',
+    }).trim();
+    assert.equal(body.version, apiPkg.version);
+    assert.equal(body.commit, expectedCommit);
   });
 
   it('ranks usuals by frequency, keeps pinned staples in fixed drag order, and leaves curation queue uncapped', async () => {
@@ -344,13 +383,21 @@ describe('Phase 14: curation, usuals, repeat-yesterday, scale window & version (
       }
     }
 
+    // Unpin any earlier test food so exact pinned order can be asserted with deepEqual.
+    const beforePins = await getUsualsAndPinned(db, userId);
+    for (const p of beforePins.pinned) {
+      await updateFoodPrefs(db, userId, p.id, { pinned: false });
+    }
+
     await updateFoodPrefs(db, userId, ids[2]!, { pinned: true });
     await updateFoodPrefs(db, userId, ids[3]!, { pinned: true });
     await reorderPinnedFoods(db, userId, [ids[3]!, ids[2]!]);
 
     const usuals = await getUsualsAndPinned(db, userId);
-    const pinIds = usuals.pinned.map((f) => f.id);
-    assert.ok(pinIds.indexOf(ids[3]!) < pinIds.indexOf(ids[2]!));
+    assert.deepEqual(
+      usuals.pinned.map((f) => f.id),
+      [ids[3]!, ids[2]!],
+    );
     assert.equal(usuals.usuals[0]!.id, ids[0]!);
     assert.equal(usuals.usuals[1]!.id, ids[1]!);
     assert.ok(!usuals.usuals.some((f) => f.id === ids[2]! || f.id === ids[3]!));

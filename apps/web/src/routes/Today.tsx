@@ -97,7 +97,10 @@ export function Today() {
     window.setTimeout(() => setNotice((prev) => (prev === msg ? null : prev)), 2500);
   };
 
-  const [repeatUndoIds, setRepeatUndoIds] = useState<string[] | null>(null);
+  const [repeatUndo, setRepeatUndo] = useState<{
+    entryIds: string[];
+    replacedDefaultSlotId?: string;
+  } | null>(null);
   const [confirmRepeatSlot, setConfirmRepeatSlot] = useState<DaySlotResponse | null>(null);
   const repeatYesterday = useMutation({
     mutationFn: (vars: { slotId: string; replaceDefault?: boolean }) =>
@@ -109,7 +112,10 @@ export function Today() {
       void qc.invalidateQueries({ queryKey: ['recent'] });
       const slotName = day.data?.slots.find((s) => s.id === vars.slotId)?.name ?? 'meal';
       if (res.copied > 0) {
-        setRepeatUndoIds(res.entryIds);
+        setRepeatUndo({
+          entryIds: res.entryIds,
+          replacedDefaultSlotId: res.replacedDefault ? vars.slotId : undefined,
+        });
         showNotice(
           `Copied ${res.copied} ${res.copied === 1 ? 'item' : 'items'} from yesterday’s ${slotName}`,
         );
@@ -120,6 +126,7 @@ export function Today() {
   });
 
   const handleRepeatSlot = (slot: DaySlotResponse) => {
+    if (!day.data) return;
     if (slot.defaultState === 'active' || slot.entries.length > 0) {
       setConfirmRepeatSlot(slot);
       return;
@@ -155,24 +162,22 @@ export function Today() {
     enabled: date === today,
     staleTime: 5 * 60_000,
   });
-  const stalePlannedDays = (recentPastSummary.data ?? []).filter(
-    (d) => (d.planned?.kcal ?? 0) > (d.kcal ?? 0) + 1,
-  );
+  const stalePlannedDays = (recentPastSummary.data ?? []).filter((d) => Boolean(d.hasPlanned));
 
-  const recentWeights = useQuery({
-    queryKey: keys.weights(addDays(today, -30), today),
-    queryFn: () => api.weights(addDays(today, -30), today),
+  const latestWeights = useQuery({
+    queryKey: ['weights-latest'],
+    queryFn: ({ signal }) => api.latestWeightDates(signal),
     enabled: date === today,
     staleTime: 5 * 60_000,
   });
   const weighInAlert = (() => {
-    if (date !== today || dismissedWeighBanner || !recentWeights.data) return null;
-    const list = recentWeights.data;
-    if (list.length === 0) return null;
-    const latest = list.at(-1)!;
-    const daysSinceAny = daysBetween(latest.measuredOn, today) - 1;
-    const latestScale = [...list].reverse().find((w) => w.origin === 'scale');
-    const daysSinceScale = latestScale ? daysBetween(latestScale.measuredOn, today) - 1 : null;
+    if (date !== today || dismissedWeighBanner || !latestWeights.data) return null;
+    const { latestMeasuredOn, latestScaleMeasuredOn } = latestWeights.data;
+    if (!latestMeasuredOn) return null;
+    const daysSinceAny = daysBetween(latestMeasuredOn, today) - 1;
+    const daysSinceScale = latestScaleMeasuredOn
+      ? daysBetween(latestScaleMeasuredOn, today) - 1
+      : null;
     if (daysSinceAny >= 3) {
       return `No weigh-in in ${daysSinceAny} days`;
     }
@@ -358,12 +363,18 @@ export function Today() {
             className="bg-accent-soft text-accent mb-3 flex items-center justify-center gap-3 rounded-xl px-3 py-2 text-center text-[12px] font-medium"
           >
             <span>{notice}</span>
-            {repeatUndoIds && repeatUndoIds.length > 0 && (
+            {repeatUndo && repeatUndo.entryIds.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  for (const id of repeatUndoIds) remove.mutate(id);
-                  setRepeatUndoIds(null);
+                  for (const id of repeatUndo.entryIds) remove.mutate(id);
+                  if (repeatUndo.replacedDefaultSlotId) {
+                    overrideDefault.mutate({
+                      slotId: repeatUndo.replacedDefaultSlotId,
+                      mode: 'restore',
+                    });
+                  }
+                  setRepeatUndo(null);
                   setNotice(null);
                 }}
                 className="underline underline-offset-4"

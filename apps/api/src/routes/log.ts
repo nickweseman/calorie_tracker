@@ -23,13 +23,20 @@ import {
   toDateKey,
   updateLogBody,
 } from '@eats/shared';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, between, eq, inArray, lte } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
-import { foods, logEntries, mealSlots } from '../db/schema.ts';
-import { isStale } from '../lib/foods.ts';
+import {
+  defaultMealItems,
+  defaultMealOverrides,
+  defaultMeals,
+  foods,
+  logEntries,
+  mealSlots,
+} from '../db/schema.ts';
+import { isStale, upsertOffFood } from '../lib/foods.ts';
 import { withIdempotency } from '../lib/idempotency.ts';
 import { openExternal } from '../lib/sources.ts';
 import {
@@ -154,23 +161,33 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         if (!row) throw new Error('log insert returned no row');
 
         // Async stale-food refresh (Phase 14 WS8): never blocks logging; if a
-        // cached external food is >30 days old, refresh in the background and
-        // log/surface a notice if label macros shifted >10%.
+        // cached external food (FatSecret, USDA, or OFF) is >30 days old, refresh
+        // in the background and surface staleRefresh=true on the response.
+        let staleRefresh = false;
         if (
           process.env.NODE_ENV !== 'test' &&
-          (food.source === 'fatsecret' || food.source === 'usda') &&
-          food.sourceId &&
-          isStale(food.offFetchedAt)
+          isStale(food.offFetchedAt) &&
+          ((food.source === 'fatsecret' || food.source === 'usda') && food.sourceId ||
+            (food.source === 'off' && food.barcode))
         ) {
+          staleRefresh = true;
           const oldKcal = food.kcal100g;
           const oldPro = food.protein100g;
-          void openExternal(
-            db,
-            { off: deps.off, usda: deps.usda, fatsecret: deps.fatsecret },
-            food.source,
-            food.sourceId,
-            'web',
-          )
+          const refreshPromise =
+            food.source === 'off' && food.barcode
+              ? deps.off.product(food.barcode).then((p) =>
+                  p.status === 'ok' ? upsertOffFood(db, p, 'web') : null,
+                )
+              : food.sourceId && (food.source === 'fatsecret' || food.source === 'usda')
+                ? openExternal(
+                    db,
+                    { off: deps.off, usda: deps.usda, fatsecret: deps.fatsecret },
+                    food.source,
+                    food.sourceId,
+                    'web',
+                  )
+                : Promise.resolve(null);
+          void refreshPromise
             .then((refreshed) => {
               if (!refreshed) return;
               const kcalShift =
@@ -182,6 +199,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
                   {
                     foodId: food.id,
                     name: food.name,
+                    source: food.source,
                     oldKcal,
                     newKcal: refreshed.kcal100g,
                     oldPro,
@@ -194,7 +212,12 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             .catch(() => {});
         }
 
-        return { body: toEntryResponse(row, food, slot) };
+        return {
+          body: {
+            ...toEntryResponse(row, food, slot),
+            ...(staleRefresh ? { staleRefresh: true } : {}),
+          },
+        };
       });
     },
   );
@@ -456,12 +479,10 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           (e) => !(skipVirtualDefaults && e.fromDefault),
         );
         if (sourceEntries.length === 0) {
-          return { body: { copied: 0, entryIds: [], fromDate } };
+          return { body: { copied: 0, entryIds: [], fromDate, replacedDefault: false } };
         }
 
-        if (replaceDefault && curSlot?.defaultState === 'active') {
-          await setDefaultOverride(db, user.id, slotId, date, 'skip');
-        }
+        const shouldSkipDefault = Boolean(replaceDefault && curSlot?.defaultState === 'active');
 
         const foodIds = [...new Set(sourceEntries.map((e) => e.food.id))];
         const foodRows = await db.select().from(foods).where(inArray(foods.id, foodIds));
@@ -472,6 +493,19 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
         const insertedIds: string[] = [];
         await db.transaction(async (tx) => {
+          if (shouldSkipDefault) {
+            await tx
+              .insert(defaultMealOverrides)
+              .values({ userId: user.id, slotId, date, mode: 'skip' })
+              .onConflictDoUpdate({
+                target: [
+                  defaultMealOverrides.userId,
+                  defaultMealOverrides.slotId,
+                  defaultMealOverrides.date,
+                ],
+                set: { mode: 'skip' },
+              });
+          }
           for (const src of sourceEntries) {
             const food = foodById.get(src.food.id);
             if (!food) continue;
@@ -495,8 +529,131 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           }
         });
 
-        return { body: { copied: insertedIds.length, entryIds: insertedIds, fromDate } };
+        return {
+          body: {
+            copied: insertedIds.length,
+            entryIds: insertedIds,
+            fromDate,
+            replacedDefault: shouldSkipDefault,
+          },
+        };
       });
+    },
+  );
+
+  /**
+   * Exact per-slot occupancy check for Copy / Apply Favorite confirmation prompts.
+   * Checks real entries and active (non-skipped) virtual defaults in the target slot(s).
+   */
+  r.get(
+    '/occupied',
+    {
+      schema: {
+        querystring: rangeQuery.extend({
+          slotId: z.uuid().optional(),
+          slotIds: z.string().optional(),
+        }),
+        response: {
+          200: z.object({ occupiedDates: z.array(dateKey) }),
+          400: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const { from, to } = req.query;
+      if (from > to || daysBetween(from, to) > 366) {
+        return reply.status(400).send({ error: 'Invalid date range (max 366 days).' });
+      }
+      const filterSlotIds = req.query.slotId
+        ? [req.query.slotId]
+        : req.query.slotIds
+          ? req.query.slotIds
+              .split(',')
+              .map((s) => s.trim())
+              .filter((s) => /^[0-9a-f-]{36}$/i.test(s))
+          : null;
+
+      const entryConds = [
+        eq(logEntries.userId, user.id),
+        between(logEntries.loggedOn, from, to),
+      ];
+      if (filterSlotIds && filterSlotIds.length > 0) {
+        entryConds.push(inArray(logEntries.slotId, filterSlotIds));
+      }
+
+      const [realDates, allDefaults, overrides] = await Promise.all([
+        db
+          .selectDistinct({ date: logEntries.loggedOn })
+          .from(logEntries)
+          .where(and(...entryConds)),
+        db
+          .select({
+            id: defaultMeals.id,
+            slotId: defaultMeals.slotId,
+            effectiveFrom: defaultMeals.effectiveFrom,
+          })
+          .from(defaultMeals)
+          .where(and(eq(defaultMeals.userId, user.id), lte(defaultMeals.effectiveFrom, to)))
+          .orderBy(asc(defaultMeals.effectiveFrom)),
+        db
+          .select({
+            slotId: defaultMealOverrides.slotId,
+            date: defaultMealOverrides.date,
+            mode: defaultMealOverrides.mode,
+          })
+          .from(defaultMealOverrides)
+          .where(
+            and(
+              eq(defaultMealOverrides.userId, user.id),
+              between(defaultMealOverrides.date, from, to),
+            ),
+          ),
+      ]);
+
+      const occupied = new Set<string>(realDates.map((r) => r.date));
+
+      const filteredDefaults = filterSlotIds
+        ? allDefaults.filter((d) => filterSlotIds.includes(d.slotId))
+        : allDefaults;
+      if (filteredDefaults.length > 0) {
+        const defaultIds = filteredDefaults.map((d) => d.id);
+        const nonEmptyDefaultIds = new Set(
+          (
+            await db
+              .selectDistinct({ defaultMealId: defaultMealItems.defaultMealId })
+              .from(defaultMealItems)
+              .where(inArray(defaultMealItems.defaultMealId, defaultIds))
+          ).map((r) => r.defaultMealId),
+        );
+        const bySlot = new Map<string, { id: string; effectiveFrom: string }[]>();
+        for (const d of filteredDefaults) {
+          const list = bySlot.get(d.slotId) ?? [];
+          list.push(d);
+          bySlot.set(d.slotId, list);
+        }
+        const overrideMap = new Map<string, string>();
+        for (const o of overrides) overrideMap.set(`${o.slotId}:${o.date}`, o.mode);
+
+        const span = daysBetween(from, to);
+        for (let i = 0; i < span; i++) {
+          const d = addDays(from, i);
+          if (occupied.has(d)) continue;
+          for (const [sid, versions] of bySlot) {
+            let active: { id: string; effectiveFrom: string } | null = null;
+            for (const v of versions) {
+              if (v.effectiveFrom <= d) active = v;
+              else break;
+            }
+            if (!active || !nonEmptyDefaultIds.has(active.id)) continue;
+            if (overrideMap.get(`${sid}:${d}`) === 'skip') continue;
+            occupied.add(d);
+            break;
+          }
+        }
+      }
+
+      return { occupiedDates: [...occupied].sort() };
     },
   );
 

@@ -14,7 +14,7 @@ import {
   type HistoryImportResponse,
   type Origin,
 } from '@eats/shared';
-import { and, asc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 import { healthMetrics, weights } from '../db/schema.ts';
 import { daySummariesWithDefaults } from './planning.ts';
@@ -189,6 +189,21 @@ export async function importHealthData(
   }
 
   if (body.metrics && body.metrics.length > 0) {
+    // Deduplicate inbound metrics by (type, dedupeKey) and batch-upsert in chunks of 200.
+    const staged = new Map<
+      string,
+      {
+        metricType: (typeof body.metrics)[number]['type'];
+        measuredOn: string;
+        measuredAt: Date;
+        value: number;
+        unit: string;
+        dedupeKey: string;
+        externalId: string | null;
+        sourceName: string | null;
+        metadata: Record<string, unknown> | null;
+      }
+    >();
     for (const item of body.metrics) {
       if (isOwnHealthSource(item.sourceName)) {
         metricStats.skippedOwnOrigin++;
@@ -202,51 +217,70 @@ export async function importHealthData(
         (item.type === 'workout'
           ? `workout:${measuredAt.toISOString()}`
           : `${item.type}:${measuredOn}`);
+      staged.set(`${item.type}\0${dedupeKey}`, {
+        metricType: item.type,
+        measuredOn,
+        measuredAt,
+        value: round(item.value, 2),
+        unit,
+        dedupeKey,
+        externalId: item.externalId?.trim() || null,
+        sourceName: item.sourceName?.trim() || null,
+        metadata: item.metadata ?? null,
+      });
+    }
 
-      const existing = await db
-        .select({ id: healthMetrics.id })
+    const itemsToUpsert = [...staged.values()];
+    if (itemsToUpsert.length > 0) {
+      const dedupeKeys = [...new Set(itemsToUpsert.map((i) => i.dedupeKey))];
+      const existingRows = await db
+        .select({
+          metricType: healthMetrics.metricType,
+          dedupeKey: healthMetrics.dedupeKey,
+        })
         .from(healthMetrics)
         .where(
           and(
             eq(healthMetrics.userId, userId),
-            eq(healthMetrics.metricType, item.type),
-            eq(healthMetrics.dedupeKey, dedupeKey),
+            inArray(healthMetrics.dedupeKey, dedupeKeys),
           ),
-        )
-        .limit(1);
+        );
+      const existingSet = new Set(
+        existingRows.map((r) => `${r.metricType}\0${r.dedupeKey}`),
+      );
 
-      await db
-        .insert(healthMetrics)
-        .values({
-          userId,
-          metricType: item.type,
-          measuredOn,
-          measuredAt,
-          value: round(item.value, 2),
-          unit,
-          dedupeKey,
-          externalId: item.externalId?.trim() || null,
-          sourceName: item.sourceName?.trim() || null,
-          metadata: item.metadata ?? null,
-          origin,
-        })
-        .onConflictDoUpdate({
-          target: [healthMetrics.userId, healthMetrics.metricType, healthMetrics.dedupeKey],
-          set: {
-            measuredOn,
-            measuredAt,
-            value: round(item.value, 2),
-            unit,
-            sourceName: item.sourceName?.trim() || null,
-            metadata: item.metadata ?? null,
-          },
-        });
-
-      if (existing.length > 0) {
-        metricStats.updated++;
-      } else {
-        metricStats.imported++;
+      for (const item of itemsToUpsert) {
+        if (existingSet.has(`${item.metricType}\0${item.dedupeKey}`)) {
+          metricStats.updated++;
+        } else {
+          metricStats.imported++;
+        }
       }
+
+      const CHUNK = 200;
+      await db.transaction(async (tx) => {
+        for (let i = 0; i < itemsToUpsert.length; i += CHUNK) {
+          const chunk = itemsToUpsert.slice(i, i + CHUNK);
+          await tx
+            .insert(healthMetrics)
+            .values(chunk.map((item) => ({ userId, ...item, origin })))
+            .onConflictDoUpdate({
+              target: [
+                healthMetrics.userId,
+                healthMetrics.metricType,
+                healthMetrics.dedupeKey,
+              ],
+              set: {
+                measuredOn: sql`excluded.measured_on`,
+                measuredAt: sql`excluded.measured_at`,
+                value: sql`excluded.value`,
+                unit: sql`excluded.unit`,
+                sourceName: sql`excluded.source_name`,
+                metadata: sql`excluded.metadata`,
+              },
+            });
+        }
+      });
     }
   }
 
@@ -347,6 +381,7 @@ async function upsertImportedWeights(
     existingRows.map((r) => r.externalId).filter((id): id is string => Boolean(id)),
   );
 
+  const toInsert: (typeof weights.$inferInsert)[] = [];
   for (const candidate of byDate.values()) {
     if (candidate.externalId && existingExternalIds.has(candidate.externalId)) {
       skippedDuplicates++;
@@ -370,21 +405,28 @@ async function upsertImportedWeights(
       continue;
     }
 
-    if (!dryRun) {
-      await db.insert(weights).values({
-        userId,
-        measuredOn: candidate.measuredOn,
-        measuredAt: candidate.measuredAt,
-        weightKg: candidate.weightKg,
-        origin,
-        stable: true,
-        bodyFatPct: candidate.bodyFatPct,
-        bodyComposition: candidate.bodyComposition,
-        externalId: candidate.externalId,
-      });
-      if (candidate.externalId) existingExternalIds.add(candidate.externalId);
-    }
+    toInsert.push({
+      userId,
+      measuredOn: candidate.measuredOn,
+      measuredAt: candidate.measuredAt,
+      weightKg: candidate.weightKg,
+      origin,
+      stable: true,
+      bodyFatPct: candidate.bodyFatPct,
+      bodyComposition: candidate.bodyComposition,
+      externalId: candidate.externalId,
+    });
+    if (candidate.externalId) existingExternalIds.add(candidate.externalId);
     imported++;
+  }
+
+  if (!dryRun && toInsert.length > 0) {
+    const CHUNK = 200;
+    await db.transaction(async (tx) => {
+      for (let i = 0; i < toInsert.length; i += CHUNK) {
+        await tx.insert(weights).values(toInsert.slice(i, i + CHUNK));
+      }
+    });
   }
 
   return { imported, skippedDuplicates, skippedConflicts, skippedOwnOrigin };

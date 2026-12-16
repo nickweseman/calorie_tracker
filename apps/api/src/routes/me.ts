@@ -93,14 +93,40 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
   r.put(
     '/profile',
-    { schema: { body: profileBody, response: { 200: profileShape } } },
-    async (req) => {
+    { schema: { body: profileBody, response: { 200: profileShape, 400: errorResponse } } },
+    async (req, reply) => {
       const user = await requireUser(req);
       const [before] = await db
-        .select({ defaultsAutoEaten: users.defaultsAutoEaten })
+        .select({
+          defaultsAutoEaten: users.defaultsAutoEaten,
+          scaleMinLb: users.scaleMinLb,
+          scaleMaxLb: users.scaleMaxLb,
+        })
         .from(users)
         .where(eq(users.id, user.id))
         .limit(1);
+
+      // Validate partial scale window updates against existing stored values.
+      if (req.body.scaleMinLb !== undefined || req.body.scaleMaxLb !== undefined) {
+        const effMin =
+          req.body.scaleMinLb !== undefined
+            ? req.body.scaleMinLb
+            : (before?.scaleMinLb ?? null);
+        const effMax =
+          req.body.scaleMaxLb !== undefined
+            ? req.body.scaleMaxLb
+            : (before?.scaleMaxLb ?? null);
+        if ((effMin === null) !== (effMax === null)) {
+          return reply
+            .status(400)
+            .send({ error: 'Set both scale min and max, or leave both blank.' });
+        }
+        if (effMin !== null && effMax !== null && effMin >= effMax) {
+          return reply
+            .status(400)
+            .send({ error: 'Scale min weight must be less than scale max weight.' });
+        }
+      }
 
       // Turning auto-eaten defaults OFF applies from today onward: materialize
       // past un-overridden days as eaten so history never disappears retroactively.
@@ -411,6 +437,41 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   );
 
   /* ----------------------------------------------------------- weights --- */
+
+  r.get(
+    '/weights/latest',
+    {
+      schema: {
+        response: {
+          200: z.object({
+            latestMeasuredOn: dateKey.nullable(),
+            latestScaleMeasuredOn: dateKey.nullable(),
+          }),
+        },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      const [[anyRow], [scaleRow]] = await Promise.all([
+        db
+          .select({ measuredOn: weights.measuredOn })
+          .from(weights)
+          .where(eq(weights.userId, user.id))
+          .orderBy(desc(weights.measuredOn))
+          .limit(1),
+        db
+          .select({ measuredOn: weights.measuredOn })
+          .from(weights)
+          .where(and(eq(weights.userId, user.id), eq(weights.origin, 'scale')))
+          .orderBy(desc(weights.measuredOn))
+          .limit(1),
+      ]);
+      return {
+        latestMeasuredOn: anyRow?.measuredOn ?? null,
+        latestScaleMeasuredOn: scaleRow?.measuredOn ?? null,
+      };
+    },
+  );
 
   r.get(
     '/weights',

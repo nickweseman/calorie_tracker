@@ -52,15 +52,23 @@ export function CopySheet({
   const setConfirmOccupied = (v: boolean) =>
     setConfirmOccupiedKey(v ? currentRangeKey : null);
 
+  const selectedSlotIds = singleSlot
+    ? [toSlotId || singleSlot.id]
+    : [
+        ...new Set(
+          nonEmptySlots
+            .filter((s) => s.entries.some((e) => selected.has(e.id)))
+            .map((s) => s.id),
+        ),
+      ];
   const rangeValid = Boolean(from && to && from <= to && daysBetween(from, to) <= 366);
-  const targetSummary = useQuery({
-    queryKey: keys.summary(from, to),
-    queryFn: ({ signal }) => api.summary(from, to, signal),
-    enabled: rangeValid,
+  const occupiedQ = useQuery({
+    queryKey: ['occupied', from, to, selectedSlotIds.join(',')],
+    queryFn: ({ signal }) =>
+      api.occupiedDates(from, to, { slotIds: selectedSlotIds }, signal),
+    enabled: rangeValid && selectedSlotIds.length > 0,
   });
-  const occupiedDays = (targetSummary.data ?? []).filter(
-    (d) => (d.kcal ?? 0) > 0 || (d.planned?.kcal ?? 0) > 0,
-  ).length;
+  const occupiedDays = occupiedQ.data?.occupiedDates.length ?? 0;
 
   const toggleItem = (id: string) =>
     setSelected((prev) => {
@@ -328,7 +336,7 @@ export function CopySheet({
 
         <Button
           className="w-full"
-          disabled={!valid || copyRange.isPending}
+          disabled={!valid || copyRange.isPending || occupiedQ.isPending}
           onClick={() => {
             if (occupiedDays > 0 && !confirmOccupied) {
               setConfirmOccupied(true);

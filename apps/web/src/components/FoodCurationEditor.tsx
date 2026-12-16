@@ -19,11 +19,13 @@ import { Button, ErrorNote, Field } from './ui.tsx';
 export function FoodCurationEditor({
   food,
   showCurateNext = false,
+  onDirtyChange,
   onSaved,
   onSaveAndNext,
 }: {
   food: FoodResponse;
   showCurateNext?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved?: (updated: FoodResponse) => void;
   onSaveAndNext?: (updated: FoodResponse) => void;
 }) {
@@ -37,6 +39,7 @@ export function FoodCurationEditor({
     queryFn: () => api.food(food.id),
     staleTime: 0,
   });
+  const hydrated = !freshFoodQuery.isPending;
   const sourceFood = freshFoodQuery.data ?? food;
 
   const [displayName, setDisplayName] = useState(sourceFood.name);
@@ -46,9 +49,10 @@ export function FoodCurationEditor({
   const [selectedOverride, setSelectedOverride] = useState<string | null>(
     sourceFood.iconOverride ?? null,
   );
-  const [dirtyName, setDirtyName] = useState(false);
-  const [dirtyPin, setDirtyPin] = useState(false);
-  const [dirtyIcon, setDirtyIcon] = useState(false);
+  const [touchedName, setTouchedName] = useState(false);
+  const [touchedPin, setTouchedPin] = useState(false);
+  const [touchedIcon, setTouchedIcon] = useState(false);
+  const [stagedPhotoDataUrl, setStagedPhotoDataUrl] = useState<string | null>(null);
   const [showAllGenerics, setShowAllGenerics] = useState(false);
   const [cacheBust, setCacheBust] = useState<number>(0);
 
@@ -65,9 +69,10 @@ export function FoodCurationEditor({
     setDisplayName(food.name);
     setPinned(food.pinnedOrder !== null && food.pinnedOrder !== undefined);
     setSelectedOverride(food.iconOverride ?? null);
-    setDirtyName(false);
-    setDirtyPin(false);
-    setDirtyIcon(false);
+    setTouchedName(false);
+    setTouchedPin(false);
+    setTouchedIcon(false);
+    setStagedPhotoDataUrl(null);
     setShowAllGenerics(false);
     setCropSrc(null);
     setZoom(1);
@@ -80,10 +85,25 @@ export function FoodCurationEditor({
   useEffect(() => {
     const f = freshFoodQuery.data;
     if (!f || f.id !== food.id) return;
-    if (!dirtyName) setDisplayName(f.name);
-    if (!dirtyPin) setPinned(f.pinnedOrder !== null && f.pinnedOrder !== undefined);
-    if (!dirtyIcon) setSelectedOverride(f.iconOverride ?? null);
-  }, [freshFoodQuery.data, food.id, dirtyName, dirtyPin, dirtyIcon]);
+    if (!touchedName) setDisplayName(f.name);
+    if (!touchedPin) setPinned(f.pinnedOrder !== null && f.pinnedOrder !== undefined);
+    if (!touchedIcon) setSelectedOverride(f.iconOverride ?? null);
+  }, [freshFoodQuery.data, food.id, touchedName, touchedPin, touchedIcon]);
+
+  // Value-diff dirty flags against hydrated prefs (reverting a field clears dirty).
+  const hydratedName = sourceFood.name;
+  const hydratedPinned =
+    sourceFood.pinnedOrder !== null && sourceFood.pinnedOrder !== undefined;
+  const hydratedOverride = sourceFood.iconOverride ?? null;
+  const dirtyName = displayName.trim() !== hydratedName.trim();
+  const dirtyPin = pinned !== hydratedPinned;
+  const dirtyIcon =
+    selectedOverride !== hydratedOverride || stagedPhotoDataUrl !== null;
+  const isDirty = dirtyName || dirtyPin || dirtyIcon;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const candidates = useQuery({
     queryKey: keys.iconCandidates(food.id),
@@ -102,7 +122,11 @@ export function FoodCurationEditor({
   };
 
   const savePrefs = useMutation({
-    mutationFn: (opts: { curate?: boolean }) => {
+    mutationFn: async (opts: { curate?: boolean }) => {
+      // Upload staged cropped photo only on Save so Cancel never leaves a photo live.
+      if (stagedPhotoDataUrl && selectedOverride === 'photo') {
+        await api.uploadFoodPhoto(food.id, stagedPhotoDataUrl);
+      }
       const trimmed = displayName.trim();
       const origName = sourceFood.originalName ?? sourceFood.name;
       const body: Parameters<typeof api.updateFoodPrefs>[1] = {};
@@ -121,6 +145,7 @@ export function FoodCurationEditor({
       return api.updateFoodPrefs(food.id, body);
     },
     onSuccess: (updated, opts) => {
+      setStagedPhotoDataUrl(null);
       setCacheBust(Date.now());
       invalidateAll();
       if (opts.curate && onSaveAndNext) onSaveAndNext(updated);
@@ -175,14 +200,13 @@ export function FoodCurationEditor({
       ctx.drawImage(img, dx, dy, drawW, drawH);
 
       const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-      await api.uploadFoodPhoto(food.id, dataUrl);
+      // Stage locally until Save so cancelling the editor never mutates server state.
+      setStagedPhotoDataUrl(dataUrl);
       setSelectedOverride('photo');
-      setDirtyIcon(true);
-      setCacheBust(Date.now());
+      setTouchedIcon(true);
       setCropSrc(null);
-      invalidateAll();
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Upload failed');
+      setUploadError(err instanceof Error ? err.message : 'Crop failed');
     } finally {
       setUploading(false);
     }
@@ -198,7 +222,11 @@ export function FoodCurationEditor({
         <FoodIcon
           foodId={food.id}
           hasPhoto={food.hasPhoto || selectedOverride === 'photo'}
-          iconOverride={selectedOverride}
+          iconOverride={
+            stagedPhotoDataUrl && selectedOverride === 'photo'
+              ? `url:${stagedPhotoDataUrl}`
+              : selectedOverride
+          }
           attributes={food.attributes}
           name={displayName || originalName}
           brand={food.brand}
@@ -221,7 +249,7 @@ export function FoodCurationEditor({
         <button
           type="button"
           onClick={() => {
-            setDirtyPin(true);
+            setTouchedPin(true);
             setPinned((p) => !p);
           }}
           aria-pressed={pinned}
@@ -248,7 +276,7 @@ export function FoodCurationEditor({
             <button
               type="button"
               onClick={() => {
-                setDirtyName(true);
+                setTouchedName(true);
                 setDisplayName(originalName);
               }}
               className="text-accent text-[12px] underline underline-offset-4"
@@ -262,7 +290,7 @@ export function FoodCurationEditor({
           label=""
           value={displayName}
           onChange={(e) => {
-            setDirtyName(true);
+            setTouchedName(true);
             setDisplayName(e.target.value);
           }}
           placeholder={originalName}
@@ -382,7 +410,8 @@ export function FoodCurationEditor({
               <button
                 type="button"
                 onClick={() => {
-                  setDirtyIcon(true);
+                  setTouchedIcon(true);
+                  setStagedPhotoDataUrl(null);
                   setSelectedOverride(null);
                 }}
                 className="text-muted underline underline-offset-4"
@@ -406,7 +435,8 @@ export function FoodCurationEditor({
                   key={c.id}
                   type="button"
                   onClick={() => {
-                    setDirtyIcon(true);
+                    setTouchedIcon(true);
+                    setStagedPhotoDataUrl(null);
                     setSelectedOverride(c.iconOverride);
                   }}
                   className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition-colors ${
@@ -454,7 +484,8 @@ export function FoodCurationEditor({
                   key={g.slug}
                   type="button"
                   onClick={() => {
-                    setDirtyIcon(true);
+                    setTouchedIcon(true);
+                    setStagedPhotoDataUrl(null);
                     setSelectedOverride(code);
                   }}
                   className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-center ${
@@ -483,19 +514,19 @@ export function FoodCurationEditor({
           type="button"
           variant={showCurateNext ? 'ghost' : 'primary'}
           className="flex-1"
-          disabled={savePrefs.isPending}
+          disabled={!hydrated || savePrefs.isPending}
           onClick={() => savePrefs.mutate({ curate: !showCurateNext })}
         >
-          {savePrefs.isPending ? 'Saving…' : 'Save'}
+          {!hydrated ? 'Loading…' : savePrefs.isPending ? 'Saving…' : 'Save'}
         </Button>
         {showCurateNext && (
           <Button
             type="button"
             className="flex-1"
-            disabled={savePrefs.isPending}
+            disabled={!hydrated || savePrefs.isPending}
             onClick={() => savePrefs.mutate({ curate: true })}
           >
-            {savePrefs.isPending ? 'Saving…' : 'Save & Next →'}
+            {!hydrated ? 'Loading…' : savePrefs.isPending ? 'Saving…' : 'Save & Next →'}
           </Button>
         )}
       </div>

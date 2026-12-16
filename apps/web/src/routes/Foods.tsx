@@ -139,6 +139,7 @@ export function Foods() {
   /** Select mode: null when off, else the foods ticked so far. */
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [merging, setMerging] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(100);
   /** What the last bulk action did, said once. */
   const [notice, setNotice] = useState<string | null>(null);
   /** The row last clicked, which a shift-click ranges from. */
@@ -472,7 +473,7 @@ export function Foods() {
             </p>
           ) : (
             <ul className="divide-line divide-y">
-              {shown.map((f) => (
+              {shown.slice(0, visibleCount).map((f) => (
                 // Rows off screen are not laid out or painted.
                 <li
                   key={f.id}
@@ -534,6 +535,17 @@ export function Foods() {
                 </li>
               ))}
             </ul>
+          )}
+          {shown.length > visibleCount && (
+            <div className="pt-3 text-center">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setVisibleCount((c) => c + 100)}
+              >
+                Show more ({shown.length - visibleCount} remaining)
+              </Button>
+            </div>
           )}
           {shown.some((f) => f.source === 'fatsecret') && (
             <div className="pt-4 text-center">

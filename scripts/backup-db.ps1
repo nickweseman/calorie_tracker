@@ -145,7 +145,8 @@ try {
             $secPruned = Prune-Dumps $secondaryDir
             Write-Log "OK: copied to secondary backup dir ($secondaryDir; pruned=$secPruned)"
         } catch {
-            Write-Log "WARNING: secondary backup copy failed ($secondaryDir): $($_.Exception.Message)"
+            Write-Log "ERROR: secondary backup copy failed ($secondaryDir): $($_.Exception.Message)"
+            exit 1
         }
     }
 } catch {

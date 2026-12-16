@@ -63,6 +63,7 @@ import {
   foodSources,
   forPicking,
   myFoods,
+  myFoodsCount,
   insertCustomFood,
   knownBrands,
   recentBarcodeScans,
@@ -277,22 +278,21 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       const user = await requireUser(req);
-      const list = await myFoods(db, user.id);
       const offset = req.query.offset ?? 0;
-      const page =
-        req.query.limit !== undefined
-          ? list.slice(offset, offset + req.query.limit)
-          : offset > 0
-            ? list.slice(offset)
-            : list;
+      const limit = req.query.limit;
+      const [page, total] = await Promise.all([
+        myFoods(db, user.id, { limit, offset }),
+        limit !== undefined || offset > 0 ? myFoodsCount(db, user.id) : Promise.resolve(-1),
+      ]);
+      const totalCount = total >= 0 ? total : page.length;
       // Lightweight ETag revalidation (Phase 13 WS10) so warm polls return 304.
-      const sig = `${list.length}:${offset}:${page.length}:${list.reduce((a, f) => a + f.entries, 0)}:${list.filter((f) => f.hasPhoto).length}`;
+      const sig = `${totalCount}:${offset}:${page.length}:${page.reduce((a, f) => a + f.entries, 0)}:${page.filter((f) => f.hasPhoto).length}`;
       const etag = `W/"mine-${sig}"`;
       if (req.headers['if-none-match'] === etag) {
         return reply.status(304).send(null);
       }
       reply.header('ETag', etag);
-      reply.header('X-Total-Count', String(list.length));
+      reply.header('X-Total-Count', String(totalCount));
       return page;
     },
   );
@@ -620,24 +620,38 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       if (result.status === 'unavailable')
         return reply.status(503).send({ error: result.message });
       if (result.status === 'ok') {
-        const [codes, prefs, photoRow] = await Promise.all([
+        const allIds = [
+          result.food.id,
+          ...(result.conflicts?.map((c) => c.food.id) ?? []),
+        ];
+        const [codes, prefs, photoRows] = await Promise.all([
           barcodesOf(db, user.id, result.food.id, result.food.barcode),
-          foodPrefsMap(db, user.id, [result.food.id]),
+          foodPrefsMap(db, user.id, allIds),
           db
             .select({ foodId: foodPhotos.foodId })
             .from(foodPhotos)
-            .where(eq(foodPhotos.foodId, result.food.id))
-            .limit(1),
+            .where(inArray(foodPhotos.foodId, allIds)),
           recordFoodView(db, user.id, result.food.id),
           recordBarcodeScan(db, user.id, req.params.code, 'ok', result.food.id),
         ]);
+        const photoSet = new Set(photoRows.map((p) => p.foodId));
         return {
           status: 'ok' as const,
           food: applyFoodPref(
-            { ...result.food, barcodes: codes, hasPhoto: photoRow.length > 0 },
+            { ...result.food, barcodes: codes, hasPhoto: photoSet.has(result.food.id) },
             prefs.get(result.food.id),
           ),
-          ...(result.conflicts ? { conflicts: result.conflicts } : {}),
+          ...(result.conflicts
+            ? {
+                conflicts: result.conflicts.map((c) => ({
+                  ...c,
+                  food: applyFoodPref(
+                    { ...c.food, hasPhoto: photoSet.has(c.food.id) },
+                    prefs.get(c.food.id),
+                  ),
+                })),
+              }
+            : {}),
         };
       }
       await recordBarcodeScan(db, user.id, req.params.code, 'incomplete', null);
@@ -901,11 +915,19 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               .values(servings.map((s) => ({ foodId: row.id, ...s })));
           }
         }
-        const current = await tx
-          .select()
-          .from(foodServings)
-          .where(eq(foodServings.foodId, row.id));
-        return toFoodResponse(row, current, codes);
+        const [current, prefs, photoRow] = await Promise.all([
+          tx.select().from(foodServings).where(eq(foodServings.foodId, row.id)),
+          foodPrefsMap(db, user.id, [row.id]),
+          tx
+            .select({ foodId: foodPhotos.foodId })
+            .from(foodPhotos)
+            .where(eq(foodPhotos.foodId, row.id))
+            .limit(1),
+        ]);
+        return applyFoodPref(
+          { ...toFoodResponse(row, current, codes), hasPhoto: photoRow.length > 0 },
+          prefs.get(row.id),
+        );
       });
     },
   );

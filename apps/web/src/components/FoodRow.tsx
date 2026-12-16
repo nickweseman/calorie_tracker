@@ -7,7 +7,7 @@ import { StatusIcon } from './ui.tsx';
  * reliably. Open rows with a rule between them rather than a box each.
  */
 export const ROW =
-  'press active:bg-raised flex min-h-14 w-full items-center rounded-lg px-1 py-1 text-left';
+  'press active:bg-raised flex min-h-12 w-full items-center rounded-lg px-1 py-0.5 text-left';
 
 /** Food name + brand with clean 2-line wrap before truncating. */
 export function FoodName({

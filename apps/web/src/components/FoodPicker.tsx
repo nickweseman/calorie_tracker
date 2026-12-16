@@ -127,12 +127,13 @@ export function FoodPicker({
     searchRef.current?.focus();
   };
 
-  const { add, addMany, remove } = useLogMutations(date);
+  const { add, addMany, remove, overrideDefault } = useLogMutations(date);
   /** The last quick-logged item or plate, while it can still be undone. */
   const [last, setLast] = useState<{
     entryIds: string[];
     label: string;
     slots?: Slot[];
+    replacedDefaultSlotId?: string;
   } | null>(null);
 
   const defaultStatus: EntryStatus = date > toDateKey() ? 'planned' : 'eaten';
@@ -154,7 +155,10 @@ export function FoodPicker({
           const amt = food.gramsUnknown
             ? `${round(grams / 100, 2)} srv`
             : `${round(grams)} g`;
-          setLast({ entryIds: [entry.id], label: `${amt} ${food.name}` });
+          setLast({
+            entryIds: [entry.id],
+            label: `${amt} ${food.name}${entry.staleRefresh ? ' (checking label update…)' : ''}`,
+          });
         },
       },
     );
@@ -200,6 +204,12 @@ export function FoodPicker({
   const undo = () => {
     if (!last) return;
     for (const id of last.entryIds) remove.mutate(id);
+    if (last.replacedDefaultSlotId) {
+      overrideDefault.mutate({
+        slotId: last.replacedDefaultSlotId,
+        mode: 'restore',
+      });
+    }
     if (last.slots) weighIn.restore(last.slots);
     setLast(null);
   };
@@ -272,12 +282,14 @@ export function FoodPicker({
         setLast({
           label: `${res.copied} ${res.copied === 1 ? 'item' : 'items'} from yesterday`,
           entryIds: res.entryIds,
+          replacedDefaultSlotId: res.replacedDefault ? slot.id : undefined,
         });
       }
     },
   });
 
   const handleRepeatClick = () => {
+    if (currentDay.isPending || !currentDay.data) return;
     if (curSlotOnDay?.defaultState === 'active') {
       setConfirmRepeat('default');
       return;
@@ -313,18 +325,18 @@ export function FoodPicker({
     useOff || (profile.data?.useUsda ?? true) || (profile.data?.useFatsecret ?? true);
   const held = useQuery({
     queryKey: keys.search(typed, 'local'),
-    queryFn: () => api.searchFoods(typed, 'local'),
+    queryFn: ({ signal }) => api.searchFoods(typed, 'local', signal),
     enabled: asking,
   });
   const remote = useQuery({
     queryKey: keys.search(typed, 'remote'),
-    queryFn: () => api.searchFoods(typed, 'remote'),
+    queryFn: ({ signal }) => api.searchFoods(typed, 'remote', signal),
     enabled: asking && useRemote,
   });
   const useFatsecret = profile.data?.useFatsecret ?? true;
   const autocomplete = useQuery({
     queryKey: keys.autocomplete(typed),
-    queryFn: () => api.autocompleteFoods(typed, 8),
+    queryFn: ({ signal }) => api.autocompleteFoods(typed, 8, signal),
     enabled: asking && useFatsecret && !/^\d{6,14}$/.test(typed.replace(/[\s-]/g, '')),
     staleTime: 10 * 60_000,
     retry: false,
@@ -564,7 +576,7 @@ export function FoodPicker({
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          disabled={repeatYesterday.isPending}
+          disabled={repeatYesterday.isPending || currentDay.isPending || !currentDay.data}
           onClick={handleRepeatClick}
           className="border-line bg-card active:bg-raised text-ink inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium disabled:opacity-50"
         >
@@ -651,30 +663,57 @@ export function FoodPicker({
               return (
                 <div
                   key={f.id}
-                  draggable={pinnedList.length > 1}
-                  onDragStart={(e) => {
-                    setDragPinId(f.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', f.id);
-                  }}
-                  onDragOver={(e) => {
-                    if (!dragPinId) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    if (dragOverPinId !== f.id) setDragOverPinId(f.id);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const src = dragPinId || e.dataTransfer.getData('text/plain');
-                    if (src) dropPinOn(src, f.id);
-                    setDragPinId(null);
-                    setDragOverPinId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDragPinId(null);
-                    setDragOverPinId(null);
-                  }}
+                  data-pin-id={f.id}
+                  onPointerDown={
+                    reorderingPins
+                      ? (e) => {
+                          if ((e.target as HTMLElement).closest('button[data-pin-step]')) return;
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          setDragPinId(f.id);
+                          setDragOverPinId(f.id);
+                        }
+                      : undefined
+                  }
+                  onPointerMove={
+                    reorderingPins
+                      ? (e) => {
+                          if (dragPinId !== f.id) return;
+                          const hit = document
+                            .elementFromPoint(e.clientX, e.clientY)
+                            ?.closest<HTMLElement>('[data-pin-id]');
+                          const overId = hit?.dataset.pinId ?? null;
+                          if (overId && overId !== dragOverPinId) {
+                            setDragOverPinId(overId);
+                          }
+                        }
+                      : undefined
+                  }
+                  onPointerUp={
+                    reorderingPins
+                      ? (e) => {
+                          if (dragPinId !== f.id) return;
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
+                          if (dragOverPinId && dragOverPinId !== f.id) {
+                            dropPinOn(f.id, dragOverPinId);
+                          }
+                          setDragPinId(null);
+                          setDragOverPinId(null);
+                        }
+                      : undefined
+                  }
+                  onPointerCancel={
+                    reorderingPins
+                      ? () => {
+                          setDragPinId(null);
+                          setDragOverPinId(null);
+                        }
+                      : undefined
+                  }
                   className={`bg-card relative flex items-center gap-2 rounded-2xl border p-2 transition-colors ${
+                    reorderingPins ? 'touch-none select-none cursor-grab' : ''
+                  } ${
                     isDropTarget
                       ? 'border-accent bg-accent-soft'
                       : dragPinId === f.id
@@ -684,8 +723,9 @@ export function FoodPicker({
                 >
                   <button
                     type="button"
-                    onClick={() => choose(f)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    disabled={reorderingPins}
+                    onClick={() => !reorderingPins && choose(f)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:pointer-events-none"
                   >
                     <FoodIcon
                       foodId={f.id}
@@ -694,7 +734,7 @@ export function FoodPicker({
                       attributes={f.attributes}
                       name={f.name}
                       brand={f.brand}
-                      size="xs"
+                      size="sm"
                     />
                     <span className="min-w-0 flex-1">
                       <span className="text-ink line-clamp-2 block text-[12px] leading-tight font-medium">
@@ -709,6 +749,7 @@ export function FoodPicker({
                     <div className="flex shrink-0 flex-col gap-0.5">
                       <button
                         type="button"
+                        data-pin-step
                         disabled={idx === 0 || reorderPins.isPending}
                         onClick={() => movePin(idx, -1)}
                         aria-label={`Move ${f.name} earlier`}
@@ -718,6 +759,7 @@ export function FoodPicker({
                       </button>
                       <button
                         type="button"
+                        data-pin-step
                         disabled={idx === pinnedList.length - 1 || reorderPins.isPending}
                         onClick={() => movePin(idx, 1)}
                         aria-label={`Move ${f.name} later`}
@@ -1365,9 +1407,9 @@ function QuantitySheet({
       onReassigned?.(chosen);
     },
   });
-  const [status, setStatus] = useState<EntryStatus>(() =>
-    date > toDateKey() ? 'planned' : 'eaten',
-  );
+  const initialStatus: EntryStatus = date > toDateKey() ? 'planned' : 'eaten';
+  const [status, setStatus] = useState<EntryStatus>(initialStatus);
+  const curationDirtyRef = useRef(false);
   // A food with a portion saved is nearly always eaten by the portion -- one
   // slice, one tub, one scoop -- so offer that. 100 g is the fallback for
   // foods that have no portion worth naming.
@@ -1428,7 +1470,7 @@ function QuantitySheet({
   const valid = Number.isFinite(typedValue) && typedValue > 0;
   const value = valid ? (byServing ? typedValue * 100 : typedValue) : 0;
   const factor = value / 100;
-  const isDirty = grams !== initialGrams || note.trim() !== '';
+  const isDirty = grams !== initialGrams || note.trim() !== '' || status !== initialStatus;
   const handleClose = () => {
     if (isDirty && !window.confirm('Discard changes?')) return;
     onClose();
@@ -1436,10 +1478,27 @@ function QuantitySheet({
 
   if (curating) {
     return (
-      <Sheet title="Customize name & icon" onClose={() => setCurating(false)}>
+      <Sheet
+        key="curate"
+        title="Customize name & icon"
+        beforeClose={() => {
+          if (curationDirtyRef.current && !window.confirm('Discard unsaved changes?')) {
+            return false;
+          }
+          return true;
+        }}
+        onClose={() => {
+          curationDirtyRef.current = false;
+          setCurating(false);
+        }}
+      >
         <FoodCurationEditor
           food={food}
+          onDirtyChange={(dirty) => {
+            curationDirtyRef.current = dirty;
+          }}
           onSaved={(updated) => {
+            curationDirtyRef.current = false;
             setCurating(false);
             onReassigned?.(updated);
           }}
@@ -1451,6 +1510,7 @@ function QuantitySheet({
   if (reassigning && scannedBarcode) {
     return (
       <ReassignBarcodeSheet
+        key="reassign"
         barcode={scannedBarcode}
         currentFood={food}
         date={date}
@@ -1466,6 +1526,7 @@ function QuantitySheet({
 
   return (
     <Sheet
+      key="quantity"
       title={food.name}
       titleMark={<EstimatedMark show={food.estimated} />}
       beforeClose={() => {
@@ -1484,7 +1545,7 @@ function QuantitySheet({
               attributes={food.attributes}
               name={food.name}
               brand={food.brand}
-              size="xs"
+              size="sm"
             />
             <div className="min-w-0">
               {food.originalName && (
@@ -1887,12 +1948,12 @@ function ReassignBarcodeSheet({
 
   const local = useQuery({
     queryKey: keys.search(typed, 'local'),
-    queryFn: () => api.searchFoods(typed, 'local'),
+    queryFn: ({ signal }) => api.searchFoods(typed, 'local', signal),
     enabled: asking,
   });
   const remote = useQuery({
     queryKey: keys.search(typed, 'remote'),
-    queryFn: () => api.searchFoods(typed, 'remote'),
+    queryFn: ({ signal }) => api.searchFoods(typed, 'remote', signal),
     enabled: asking,
   });
 
@@ -2006,6 +2067,10 @@ function QuantityFoodAttributes({ food }: { food: FoodResponse }) {
   const profile = useProfile();
   return (
     <FoodAttributesDetail
+      foodId={food.id}
+      hasPhoto={food.hasPhoto}
+      iconOverride={food.iconOverride}
+      brand={food.brand}
       attributes={food.attributes}
       name={food.name}
       avoidAllergens={profile.data?.avoidAllergens}

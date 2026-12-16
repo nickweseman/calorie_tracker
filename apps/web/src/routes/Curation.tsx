@@ -138,7 +138,7 @@ export function Curation() {
                     attributes={f.attributes}
                     name={f.name}
                     brand={f.brand}
-                    size="xs"
+                    size="sm"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-ink truncate text-[13px] font-medium">{f.name}</p>

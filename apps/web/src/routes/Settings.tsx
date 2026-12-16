@@ -23,7 +23,7 @@ import {
   type Sex,
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AppleHealthCard } from '../components/AppleHealthCard.tsx';
 import {
@@ -1712,9 +1712,14 @@ function ProfileCard() {
   const [scaleMinLb, setScaleMinLb] = useState('');
   const [scaleMaxLb, setScaleMaxLb] = useState('');
   const [scaleWindowDirty, setScaleWindowDirty] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
+  const hydratedRef = useRef(false);
 
   useEffect(() => {
     if (!profile.data) return;
+    // Do not clobber in-progress edits on background refetches.
+    if (hydratedRef.current && (formDirty || scaleWindowDirty)) return;
+    hydratedRef.current = true;
     setSex(profile.data.sex ?? '');
     setBirthDate(profile.data.birthDate ?? '');
     if (profile.data.heightCm === null) {
@@ -1742,7 +1747,8 @@ function ProfileCard() {
         : String(round(profile.data.scaleMaxLb, 1)),
     );
     setScaleWindowDirty(false);
-  }, [profile.data]);
+    setFormDirty(false);
+  }, [profile.data, formDirty, scaleWindowDirty]);
 
   const parsedScaleMin =
     scaleMinLb.trim() === '' ? null : round(Number(scaleMinLb.replace(',', '.')), 1);
@@ -1797,10 +1803,15 @@ function ProfileCard() {
         useFatsecret: profile.data?.useFatsecret ?? true,
       }),
     onSuccess: () => {
+      hydratedRef.current = false;
+      setFormDirty(false);
+      setScaleWindowDirty(false);
       void qc.invalidateQueries({ queryKey: keys.profile });
       void qc.invalidateQueries({ queryKey: ['tdee'] });
     },
   });
+
+  const blockScaleSave = scaleWindowDirty && scaleWindowInvalid;
 
   return (
     <Disclosure
@@ -1816,20 +1827,26 @@ function ProfileCard() {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!heightInvalid && !scaleWindowInvalid) save.mutate();
+          if (!heightInvalid && !blockScaleSave) save.mutate();
         }}
       >
         <Select
           label="Sex"
           value={sex}
-          onChange={(v) => setSex(v as Sex | '')}
+          onChange={(v) => {
+            setSex(v as Sex | '');
+            setFormDirty(true);
+          }}
           options={SEXES.map((s) => [s, s === 'male' ? 'Male' : 'Female'])}
         />
         <Field
           label="Date of birth"
           type="date"
           value={birthDate}
-          onChange={(e) => setBirthDate(e.target.value)}
+          onChange={(e) => {
+            setBirthDate(e.target.value);
+            setFormDirty(true);
+          }}
         />
         <div>
           <span className="text-muted mb-1.5 block text-[13px] font-medium">Height</span>
@@ -1846,7 +1863,10 @@ function ProfileCard() {
               value={heightFt}
               placeholder="5"
               invalid={heightInvalid}
-              onChange={setHeightFt}
+              onChange={(v) => {
+                setHeightFt(v);
+                setFormDirty(true);
+              }}
             />
             <StepperField
               compact
@@ -1860,7 +1880,10 @@ function ProfileCard() {
               value={heightIn}
               placeholder="10"
               invalid={heightInvalid}
-              onChange={setHeightIn}
+              onChange={(v) => {
+                setHeightIn(v);
+                setFormDirty(true);
+              }}
             />
           </div>
           {heightInvalid && (
@@ -1872,7 +1895,10 @@ function ProfileCard() {
         <Select
           label="Activity level"
           value={activityLevel}
-          onChange={(v) => setActivityLevel(v as ActivityLevel | '')}
+          onChange={(v) => {
+            setActivityLevel(v as ActivityLevel | '');
+            setFormDirty(true);
+          }}
           options={ACTIVITY_LEVEL_KEYS.map((k) => [k, ACTIVITY_LABELS[k]])}
         />
         <StepperField
@@ -1884,7 +1910,10 @@ function ProfileCard() {
           dp={1}
           inputMode="decimal"
           value={targetWeight}
-          onChange={setTargetWeight}
+          onChange={(v) => {
+            setTargetWeight(v);
+            setFormDirty(true);
+          }}
           placeholder="—"
           hint="Trends marks this on the weight chart and estimates when your trend reaches it. Leave empty for no goal."
         />
@@ -1945,7 +1974,7 @@ function ProfileCard() {
         <Button
           type="submit"
           className="w-full"
-          disabled={save.isPending || heightInvalid || scaleWindowInvalid}
+          disabled={save.isPending || heightInvalid || blockScaleSave}
         >
           {save.isPending ? 'Saving…' : save.isSuccess ? 'Saved' : 'Save'}
         </Button>
