@@ -573,28 +573,48 @@ Sources for this phase (checked 2026-12-15): [fatsecret editions and pricing](ht
 
 ## Phase 14 detail — Remaining reliability, ops hardening, UI polish & long-term drift (queued 2026-12-16)
 
-**Status:** Phase 13 was officially signed off by Nick on 2026-12-16 (`9be76c9`). Every Phase 13 spec item that was deferred rather than silently dropped is grouped below as the Phase 14 scope. Demo mode and the default-slot replace/add prompt were permanently cancelled by Nick on 2026-12-16 and are **not** part of Phase 14.
+**Status:** Phase 13 was officially signed off by Nick on 2026-12-16 (`9be76c9`). Phase 14 scope, in Nick's priority order (2026-12-16): his new items first (workstreams 1-4 below), then every Phase 13 item deferred rather than silently dropped (workstreams 5-8). Demo mode and the default-slot replace/add prompt were permanently cancelled by Nick on 2026-12-16 and are **not** part of Phase 14. Lazy async icon backfill for search results was considered and explicitly left **out** by Nick on 2026-12-16.
 
 ### Workstreams, in order
 
-1. **Trust & UI polish (from WS2, WS4, WS8):**
+1. **Must-fix bug + canonical weight (Nick, 2026-12-16):**
+   - **Bottom tab bar disappears:** meal slot `+` opens Add, iOS swipe-back returns to Today with the bottom tab bar (Today/Add/Trends/Foods/Settings) gone and not recoverable without app restart. Fix root cause (route/layout state on back-gesture return) and regression-check every back-gesture return: Add, food detail, quantity sheet, Settings sub-screens.
+   - **Canonical weigh-in = lowest reading of the day**, replacing first-of-day canonical in `pickCanonicalWeights` (charts, averages, trend/projection, adaptive expenditure, Apple Health export, Canonical badge). Tie-break: earliest among equal lowest. Update tests and AGENTS.md; deleting the canonical promotes the next-lowest remaining reading that day.
+2. **Usuals: pinned staples + frequency ranking + repeat-yesterday (Nick, 2026-12-16):** Nick eats roughly the same foods every day; make them incredibly easy to find.
+   - **Pinned staples grid** at top of Add: foods Nick pins, fixed positions, drag to reorder, icon + short name + quantity/kcal, inline `+` logs last-logged amount. Pin/unpin from food detail and long-press.
+   - **Frequency-ranked usuals** below pinned: ranked by log frequency (recency tiebreak), for everything not pinned; strictly-last-logged recents remain available (banana regression behavior preserved in recents list).
+   - **Repeat yesterday** button (Add and/or Today slot menu): copies yesterday's same slot in one tap, with undo; occupied-slot behavior follows existing copy rules.
+3. **Manual curation: name/icon overrides + dedicated screen (Nick, 2026-12-16):** manual curation of frequent foods is explicitly worth Nick's time; name and icon must be perfect, easy to change, and stick.
+   - **Display-name override:** rename any food (including FatSecret/USDA/OFF-sourced) to a short display name shown everywhere (recents, Today, search, Foods, pinned/usuals). Original source name retained in food detail, searchable alongside display name, revertible. Source refresh updates macros only, never display name.
+   - **Icon override:** chosen/uploaded icon overrides sourced photo everywhere until changed; survives refresh/re-logging. Candidate picker shows photos from all sources (FatSecret, OFF exact-UPC, OFF name-matched flagged, curated generic, current) plus upload; crop/zoom with live preview at actual row size.
+   - **Dedicated curation screen** for batch sessions, plus per-food edit in detail. Queue = frequency-ranked over everything logged recently / all his foods, explicitly **not capped at 20**; resumable progress ("X polished") so Nick can do a few at a time over a week; save-and-next advances food to food.
+4. **Automatic icon polish (Nick, 2026-12-16):** both layers — automatic polish underneath, manual overrides on top (workstream 3).
+   - **Bigger thumbnails:** 56x56 px (12 px radius) on Add/recents/search rows, 48x48 px on Today meal cards; 52 px fallback if 56 feels too dominant. Icon growth uses existing row slack, no row-height growth.
+   - **Presentation:** contain (not cover) on light/off-white tile, whole package visible, centered; background normalization; mild saturation/contrast/sharpening on cache.
+   - **Source preference:** clean FatSecret generic images over hand-held OFF shots for generic foods; OFF for true branded matches; quality scoring at fetch time rejects/penalizes hands, heavy blur, dark backgrounds, tiny product-in-frame, trying next candidate.
+   - **Curated generic set:** clean stock-style images for ~100 generic foods (banana, egg, chicken breast, rice, oats, fruit, etc.) shipped in repo, mapped by category/name — VeSync-style instant recognition.
+5. **Trust & UI polish (from WS2, WS4, WS8):**
    - Global mutation `onError` toast; EntrySheet refetch-on-open; copy-day / apply-favorite occupied-slot warning dialogs; persisted offline read snapshot + idempotent write outbox.
    - Stale-planned past-days Today banner; midnight–4 AM date prompt; 30-day soft-lock & backdating guard UI.
    - Grocery-scan queue persistence across sheet close; weigh-in plate expiry; settled food-scale reading stability filter (~500 ms stable + reading age); two-tap arm on remaining destructive buttons (favorite Delete, slot Remove, agent Disconnect/Revoke); empty-state action buttons; silent-failure Today banners ("No weigh-in in 3 days" / "Last scale reading N days ago"); documented password-reset CLI path.
-2. **Scale, Trends, Goals & Agents (from WS5, WS6, WS7):**
+6. **Scale, Trends, Goals & Agents (from WS5, WS6, WS7):**
    - Settings UI inputs for `scaleMinLb` / `scaleMaxLb`; manual-overwrite confirm & >5 lb sanity warning; date-windowed weight trend line & direction-toward-goal coloring.
    - Same-window weight rate combined line; maintenance band & provenance label; goal-form live implied-kcal overlap warning & clearing-goal diff; future-scheduled goal/default UI (create & view pending scheduled changes).
    - Archived-slot restore UI in Settings; scrub any remaining stale "not future" wording in older MCP tool descriptions.
-3. **Ops & Recovery Hardening (from WS9):**
+7. **Ops & Recovery Hardening (from WS9):**
    - Watchdog starts Postgres before restarting server, probes the public URL through the tunnel, and checks the tunnel service; external uptime monitor setup guide.
    - Settings ops status card (source health including FatSecret IP-allowlist refusal, label reader, last backup age, last scale reading, server version/uptime, disk free).
    - One-command deploy script (`build → restart → health → print version`) + pre-migration DB dump.
    - Verified backups (`pg_restore --list` + size/hash logged) copied to a second off-machine location + tested `restore-db.ps1`.
    - Scale listener per-reading error isolation, dead-letter file for permanent 4xx, atomic queue writes, cached-address rediscovery fallback, heartbeat checked by watchdog, and restart-rate cap.
-4. **Performance & Long-Term Drift (from WS10, WS11):**
+8. **Performance & Long-Term Drift (from WS10, WS11):**
    - `GET /foods/mine` pagination; concurrent barcode GTIN variants; meal-photo bounded concurrency (3–4) + `allSettled` degradation; batched health imports & streaming Apple Health XML; React Query cancellation signal threading.
    - Multi-year Trends server-side downsampling (weekly >366 days); server-side full-history streaks; fuzzy duplicate grouping; async stale-food refresh notice when macros move >10%.
 
 ### Exit criteria
 
+- Tab bar present after meal `+` -> swipe-back and every other back-gesture return, no restart needed; canonical weigh-in is the day's lowest reading (test: evening lower reading becomes canonical, deleting it promotes next-lowest).
+- Pinned staples stay in fixed positions across days; frequency usuals surface daily foods without search; repeat-yesterday copies the slot in one tap with undo.
+- Renaming a FatSecret food and choosing its icon overrides everywhere, survives source refresh, original name still searchable and visible in detail; curation screen queue is frequency-ranked, uncapped, resumable across sessions.
+- Thumbnails render 56x56 (Add/search) / 48x48 (Today), contain-on-light-tile, generic foods show curated clean images; before/after screenshots reported to Nick.
 - All implemented workstreams verified by unit/DB tests against `calories_test` (`npm test`), `npm run typecheck`, and `npm run build`, with `scripts/restart-server.ps1` run after build and Nick's phone sign-off.
