@@ -6,15 +6,17 @@ import {
 } from '@tanstack/react-query';
 import {
   addDays,
+  computeAdaptiveExpenditure,
   goalRemaining,
   missingNutrients,
   sumNutrients,
   toDateKey,
+  type AdaptiveExpenditureResult,
   type DayResponse,
   type EntryStatus,
   type UserResponse,
 } from '@eats/shared';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError } from './api.ts';
 import { useHiddenOn, without } from './pendingRemoval.ts';
 
@@ -54,6 +56,8 @@ export const keys = {
   profile: ['profile'] as const,
   tdee: (goal: string, kgPerWeek: number) => ['tdee', goal, kgPerWeek] as const,
   weights: (from: string, to: string) => ['weights', from, to] as const,
+  biometrics: (from?: string, to?: string) => ['biometrics', from ?? '', to ?? ''] as const,
+  healthSyncStatus: ['health-sync', 'status'] as const,
   summary: (from: string, to: string) => ['summary', from, to] as const,
 };
 
@@ -146,6 +150,36 @@ export function useMaintenance(): number | null {
     staleTime: 60 * 60_000,
   });
   return q.data ? Math.round(q.data.tdee) : null;
+}
+
+/**
+ * Read-only adaptive maintenance expenditure estimate over the rolling 28-day
+ * window ending yesterday (complete eaten days + trend weight slope). Never
+ * alters goals, targets, or weekly budget, and never takes activity as an input.
+ */
+export function useAdaptiveExpenditure(today: string): AdaptiveExpenditureResult {
+  const from = addDays(today, -28);
+  const staticKcal = useMaintenance();
+  const summary = useQuery({
+    queryKey: keys.summary(from, today),
+    queryFn: () => api.summary(from, today),
+    staleTime: 5 * 60_000,
+  });
+  const weights = useQuery({
+    queryKey: keys.weights(from, today),
+    queryFn: () => api.weights(from, today),
+    staleTime: 5 * 60_000,
+  });
+  return useMemo(
+    () =>
+      computeAdaptiveExpenditure({
+        days: summary.data ?? [],
+        weights: weights.data ?? [],
+        today,
+        staticMaintenanceKcal: staticKcal,
+      }),
+    [summary.data, weights.data, today, staticKcal],
+  );
 }
 
 export const useProfile = () =>

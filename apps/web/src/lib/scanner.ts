@@ -112,8 +112,18 @@ export async function startCamera(video: HTMLVideoElement): Promise<MediaStream>
     throw new ScanError('unsupported', "The camera couldn't be started.");
   }
 
+  // Re-assert ambient audio session after getUserMedia in case iOS camera
+  // activation touched the audio session, and configure the preview video as
+  // strictly silent/non-remote so WebKit never claims a playback session.
+  ensureAmbientAudioSession();
+  video.defaultMuted = true;
   video.muted = true;
+  video.volume = 0;
   video.playsInline = true;
+  if ('disableRemotePlayback' in video) {
+    (video as HTMLVideoElement & { disableRemotePlayback?: boolean }).disableRemotePlayback =
+      true;
+  }
   video.srcObject = stream;
   await video.play();
   return stream;

@@ -1,17 +1,21 @@
 import {
   addDays,
+  computeWeeklyBudget,
   round,
   weekDates,
   weekStart,
-  type DaySummaryResponse,
   type GoalTarget,
+  type GoalTone,
+  type WeeklyNutrientBudget,
 } from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router';
+import { AdaptiveExpenditureCard } from '../components/AdaptiveExpenditureCard.tsx';
 import { goalSubtitle, MACRO_META, Meter } from '../components/Macros.tsx';
 import { Card, ErrorNote, Spinner } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
-import { keys } from '../lib/queries.ts';
+import { keys, useAdaptiveExpenditure } from '../lib/queries.ts';
 import { useToday } from '../lib/useToday.ts';
 
 function shortDay(date: string): { weekday: string; dayNum: string; month: string } {
@@ -35,22 +39,62 @@ function weekLabel(from: string, to: string): string {
 function macroTone(
   val: number | null,
   target: GoalTarget | null | undefined,
-): 'ok' | 'danger' | 'muted' {
+): GoalTone | 'muted' {
   if (val === null || !target) return 'muted';
   if (target.kind === 'range') {
-    if (val > target.amount) return 'danger';
+    if (val > target.amount) return 'over';
     if (val >= (target.min ?? 0)) return 'ok';
-    return 'muted';
+    return 'under';
   }
   if (target.kind === 'limit') {
-    return val > target.amount ? 'danger' : 'ok';
+    return val > target.amount ? 'over' : 'ok';
   }
-  return val >= target.amount ? 'ok' : 'muted';
+  return val >= target.amount ? 'ok' : 'under';
+}
+
+function toneTextClass(tone: GoalTone): string {
+  if (tone === 'ok') return 'text-emerald-700 dark:text-emerald-300';
+  if (tone === 'over') return 'text-danger';
+  return 'text-amber-700 dark:text-amber-300';
+}
+
+function tonePillClass(tone: GoalTone): string {
+  if (tone === 'ok') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+  if (tone === 'over') return 'bg-danger/15 text-danger';
+  return 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+}
+
+function toneMeterColor(tone: GoalTone): string {
+  if (tone === 'ok') return '#10b981';
+  if (tone === 'over') return 'var(--color-danger)';
+  return '#d97706';
+}
+
+function formatBudgetTarget(t: GoalTarget, unit: string): string {
+  const u = unit === 'kcal' ? ' kcal' : ` ${unit}`;
+  if (t.kind === 'range' && t.min !== undefined) {
+    return `${Math.round(t.min).toLocaleString('en-US')}–${Math.round(t.amount).toLocaleString('en-US')}${u}`;
+  }
+  return `${Math.round(t.amount).toLocaleString('en-US')}${u}`;
+}
+
+function formatPaceLine(item: WeeklyNutrientBudget, remainingDays: number): string {
+  if (remainingDays <= 0) return 'Week complete';
+  const u = item.unit === 'kcal' ? ' kcal/d' : ` ${item.unit}/d`;
+  if (item.perRemainingDay === null) return '';
+  if (item.weeklyTarget.kind === 'range' && item.perRemainingDayMin !== null) {
+    const lo = Math.max(0, Math.round(item.perRemainingDayMin)).toLocaleString('en-US');
+    const hi = Math.max(0, Math.round(item.perRemainingDay)).toLocaleString('en-US');
+    return `${lo}–${hi}${u} × ${remainingDays}d`;
+  }
+  const perDay = Math.max(0, Math.round(item.perRemainingDay)).toLocaleString('en-US');
+  return `${perDay}${u} × ${remainingDays}d`;
 }
 
 /**
- * Sun–Sat weekly meal planning view: each day's planned & eaten totals against
- * its goals, in canonical macro order (calories, fat, net carbs, protein).
+ * Sun–Sat weekly budget & meal planning view (Phase 12 headline).
+ * Shows the weekly calorie/macro budget, remaining budget, and per-remaining-day
+ * "make it up" pace alongside each day's planned & eaten totals.
  */
 export function Week() {
   const params = useParams<{ date?: string }>();
@@ -67,12 +111,19 @@ export function Week() {
     queryFn: () => api.summary(start, end),
   });
 
+  const adaptive = useAdaptiveExpenditure(today);
+
   const rows = summary.data ?? [];
-  const plannedDays = rows.filter((r) => r.planned !== null);
-  const avg = (pick: (r: DaySummaryResponse) => number) =>
-    plannedDays.length === 0
-      ? 0
-      : plannedDays.reduce((sum, r) => sum + pick(r), 0) / plannedDays.length;
+  const budget = useMemo(() => computeWeeklyBudget(rows, today), [rows, today]);
+  const kcalBudget = budget.nutrients.find((n) => n.key === 'kcal') ?? null;
+  const macroBudgets = budget.nutrients.filter(
+    (n) =>
+      n.key === 'fatG' ||
+      n.key === 'netCarbsG' ||
+      n.key === 'carbsG' ||
+      n.key === 'proteinG' ||
+      n.key === 'fiberG',
+  );
 
   const goWeek = (deltaWeeks: number) => {
     const next = addDays(start, deltaWeeks * 7);
@@ -131,7 +182,7 @@ export function Week() {
           <h1 className="text-ink text-[17px] leading-tight font-semibold">
             {weekLabel(start, end)}
           </h1>
-          <p className="text-faint text-[11px]">Sun – Sat</p>
+          <p className="text-faint text-[11px]">Sun – Sat weekly budget</p>
         </div>
         <StepButton label="Next week" onClick={() => goWeek(1)} d="M9 18l6-6-6-6" />
       </header>
@@ -142,29 +193,114 @@ export function Week() {
       {summary.data && (
         <>
           <Card>
-            <div className="mb-2 flex items-baseline justify-between">
-              <h2 className="text-muted text-[12px] font-medium">
-                Weekly average ({plannedDays.length} of 7 days planned)
-              </h2>
-            </div>
-            <dl className="figure grid grid-cols-4 gap-2 text-center">
-              {(
-                [
-                  ['Calories', `${Math.round(avg((r) => r.planned?.kcal ?? 0))}`, 'kcal'],
-                  ['Fat', `${round(avg((r) => r.planned?.fatG ?? 0), 0)}`, 'g'],
-                  ['Net carbs', `${round(avg((r) => r.planned?.netCarbsG ?? 0), 0)}`, 'g'],
-                  ['Protein', `${round(avg((r) => r.planned?.proteinG ?? 0), 0)}`, 'g'],
-                ] as const
-              ).map(([label, value, unit]) => (
-                <div key={label} className="bg-surface rounded-xl py-2">
-                  <dt className="text-faint text-[10px]">{label}</dt>
-                  <dd className="text-ink text-[14px] font-semibold">
-                    {value}
-                    <span className="text-faint text-[10px] font-normal"> {unit}</span>
-                  </dd>
+            <div className="space-y-3">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-ink text-[14px] font-semibold">Weekly budget</h2>
+                <span className="text-faint text-[11px]">
+                  {budget.remainingDays > 0
+                    ? `${budget.remainingDays} ${budget.remainingDays === 1 ? 'day' : 'days'} left`
+                    : `${budget.activeDays} of 7 days logged`}
+                </span>
+              </div>
+
+              {kcalBudget ? (
+                <div className="bg-surface space-y-2 rounded-xl p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-faint text-[10px] uppercase tracking-wide">
+                        Calories · Weekly goal {formatBudgetTarget(kcalBudget.weeklyTarget, 'kcal')}
+                      </p>
+                      <p className={`figure text-[22px] leading-tight font-semibold ${toneTextClass(kcalBudget.tone)}`}>
+                        {Math.round(kcalBudget.projectedTotal).toLocaleString('en-US')}
+                        <span className="text-faint text-[12px] font-normal"> kcal</span>
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${tonePillClass(kcalBudget.tone)}`}
+                    >
+                      {kcalBudget.statusLabel}
+                    </span>
+                  </div>
+
+                  <Meter
+                    eatenFill={
+                      kcalBudget.weeklyTarget.amount > 0
+                        ? kcalBudget.eatenTotal / kcalBudget.weeklyTarget.amount
+                        : 0
+                    }
+                    plannedFill={
+                      kcalBudget.weeklyTarget.amount > 0
+                        ? kcalBudget.projectedTotal / kcalBudget.weeklyTarget.amount
+                        : 0
+                    }
+                    color={toneMeterColor(kcalBudget.tone)}
+                    minMark={
+                      kcalBudget.weeklyTarget.kind === 'range' &&
+                      kcalBudget.weeklyTarget.min !== undefined &&
+                      kcalBudget.weeklyTarget.amount > 0
+                        ? kcalBudget.weeklyTarget.min / kcalBudget.weeklyTarget.amount
+                        : undefined
+                    }
+                    className="h-2"
+                  />
+
+                  <div className="figure flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+                    <span className="text-muted">
+                      Remaining:{' '}
+                      <strong className="text-ink">
+                        {Math.round(kcalBudget.remainingFromToday).toLocaleString('en-US')} kcal
+                      </strong>
+                      {kcalBudget.futurePlanned > 0 && (
+                        <span className="text-faint">
+                          {' '}
+                          ({Math.round(kcalBudget.projectedRemaining).toLocaleString('en-US')} after planned)
+                        </span>
+                      )}
+                    </span>
+                    {budget.remainingDays > 0 && (
+                      <span className={`font-semibold ${toneTextClass(kcalBudget.tone)}`}>
+                        Pace: {formatPaceLine(kcalBudget, budget.remainingDays)}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              ))}
-            </dl>
+              ) : (
+                <p className="text-faint text-xs">
+                  Set a daily calorie goal in Settings to see your weekly budget and pace.
+                </p>
+              )}
+
+              {macroBudgets.length > 0 && (
+                <div className="grid grid-cols-2 gap-2">
+                  {macroBudgets.map((m) => (
+                    <div key={m.key} className="bg-surface space-y-1 rounded-xl px-2.5 py-2">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-muted text-[11px] font-medium">{m.label}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium ${tonePillClass(m.tone)}`}
+                        >
+                          {m.statusLabel}
+                        </span>
+                      </div>
+                      <p className={`figure text-[14px] font-semibold ${toneTextClass(m.tone)}`}>
+                        {Math.round(m.projectedTotal).toLocaleString('en-US')}
+                        <span className="text-faint text-[10px] font-normal">
+                          {' '}
+                          / {formatBudgetTarget(m.weeklyTarget, m.unit)}
+                        </span>
+                      </p>
+                      <p className="figure text-faint text-[10px]">
+                        {budget.remainingDays > 0
+                          ? `Pace ${formatPaceLine(m, budget.remainingDays)}`
+                          : `Left ${Math.round(m.projectedRemaining)} ${m.unit}`}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <AdaptiveExpenditureCard estimate={adaptive} compact />
+            </div>
           </Card>
 
           <ul className="space-y-2">
@@ -182,9 +318,7 @@ export function Week() {
               const kcalEaten = row.kcal ?? 0;
               const kcalPlan = planned?.kcal ?? 0;
               const kcalScale = kcalGoal?.amount ?? Math.max(kcalPlan, 1);
-              const kcalOver =
-                (kcalGoal?.kind === 'limit' || kcalGoal?.kind === 'range') &&
-                kcalPlan > kcalGoal.amount;
+              const kcalTone = macroTone(planned ? kcalPlan : null, kcalGoal);
               const kcalMinMark =
                 kcalGoal?.kind === 'range' &&
                 kcalGoal.min !== undefined &&
@@ -274,7 +408,11 @@ export function Week() {
                     <Meter
                       eatenFill={kcalScale > 0 ? kcalEaten / kcalScale : 0}
                       plannedFill={kcalScale > 0 ? kcalPlan / kcalScale : 0}
-                      color={kcalOver ? 'var(--color-danger)' : 'var(--color-mark)'}
+                      color={
+                        kcalTone === 'muted'
+                          ? 'var(--color-mark)'
+                          : toneMeterColor(kcalTone)
+                      }
                       minMark={kcalMinMark}
                       className="mb-2 h-1.5"
                     />
@@ -290,14 +428,16 @@ export function Week() {
                               </span>
                               <span
                                 className={`font-semibold ${
-                                  tone === 'danger'
+                                  tone === 'over'
                                     ? 'text-danger'
                                     : tone === 'ok'
-                                      ? 'text-ink'
-                                      : 'text-muted'
+                                      ? 'text-emerald-700 dark:text-emerald-300'
+                                      : tone === 'under'
+                                        ? 'text-amber-700 dark:text-amber-300'
+                                        : 'text-muted'
                                 }`}
                               >
-                                {c.val}
+                                {c.val !== null ? round(c.val, 0) : '—'}
                                 {c.unit}
                               </span>
                               {row.hasPlanned && c.eaten !== null && c.eaten !== c.val && (

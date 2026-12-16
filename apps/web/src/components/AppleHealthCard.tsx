@@ -1,7 +1,8 @@
 import type { HealthExportResponse, HistoryImportResponse } from '@eats/shared';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api.ts';
+import { keys } from '../lib/queries.ts';
 import { Button, Disclosure, ErrorNote } from './ui.tsx';
 
 /**
@@ -18,11 +19,26 @@ function filterAppleHealthXml(raw: string): string {
   return `<HealthData>\n${matches.join('\n')}\n</HealthData>`;
 }
 
+function formatSyncTime(iso: string | null | undefined): string {
+  if (!iso) return 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Never';
+  return d.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 export function AppleHealthCard() {
   const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<HealthExportResponse | null>(null);
+  const [testResult, setTestResult] = useState<string | null>(null);
+  const [showExportGuide, setShowExportGuide] = useState(false);
+  const [showImportGuide, setShowImportGuide] = useState(false);
   const [pendingFile, setPendingFile] = useState<{
     name: string;
     content: string;
@@ -30,6 +46,11 @@ export function AppleHealthCard() {
   const [preview, setPreview] = useState<HistoryImportResponse | null>(null);
   const [doneResult, setDoneResult] = useState<HistoryImportResponse | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  const syncStatus = useQuery({
+    queryKey: keys.healthSyncStatus,
+    queryFn: api.healthSyncStatus,
+  });
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'https://body.nickweseman.com';
@@ -48,7 +69,12 @@ export function AppleHealthCard() {
 
   const previewExportMut = useMutation({
     mutationFn: () => api.healthExport(),
-    onSuccess: (data) => setExportPreview(data),
+    onSuccess: (data) => {
+      setExportPreview(data);
+      setTestResult(
+        `Connection OK · ${data.days.length} day ready (${Math.round(data.days[0]?.nutrition?.kcal ?? 0)} kcal eaten today)`,
+      );
+    },
   });
 
   const dryRunMut = useMutation({
@@ -68,6 +94,7 @@ export function AppleHealthCard() {
       setPreview(null);
       setPendingFile(null);
       void qc.invalidateQueries({ queryKey: ['weights'] });
+      void qc.invalidateQueries({ queryKey: keys.healthSyncStatus });
     },
   });
 
@@ -98,28 +125,91 @@ export function AppleHealthCard() {
   return (
     <Disclosure
       title="Apple Health & history import"
-      hint="Two-way Shortcuts + VeSync"
-      description="Sync daily nutrition and weight with Apple Health via iOS Shortcuts, or import historical weigh-ins from VeSync or Apple Health."
+      hint="Shortcuts guide + VeSync"
+      description="Two-way iOS Shortcuts setup guide, live sync status, and VeSync / Apple Health weight history import."
     >
       <div className="space-y-5">
         {errorMessage && <ErrorNote>{errorMessage}</ErrorNote>}
 
-        {/* Two-way Apple Health sync via iOS Shortcuts */}
+        {/* Live sync status strip */}
+        <div className="bg-surface border-line space-y-2 rounded-xl border p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-ink font-semibold">Sync status</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                syncStatus.data?.hasApiToken
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              {syncStatus.data?.hasApiToken ? 'API key ready' : 'Add a secret phrase first'}
+            </span>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+            <dt className="text-muted">Last activity import</dt>
+            <dd className="figure text-ink text-right">
+              {formatSyncTime(syncStatus.data?.lastMetricSyncAt)}
+            </dd>
+            <dt className="text-muted">Last weight import</dt>
+            <dd className="figure text-ink text-right">
+              {formatSyncTime(syncStatus.data?.lastWeightImportAt)}
+            </dd>
+            <dt className="text-muted">Activity samples (30d)</dt>
+            <dd className="figure text-ink text-right">
+              {syncStatus.data?.metricCount30d ?? 0}
+            </dd>
+          </dl>
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full"
+            disabled={previewExportMut.isPending}
+            onClick={() => previewExportMut.mutate()}
+          >
+            {previewExportMut.isPending ? 'Testing…' : 'Test connection & preview export'}
+          </Button>
+          {testResult && (
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-300">{testResult}</p>
+          )}
+          {exportPreview && (
+            <pre className="bg-card border-line text-ink max-h-44 overflow-auto rounded-lg border p-2 font-mono text-[10px] leading-relaxed">
+              {JSON.stringify(exportPreview, null, 2)}
+            </pre>
+          )}
+        </div>
+
+        {/* Write-each-day-once rule (explicitly visible, not buried) */}
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-relaxed">
+          <p className="font-semibold text-amber-800 dark:text-amber-200">
+            Important: write each day once
+          </p>
+          <p className="text-muted mt-1 text-[11px]">
+            iOS Shortcuts can log Health samples, but cannot edit or delete them. Run{' '}
+            <strong className="text-ink">Body Tracker → Apple Health</strong> once each morning
+            for <em>yesterday&apos;s</em> finalized totals so Apple Health never double-counts.
+            If you edit an older day after export, Apple Health keeps the earlier total
+            (accepted limit).
+          </p>
+        </div>
+
+        {/* Step-by-step iOS Shortcuts build checklist */}
         <div className="space-y-3">
           <p className="text-ink text-xs font-semibold uppercase tracking-wide">
-            Two-way Apple Health sync (iOS Shortcuts)
+            iOS Shortcuts setup checklist
           </p>
           <p className="text-muted text-xs leading-relaxed">
-            Use an iPhone Shortcut automation with a secret phrase from{' '}
-            <span className="text-ink font-medium">Agent access</span> in the{' '}
+            Create a secret phrase under <strong className="text-ink">Agent access</strong>{' '}
+            (e.g. named &quot;Apple Health Shortcut&quot;) and pass it in the{' '}
             <code className="bg-surface-2 rounded px-1 py-0.5 text-[11px]">X-API-Key</code>{' '}
-            header. Existing Bluetooth scale weigh-ins always win on conflicts, and Body Tracker
-            never re-imports its own exports.
+            header. Waist &amp; caliper biometrics stay app-only and are never synced.
           </p>
 
+          {/* Shortcut 1 */}
           <div className="bg-surface-2 space-y-2 rounded-xl p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-ink font-medium">1. Push to Apple Health (GET)</span>
+              <span className="text-ink font-medium">
+                1. Body Tracker → Apple Health (GET)
+              </span>
               <button
                 type="button"
                 onClick={() => void copyText('export', exportUrl)}
@@ -129,30 +219,58 @@ export function AppleHealthCard() {
               </button>
             </div>
             <p className="text-muted break-all font-mono text-[11px]">{exportUrl}</p>
-            <p className="text-faint text-[11px]">
-              Returns today&apos;s eaten nutrition (calories, fat, carbs, net carbs, protein,
-              fiber, micronutrients) and Body Tracker weight. Optional{' '}
-              <code>?date=YYYY-MM-DD</code> or <code>?from=&amp;to=</code>.
-            </p>
-            <Button
+            <button
               type="button"
-              variant="ghost"
-              className="w-full"
-              disabled={previewExportMut.isPending}
-              onClick={() => previewExportMut.mutate()}
+              onClick={() => setShowExportGuide((v) => !v)}
+              className="text-accent text-[11px] font-medium underline underline-offset-2"
             >
-              {previewExportMut.isPending ? 'Loading…' : "Preview today's export JSON"}
-            </Button>
-            {exportPreview && (
-              <pre className="bg-surface border-line text-ink max-h-48 overflow-auto rounded-lg border p-2 font-mono text-[10px] leading-relaxed">
-                {JSON.stringify(exportPreview, null, 2)}
-              </pre>
+              {showExportGuide ? 'Hide action-by-action steps' : 'Show action-by-action steps'}
+            </button>
+            {showExportGuide && (
+              <ol className="text-muted list-decimal space-y-1.5 pl-4 text-[11px] leading-relaxed">
+                <li>
+                  <strong className="text-ink">Adjust Date:</strong> Subtract{' '}
+                  <code>1 day</code> from Current Date →{' '}
+                  <strong className="text-ink">Format Date</strong> as Custom{' '}
+                  <code>yyyy-MM-dd</code> (call it <code>Yesterday</code>).
+                </li>
+                <li>
+                  <strong className="text-ink">Get Contents of URL:</strong>{' '}
+                  <code>{exportUrl}?date=[Yesterday]</code>, Method <code>GET</code>, Header{' '}
+                  <code>X-API-Key: &lt;your secret phrase&gt;</code>.
+                </li>
+                <li>
+                  <strong className="text-ink">Get Dictionary from Input</strong> → Get Value
+                  for <code>days</code> → Get First Item → Get Value for <code>nutrition</code>.
+                </li>
+                <li>
+                  For each non-empty field (<code>kcal</code>, <code>fatG</code>,{' '}
+                  <code>carbsG</code>, <code>fiberG</code>, <code>proteinG</code>,{' '}
+                  <code>sodiumMg</code>, <code>cholesterolMg</code>, <code>sugarsG</code>),
+                  add <strong className="text-ink">Log Health Sample</strong> dated{' '}
+                  <code>Yesterday</code> at 11:55 PM.
+                </li>
+                <li>
+                  If <code>weight.weightLb</code> is present, add{' '}
+                  <strong className="text-ink">Log Health Sample → Weight</strong> (lb).
+                  Body Tracker automatically omits weights that originated from Apple Health so
+                  there is no loop.
+                </li>
+                <li>
+                  <strong className="text-ink">Automation trigger:</strong> Time of Day{' '}
+                  <code>6:30 AM</code> daily, <em>Run Immediately</em>,{' '}
+                  <em>Notify When Run: Off</em>.
+                </li>
+              </ol>
             )}
           </div>
 
+          {/* Shortcut 2 */}
           <div className="bg-surface-2 space-y-2 rounded-xl p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-ink font-medium">2. Pull from Apple Health (POST)</span>
+              <span className="text-ink font-medium">
+                2. Apple Health → Body Tracker (POST)
+              </span>
               <button
                 type="button"
                 onClick={() => void copyText('import', importUrl)}
@@ -162,12 +280,49 @@ export function AppleHealthCard() {
               </button>
             </div>
             <p className="text-muted break-all font-mono text-[11px]">{importUrl}</p>
-            <p className="text-faint text-[11px]">
-              Send JSON with <code className="font-mono">metrics</code> (
-              <code>steps</code>, <code>active_kcal</code>, <code>sleep_min</code>,{' '}
-              <code>resting_hr</code>, <code>workout</code>) and/or external{' '}
-              <code className="font-mono">weights</code>. Synced activity appears on Trends.
-            </p>
+            <button
+              type="button"
+              onClick={() => setShowImportGuide((v) => !v)}
+              className="text-accent text-[11px] font-medium underline underline-offset-2"
+            >
+              {showImportGuide ? 'Hide action-by-action steps' : 'Show action-by-action steps'}
+            </button>
+            {showImportGuide && (
+              <ol className="text-muted list-decimal space-y-1.5 pl-4 text-[11px] leading-relaxed">
+                <li>
+                  For each metric (<strong>Steps</strong>, <strong>Active Energy</strong>,{' '}
+                  <strong>Sleep</strong>, <strong>Resting Heart Rate</strong>,{' '}
+                  <strong>Workouts</strong>, and optional <strong>Weight</strong>), add{' '}
+                  <strong className="text-ink">Find Health Samples</strong> filtered to{' '}
+                  <em>Start Date is in the last 3 days</em> (re-sending 3 days makes missed runs
+                  self-healing; the server dedupes repeats and always keeps Bluetooth scale
+                  weigh-ins on conflicts).
+                </li>
+                <li>
+                  Build a JSON dictionary with <code>metrics</code> (array of{' '}
+                  <code>
+                    {'{ type, measuredOn, value, unit, sourceName }'}
+                  </code>{' '}
+                  where <code>type</code> is <code>steps</code>, <code>active_kcal</code>,{' '}
+                  <code>sleep_min</code>, <code>resting_hr</code>, or <code>workout</code>) and
+                  optional <code>weights</code> (array of{' '}
+                  <code>{'{ measuredOn, weightLb, sourceName }'}</code>).
+                </li>
+                <li>
+                  <strong className="text-ink">Get Contents of URL:</strong>{' '}
+                  <code>{importUrl}</code>, Method <code>POST</code>, Headers{' '}
+                  <code>X-API-Key: &lt;your secret phrase&gt;</code> and{' '}
+                  <code>Content-Type: application/json</code>, Request Body: File/Text of JSON.
+                </li>
+                <li>
+                  <strong className="text-ink">Automation triggers:</strong> Time of Day{' '}
+                  <code>6:35 AM</code> (overnight sleep + yesterday&apos;s totals) and{' '}
+                  <code>9:00 PM</code> (today&apos;s activity), <em>Run Immediately</em>,{' '}
+                  <em>Notify When Run: Off</em>. Activity appears on Trends for context only
+                  and never alters targets.
+                </li>
+              </ol>
+            )}
           </div>
         </div>
 

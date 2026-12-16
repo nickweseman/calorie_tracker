@@ -1,6 +1,8 @@
 import {
   dedupeCandidates,
+  detectSourceConflict,
   hasNutrition,
+  type BarcodeConflictItem,
   type ExternalCandidate,
   type ExternalSource,
   type FoodResponse,
@@ -167,7 +169,7 @@ export async function openExternal(
 }
 
 export type BarcodeResult =
-  | { status: 'ok'; food: FoodResponse }
+  | { status: 'ok'; food: FoodResponse; conflicts?: BarcodeConflictItem[] }
   | {
       status: 'incomplete';
       prefill: {
@@ -180,6 +182,33 @@ export type BarcodeResult =
     }
   | { status: 'not_found' }
   | { status: 'unavailable'; message: string };
+
+/**
+ * Find alternate-source foods cached locally for the same barcode whose macros
+ * differ from `primary` by >15% (Phase 12 workstream 5b).
+ */
+async function findBarcodeConflicts(
+  db: Database,
+  code: string,
+  primary: FoodResponse,
+): Promise<BarcodeConflictItem[] | undefined> {
+  const otherSources = (['fatsecret', 'usda', 'off'] as const).filter(
+    (s) => s !== primary.source,
+  );
+  const altRows = await Promise.all(otherSources.map((s) => findByBarcode(db, code, s)));
+  const conflicts: BarcodeConflictItem[] = [];
+  for (const row of altRows) {
+    if (!row || row.id === primary.id || !hasNutrition(row)) continue;
+    const diff = detectSourceConflict(primary, row, 0.15);
+    if (!diff.hasConflict) continue;
+    conflicts.push({
+      food: await withItsServings(db, row),
+      maxDiffPct: diff.maxDiffPct,
+      fields: diff.fields,
+    });
+  }
+  return conflicts.length > 0 ? conflicts : undefined;
+}
 
 /** Open Food Facts barcodes that had no product, believed for a few minutes. */
 const offMisses = new TtlCache<true>(MISS_TTL_MS, 500);
@@ -203,34 +232,56 @@ export async function lookupBarcode(
 
   // FatSecret (slot 2): a fresh held copy, else asked live (when Premier barcode is active).
   const fsHeld = await findByBarcode(db, code, 'fatsecret');
-  if (fsHeld && !isStale(fsHeld.offFetchedAt))
-    return { status: 'ok', food: await withItsServings(db, fsHeld) };
+  if (fsHeld && !isStale(fsHeld.offFetchedAt)) {
+    const food = await withItsServings(db, fsHeld);
+    const conflicts = await findBarcodeConflicts(db, code, food);
+    return conflicts ? { status: 'ok', food, conflicts } : { status: 'ok', food };
+  }
   if (clients.fatsecret && sources.useFatsecret) {
     try {
       const found = await clients.fatsecret.byBarcode(code);
-      if (found) return { status: 'ok', food: await upsertExternalFood(db, found, origin) };
+      if (found) {
+        const food = await upsertExternalFood(db, found, origin);
+        const conflicts = await findBarcodeConflicts(db, code, food);
+        return conflicts ? { status: 'ok', food, conflicts } : { status: 'ok', food };
+      }
     } catch (err) {
       if (!(err instanceof ExternalUnavailableError)) throw err;
       // Not fatal: a stale copy, USDA, or Open Food Facts can still answer.
     }
   }
-  if (fsHeld) return { status: 'ok', food: await withItsServings(db, fsHeld) };
+  if (fsHeld) {
+    const food = await withItsServings(db, fsHeld);
+    const conflicts = await findBarcodeConflicts(db, code, food);
+    return conflicts ? { status: 'ok', food, conflicts } : { status: 'ok', food };
+  }
 
   // USDA (slot 3): a fresh held copy, else asked live. A held copy is used even with
   // USDA switched off, as with Open Food Facts below: it is already here.
   const usdaHeld = await findByBarcode(db, code, 'usda');
-  if (usdaHeld && !isStale(usdaHeld.offFetchedAt))
-    return { status: 'ok', food: await withItsServings(db, usdaHeld) };
+  if (usdaHeld && !isStale(usdaHeld.offFetchedAt)) {
+    const food = await withItsServings(db, usdaHeld);
+    const conflicts = await findBarcodeConflicts(db, code, food);
+    return conflicts ? { status: 'ok', food, conflicts } : { status: 'ok', food };
+  }
   if (clients.usda && sources.useUsda) {
     try {
       const found = await clients.usda.byBarcode(code);
-      if (found) return { status: 'ok', food: await upsertExternalFood(db, found, origin) };
+      if (found) {
+        const food = await upsertExternalFood(db, found, origin);
+        const conflicts = await findBarcodeConflicts(db, code, food);
+        return conflicts ? { status: 'ok', food, conflicts } : { status: 'ok', food };
+      }
     } catch (err) {
       if (!(err instanceof ExternalUnavailableError)) throw err;
       // Not fatal: a stale copy, or Open Food Facts, can still answer.
     }
   }
-  if (usdaHeld) return { status: 'ok', food: await withItsServings(db, usdaHeld) };
+  if (usdaHeld) {
+    const food = await withItsServings(db, usdaHeld);
+    const conflicts = await findBarcodeConflicts(db, code, food);
+    return conflicts ? { status: 'ok', food, conflicts } : { status: 'ok', food };
+  }
 
   // Open Food Facts. Serve from our own table unless the cached copy has
   // aged out -- or has nothing in it. A row of zeros is what we stored the

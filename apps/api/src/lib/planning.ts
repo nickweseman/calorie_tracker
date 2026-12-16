@@ -175,6 +175,7 @@ function defaultItemToEntry(
       id: food.id,
       name: food.name,
       brand: food.brand,
+      source: food.source,
       estimated: food.estimated,
       oneOff: food.oneOff,
       gramsUnknown: food.gramsUnknown ?? false,

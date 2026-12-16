@@ -5,8 +5,11 @@ import {
   DIETARY_PREFERENCE_LABELS,
   addDays,
   allergenState,
+  computeWeeklyBudget,
   daysBetween,
   defaultGoalKind,
+  weekDates,
+  weekStart,
   DETAIL_NUTRIENTS,
   type FoodAttributes,
   formatAmount,
@@ -2091,34 +2094,57 @@ export async function callTool(
       if (!isReadableDay(date, history)) return text(refuseRead(date, history), true);
     }
     const days = await daySummariesWithDefaults(db, owner.id, from, to);
-    return text(
-      days
-        .map((d) =>
-          d.kcal === null
-            ? `${d.date}: nothing logged`
-            : `${d.date}: ` +
-              describeMacros({
-                kcal: d.kcal,
-                fatG: Math.round(d.fatG ?? 0),
-                carbsG: Math.round(d.carbsG ?? 0),
-                netCarbsG: Math.round(d.netCarbsG ?? 0),
-                proteinG: Math.round(d.proteinG ?? 0),
-              }) +
-              (d.goal
-                ? ` (goals ` +
-                  Object.entries(d.goal.hit)
-                    .map(
-                      ([k, hit]) =>
-                        `${nutrientDef(k as NutrientKey).label.toLowerCase()} ${
-                          hit === null ? 'unknown' : hit ? 'met' : 'missed'
-                        }`,
-                    )
-                    .join(', ') +
-                  ')'
-                : ''),
-        )
-        .join('\n'),
+    const today = toDateKey();
+    const lines = days.map((d) =>
+      d.kcal === null
+        ? `${d.date}: nothing logged`
+        : `${d.date}: ` +
+          describeMacros({
+            kcal: d.kcal,
+            fatG: Math.round(d.fatG ?? 0),
+            carbsG: Math.round(d.carbsG ?? 0),
+            netCarbsG: Math.round(d.netCarbsG ?? 0),
+            proteinG: Math.round(d.proteinG ?? 0),
+          }) +
+          (d.goal
+            ? ` (goals ` +
+              Object.entries(d.goal.hit)
+                .map(
+                  ([k, hit]) =>
+                    `${nutrientDef(k as NutrientKey).label.toLowerCase()} ${
+                      hit === null ? 'unknown' : hit ? 'met' : 'missed'
+                    }`,
+                )
+                .join(', ') +
+              ')'
+            : ''),
     );
+
+    // Include Sun–Sat weekly budget pace for the week containing `to` so
+    // assistants can answer "am I still ok this week?" with exact make-up numbers.
+    const wStart = weekStart(to);
+    const wEnd = weekDates(wStart)[6]!;
+    const weekRows = await daySummariesWithDefaults(db, owner.id, wStart, wEnd);
+    const budget = computeWeeklyBudget(weekRows, today);
+    if (budget.nutrients.length > 0) {
+      const budgetLines = budget.nutrients.slice(0, 5).map((n) => {
+        const u = n.unit === 'kcal' ? ' kcal' : ` ${n.unit}`;
+        const targetText =
+          n.weeklyTarget.kind === 'range' && n.weeklyTarget.min !== undefined
+            ? `${n.weeklyTarget.min}–${n.weeklyTarget.amount}${u}`
+            : `${n.weeklyTarget.amount}${u}`;
+        const pace =
+          n.perRemainingDay !== null
+            ? n.perRemainingDayMin !== null
+              ? `, pace ${Math.max(0, n.perRemainingDayMin)}–${Math.max(0, n.perRemainingDay)}${u}/day over ${budget.remainingDays}d left`
+              : `, pace ${Math.max(0, n.perRemainingDay)}${u}/day over ${budget.remainingDays}d left`
+            : '';
+        return `  ${n.label}: ${n.projectedTotal}${u} / ${targetText} (${n.statusLabel}${pace})`;
+      });
+      lines.push('', `Weekly budget (${wStart} to ${wEnd}, Sun–Sat):`, ...budgetLines);
+    }
+
+    return text(lines.join('\n'));
   }
 
   if (name === 'set_portions') {

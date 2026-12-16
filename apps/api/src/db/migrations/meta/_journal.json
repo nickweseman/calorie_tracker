@@ -190,6 +190,13 @@
       "when": 1797383197000,
       "tag": "0026_fatsecret_premier",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797384646032,
+      "tag": "0027_biometrics",
+      "breakpoints": true
     }
   ]
 }

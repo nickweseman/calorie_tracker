@@ -22,6 +22,7 @@ import type { MealPhotoReader } from './lib/meal-photo.ts';
 import type { OffClient } from './lib/off.ts';
 import type { UsdaClient } from './lib/usda.ts';
 import { authRoutes } from './routes/auth.ts';
+import { biometricsRoutes } from './routes/biometrics.ts';
 import { exportRoutes } from './routes/export.ts';
 import { foodRoutes } from './routes/foods.ts';
 import { healthSyncRoutes } from './routes/health-sync.ts';
@@ -114,6 +115,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(meRoutes, { prefix: '/api', ...deps });
   await app.register(exportRoutes, { prefix: '/api', ...deps });
   await app.register(healthSyncRoutes, { prefix: '/api/health-sync', ...deps });
+  await app.register(biometricsRoutes, { prefix: '/api/biometrics', ...deps });
   // Not under /api: an MCP endpoint is its own protocol surface, and the URL
   // is what gets pasted into a connector.
   await app.register(mcpRoutes, { ...deps });

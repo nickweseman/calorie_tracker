@@ -282,18 +282,55 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        with maintenance never overriding goal status (regression-tested at 2,416 in 2,400–2,800); (c)
        stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
        "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
-- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): SPEC ONLY, finalized
-  2026-12-15, rewritten same evening. Do NOT implement until Nick gives the go-ahead.** Full detail
-  SPEC.md → "Phase 12 detail". In: weekly budget headline (blown day make-up-able inside Sun–Sat week,
-  per-remaining-day pace); quick-add; waist + caliper app-only (raw mm stored, caliper BF% and scale BIA
-  separate series); adaptive expenditure read-only displayed estimate (never changes goals, activity
-  never adjusts anything); data-quality signals; Apple Health remainder (Shortcuts build guide + setup
-  checklist, write-each-day-once, scale-buffering experiment); FatSecret attribution compaction (move to
-  Settings if Premier Free terms allow, smallest compliant form otherwise, never just delete); scanner
-  music reopen (Phase 11 ambient fix verified failing 2026-12-15, YouTube test — diagnose
-  step/shell/source, fix what's ours, document hard limits). Recents sorting moved to Phase 13
-  workstream 1. Declined: micronutrient additions, undo, other biometrics, progress photos, fasting
-  help, grocery list, recipe import, in-app voice, second profile.
+- **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): IMPLEMENTED 2026-12-15, awaiting phone verification & sign-off.**
+  - **Current baseline (2026-12-15):** latest migration is `0027_biometrics.sql` (next is `0028_...`),
+    **348 tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Implemented:**
+    1. **Weekly budget (`packages/shared/src/weeklyBudget.ts`, `apps/web/src/routes/Week.tsx`, `apps/api/src/routes/mcp.ts`):**
+       Sun–Sat weekly calorie/macro/fiber budget (daily goal × 7 or range × 7), spent so far, remaining
+       budget, and per-remaining-day "make it up" pace with Phase 11 green/amber/red semantics; planned
+       future days count toward the weekly projection; MCP `get_days` appends the same Sun–Sat weekly pace.
+    2. **Quick-add (`POST /api/log/quick-add` in `apps/api/src/routes/log.ts`, `QuickAddSheet.tsx`, `Add.tsx`):**
+       header lightning button on Add opens Quick-add (optional label, calories, fat, carbs, protein,
+       optional fiber + live net carbs, eaten/planned, note); stored as a one-off labeled estimate entry
+       excluded from search/recents.
+    3. **App-only biometrics (`0027_biometrics.sql`, `packages/shared/src/biometrics.ts`, `routes/biometrics.ts`, `BiometricsCard.tsx`):**
+       waist circumference (entered/displayed in inches, stored cm) and caliper skinfolds (raw mm per site:
+       1-site suprailiac & Jackson-Pollock 3-site men, plus recomputable Siri BF%), charted on Trends with
+       Caliper BF% and Scale BIA BF% strictly as separate series (never averaged); included in JSON backup,
+       never synced to/from Apple Health.
+    4. **Adaptive expenditure (`packages/shared/src/expenditure.ts`, `AdaptiveExpenditureCard.tsx`, `Trends.tsx`, `Week.tsx`):**
+       strictly read-only 28-day rolling maintenance estimate (weighted complete eaten days minus weighted
+       trend-weight slope × 3,500 kcal/lb, blended with static Mifflin-St Jeor seed, confidence window).
+       Never alters goals/targets/budgets; activity never adjusts targets. Known limits documented in UI:
+       consistent under-logging biases the estimate low, and carb increases refill glycogen+water for ~1 wk.
+    5. **Data-quality signals (`SourceBadge.tsx`, `packages/shared/src/conflicts.ts`, `sources.ts`, `FoodPicker.tsx`, `Today.tsx`, `EntrySheet.tsx`):**
+       source markers (`My food`, `FatSecret`, `USDA`, `OFF`, `Quick add`, `Estimate`) on search rows and
+       logged entries; >15% cross-source macro conflicts on the same barcode surface both sources in
+       `QuantitySheet` so Nick can pick and assign his preferred source.
+    6. **Apple Health remainder (`GET /api/health-sync/status`, `AppleHealthCard.tsx`):**
+       live sync status strip + test-connection button, prominent write-each-day-once rule (edits to old
+       days after export stay stale in Apple Health — accepted limit), and collapsible action-by-action
+       recipes for both named iOS Shortcuts (`Body Tracker → Apple Health` at 6:30 AM for yesterday;
+       `Apple Health → Body Tracker` at 6:35 AM & 9:00 PM sending last 3 days).
+       *Manual experiment pending for Nick:* ESF-551 scale-buffering check (stop `BodyTracker-ScaleListener`,
+       weigh in twice at known times, restart listener, wait, check whether both readings arrive with
+       original timestamps — record outcome here once tested).
+    7. **FatSecret attribution compaction (`FoodPicker.tsx`, `Login.tsx`):**
+       FatSecret Premier Free terms (platform.fatsecret.com/attribution, checked 2026-12-15) require
+       attribution on every surface displaying FatSecret content plus at least one pre-login surface.
+       Removed duplicate mid-list credits in `FoodPicker.tsx` and compacted to one single-line muted footer
+       at the bottom of search results (`Powered by fatsecret · USDA FoodData Central`), plus a subtle
+       pre-login footer on `Login.tsx` and full status in Settings → Food sources.
+    8. **Scanner music interruption fix (`scanner.ts`, `BarcodeScanner.tsx`):**
+       defaulted scan beep to Off (zero `AudioContext` created unless opted in via `Beep: Off/On`), reused
+       a single ambient `AudioContext` when enabled, re-asserted `navigator.audioSession.type = 'ambient'`
+       both before `getUserMedia` and before `video.play()`, and set `defaultMuted`, `muted`, `volume = 0`,
+       `playsInline`, and `disableRemotePlayback` on `<video>`.
+       *iPhone test matrix to verify with Nick:* (PWA vs. Bluefy) × (YouTube vs. Apple Music/Podcasts) across
+       open → single scan → continuous scan → close. Note: YouTube background playback on iOS can pause on
+       any `AVCaptureSession` camera activation regardless of `audio: false` / `audioSession = 'ambient'`;
+       testing a second audio app distinguishes YouTube policy from WebKit/shell behavior.
 - **Phase 13 (Add-screen redesign, normal-usage reliability, calorie semantics, interpretation, ops
   visibility): SPEC ONLY, added 2026-12-15, rewritten same evening. Do NOT implement until Nick gives
   the go-ahead.** From a three-pass whole-code review refocused on ordinary daily use, not attacker

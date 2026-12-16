@@ -6,6 +6,7 @@ import { FoodPicker } from '../components/FoodPicker.tsx';
 import { FoodScaleHeaderButton } from '../components/FoodScale.tsx';
 import { MealSwitch } from '../components/MealMenu.tsx';
 import { MealPhotoSheet } from '../components/MealPhotoSheet.tsx';
+import { QuickAddSheet } from '../components/QuickAddSheet.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
 import { humanDate } from '../lib/labels.ts';
@@ -39,6 +40,7 @@ export function Add() {
 
   const [scanning, setScanning] = useState(false);
   const [photoScanning, setPhotoScanning] = useState(false);
+  const [quickAdding, setQuickAdding] = useState(false);
   const labelStatus = useQuery({
     queryKey: keys.labelStatus,
     queryFn: api.labelStatus,
@@ -114,6 +116,27 @@ export function Add() {
           </div>
           <div className="-mr-3 flex shrink-0 items-center gap-0.5">
             <FoodScaleHeaderButton />
+            <button
+              type="button"
+              onClick={() => setQuickAdding(true)}
+              aria-label="Quick add calories and macros"
+              title="Quick add"
+              className="text-faint active:text-accent inline-flex size-11 shrink-0 items-center justify-center"
+            >
+              <span aria-hidden>&#8203;</span>
+              <svg
+                viewBox="0 0 24 24"
+                className="relative top-px size-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden
+              >
+                <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
+              </svg>
+            </button>
             {labelStatus.data?.enabled && (
               <button
                 type="button"
@@ -199,6 +222,15 @@ export function Add() {
               navigate(date === today ? '/' : `/day/${date}`);
             }}
           />
+          {quickAdding && (
+            <QuickAddSheet
+              date={date}
+              slot={activeSlot}
+              eatenAt={eatenAt}
+              onClose={() => setQuickAdding(false)}
+              onLogged={() => navigate(date === today ? '/' : `/day/${date}`)}
+            />
+          )}
         </>
       )}
     </>

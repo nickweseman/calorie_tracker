@@ -13,4 +13,8 @@ export * from './foodScale.ts';
 export * from './units.ts';
 export * from './reports.ts';
 export * from './attributes.ts';
+export * from './weeklyBudget.ts';
+export * from './biometrics.ts';
+export * from './expenditure.ts';
+export * from './conflicts.ts';
 export { DAY_ZONE, dayOfWeek, weekStart, weekDates } from './days.ts';

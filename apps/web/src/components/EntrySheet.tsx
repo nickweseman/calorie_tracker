@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
+import { SourceBadge } from './SourceBadge.tsx';
 import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Toggle } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { removeEntry } from '../lib/pendingRemoval.ts';
@@ -139,9 +140,18 @@ export function EntrySheet({
             the default.
           </p>
         )}
-        {entry.origin !== 'web' && (
-          <p className="text-faint -mt-2 text-[12px]">Logged via {originLabel(entry.origin)}</p>
-        )}
+        <div className="-mt-1 flex flex-wrap items-center gap-2">
+          <SourceBadge
+            source={entry.food.source}
+            estimated={entry.food.estimated}
+            oneOff={entry.food.oneOff}
+          />
+          {entry.origin !== 'web' && (
+            <span className="text-faint text-[12px]">
+              Logged via {originLabel(entry.origin)}
+            </span>
+          )}
+        </div>
 
         <fieldset>
           <legend className="text-muted mb-1.5 text-[13px] font-medium">Status</legend>

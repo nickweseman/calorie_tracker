@@ -24,17 +24,35 @@ interface ContinuousHit {
   message?: string;
 }
 
+let sharedBeepCtx: AudioContext | null = null;
+const SOUND_PREF_KEY = 'bt.scanner.sound';
+
+function readSoundPref(): boolean {
+  try {
+    return window.localStorage.getItem(SOUND_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Short soft confirmation tone on a continuous scan hit; silent if blocked.
- * Declares an ambient audio session first so iOS mixes with background music
- * or podcasts instead of pausing them.
+ * Optional soft confirmation tone on a continuous scan hit. Off by default so
+ * the scanner never creates an AudioContext unless opted in; when enabled,
+ * reuses a single ambient AudioContext instead of claiming/closing one per scan.
  */
 function beep() {
   try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(35);
+    }
     ensureAmbientAudioSession();
     const Ctx = window.AudioContext;
     if (!Ctx) return;
-    const ctx = new Ctx();
+    if (!sharedBeepCtx || sharedBeepCtx.state === 'closed') {
+      sharedBeepCtx = new Ctx();
+    }
+    const ctx = sharedBeepCtx;
+    if (ctx.state === 'suspended') void ctx.resume();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.frequency.value = 880;
@@ -43,7 +61,6 @@ function beep() {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.08);
-    window.setTimeout(() => void ctx.close(), 200);
   } catch {
     // Audio feedback is optional.
   }
@@ -82,6 +99,7 @@ export function BarcodeScanner({
   const [torchAvailable, setTorchAvailable] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [continuous, setContinuous] = useState(false);
+  const [soundOn, setSoundOn] = useState(readSoundPref);
   const [queue, setQueue] = useState<ContinuousHit[]>([]);
   const [flash, setFlash] = useState(false);
   const [manualCode, setManualCode] = useState('');
@@ -96,7 +114,7 @@ export function BarcodeScanner({
 
   const handleContinuousHit = useCallback(
     (code: string) => {
-      beep();
+      if (soundOn) beep();
       setFlash(true);
       window.setTimeout(() => setFlash(false), 260);
       const id = ++hitSeq.current;
@@ -148,7 +166,7 @@ export function BarcodeScanner({
           }
         });
     },
-    [qc],
+    [qc, soundOn],
   );
 
   // Start the camera once while the sheet is open.
@@ -264,6 +282,8 @@ export function BarcodeScanner({
                 ref={videoRef}
                 playsInline
                 muted
+                autoPlay
+                disableRemotePlayback
                 className="aspect-[4/3] w-full object-cover"
               />
               <div
@@ -302,7 +322,7 @@ export function BarcodeScanner({
           </div>
         )}
 
-        {/* Controls: continuous mode toggle + still-photo barcode fallback. */}
+        {/* Controls: continuous mode toggle + sound toggle + still-photo barcode fallback. */}
         <div className="flex flex-wrap items-center gap-2">
           {allowContinuous && (
             <button
@@ -315,9 +335,29 @@ export function BarcodeScanner({
                   : 'border-line text-muted'
               }`}
             >
-              {continuous ? 'Continuous mode: On' : 'Scan multiple items'}
+              {continuous ? 'Continuous: On' : 'Scan multiple'}
             </button>
           )}
+          <button
+            type="button"
+            aria-pressed={soundOn}
+            onClick={() => {
+              const next = !soundOn;
+              setSoundOn(next);
+              try {
+                window.localStorage.setItem(SOUND_PREF_KEY, next ? '1' : '0');
+              } catch {
+                // Ignore storage errors.
+              }
+            }}
+            className={`min-h-11 rounded-xl border px-3 text-[13px] font-medium ${
+              soundOn
+                ? 'border-accent bg-accent-soft text-accent'
+                : 'border-line text-muted'
+            }`}
+          >
+            {soundOn ? 'Beep: On' : 'Beep: Off'}
+          </button>
           <input
             ref={photoInputRef}
             type="file"

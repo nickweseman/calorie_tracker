@@ -14,6 +14,7 @@ import {
   logMealBody,
   logMealResponse,
   materializeDefaultItemBody,
+  quickAddBody,
   rangeQuery,
   setDayNoteBody,
   toDateKey,
@@ -242,6 +243,73 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         if (err instanceof MealLogError) {
           const status = err.statusCode === 404 ? 404 : err.statusCode === 503 ? 503 : 400;
           return reply.status(status).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  /**
+   * Quick-add: log calories and macros directly with an optional label, not
+   * tied to any reusable food. Stored as a one-off labeled estimate entry,
+   * excluded from food search and recents.
+   */
+  r.post(
+    '/quick-add',
+    {
+      schema: {
+        body: quickAddBody,
+        response: {
+          200: logEntryResponse,
+          400: errorResponse,
+          404: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const b = req.body;
+      const slot = await resolveSlot(db, user.id, {
+        slotId: b.slotId,
+        meal: b.meal,
+      });
+      if (!slot) return reply.status(404).send({ error: 'No such meal slot.' });
+      try {
+        const res = await logMeal(
+          db,
+          user.id,
+          {
+            slotId: slot.id,
+            date: b.loggedOn,
+            ...(b.status ? { status: b.status } : {}),
+            ...(b.eatenAt ? { eatenAt: b.eatenAt } : {}),
+            items: [
+              {
+                name: b.label?.trim() || 'Quick add',
+                grams: 100,
+                gramsEstimated: true,
+                estimated: true,
+                kcal: b.kcal,
+                fatG: b.fatG,
+                carbsG: b.carbsG,
+                proteinG: b.proteinG,
+                ...(b.fiberG !== undefined && b.fiberG !== null ? { fiberG: b.fiberG } : {}),
+                ...(b.alluloseG !== undefined && b.alluloseG !== null
+                  ? { alluloseG: b.alluloseG }
+                  : {}),
+                ...(b.note !== undefined ? { note: b.note } : {}),
+              },
+            ],
+          },
+          'web',
+          { off, usda, fatsecret },
+        );
+        const entry = res.entries[0];
+        if (!entry) return reply.status(400).send({ error: 'Quick add failed.' });
+        return entry;
+      } catch (err) {
+        if (err instanceof MealLogError) {
+          return reply.status(err.statusCode === 404 ? 404 : 400).send({ error: err.message });
         }
         throw err;
       }

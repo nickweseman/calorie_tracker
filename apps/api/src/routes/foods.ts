@@ -575,7 +575,11 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           recordFoodView(db, user.id, result.food.id),
           recordBarcodeScan(db, user.id, req.params.code, 'ok', result.food.id),
         ]);
-        return { status: 'ok' as const, food: { ...result.food, barcodes: codes } };
+        return {
+          status: 'ok' as const,
+          food: { ...result.food, barcodes: codes },
+          ...(result.conflicts ? { conflicts: result.conflicts } : {}),
+        };
       }
       await recordBarcodeScan(db, user.id, req.params.code, 'incomplete', null);
       return { status: 'incomplete' as const, prefill: result.prefill };

@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { CopySheet } from '../components/CopySheet.tsx';
+import { SourceBadge } from '../components/SourceBadge.tsx';
 import { DayTimeline } from '../components/DayTimeline.tsx';
 import { EntrySheet } from '../components/EntrySheet.tsx';
 import {
@@ -772,11 +773,14 @@ function EntryTile({
             )}
           </span>
           <span className="flex items-center gap-1.5 text-[11px]">
-            <span className="text-faint nums mr-auto flex min-w-0 items-center truncate">
+            <span className="text-faint nums mr-auto flex min-w-0 items-center gap-1 truncate">
               <AboutMark show={entry.gramsEstimated} />
               {formatAmount(entry.grams, entry.food.gramsUnknown)}
-              <OneOffMark show={entry.food.oneOff} />
-              <EstimatedMark show={entry.food.estimated} />
+              <SourceBadge
+                source={entry.food.source}
+                estimated={entry.food.estimated}
+                oneOff={entry.food.oneOff}
+              />
             </span>
             <BalanceDot entry={entry} />
             <span

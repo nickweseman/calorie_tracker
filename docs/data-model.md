@@ -187,6 +187,11 @@ Carbs metric/goal (with Total Carbs shown alongside it). Seed: **2,415 kcal, 55 
 - `apps/api/src/lib/weights.ts` computes 7/14/30-day averages, weekly rate (`projectWeight`), goal progress,
   and latest scale reading (`origin = 'scale'`), shared across `/api/weights`, MCP (`log_weight`,
   `get_weight_trend`, `get_latest_scale_reading`), and `/v1/tools/*`.
+- `biometrics` (migration `0027_biometrics`, Phase 12): app-only waist circumference (`waist_cm`, entered/shown
+  in inches) and caliper skinfolds (`caliper_method`: `suprailiac_1` | `jp3_men`, raw mm per site:
+  `caliper_suprailiac_mm`, `caliper_chest_mm`, `caliper_abdomen_mm`, `caliper_thigh_mm`, plus computed
+  `caliper_body_fat_pct` via Jackson-Pollock + Siri). Unique on `(user_id, measured_on)`. Never exported to
+  or imported from Apple Health; caliper BF% and scale BIA BF% are always kept as separate series.
 - `apps/api/src/lib/meals.ts` powers atomic multi-item `log_meal`: database items snapshot via `snapshotFor`,
   while explicit-macro items store agreed calories, fat, carbs, protein, and optional details **verbatim**
   with zero recalculation drift (and `net_carbs_g` computed via `netCarbs`), creating a `one_off` food row

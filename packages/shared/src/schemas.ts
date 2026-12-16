@@ -9,6 +9,7 @@ import {
   type NutrientDef,
   type NutrientKey,
 } from './nutrients.ts';
+import { CALIPER_METHODS } from './biometrics.ts';
 import { GOAL_KINDS } from './goals.ts';
 import {
   ACTIVITY_LEVEL_KEYS,
@@ -442,8 +443,20 @@ export type LabelScanResponse = z.infer<typeof labelScanResponse>;
  * a usable food, a product whose nutrition data is unusable (whose name still
  * prefills manual entry), or nothing at all.
  */
+export const barcodeConflictItem = z.object({
+  food: foodResponse,
+  maxDiffPct: z.number(),
+  fields: z.array(z.enum(['kcal', 'fatG', 'carbsG', 'proteinG'])),
+});
+export type BarcodeConflictItem = z.infer<typeof barcodeConflictItem>;
+
 export const barcodeLookupResponse = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('ok'), food: foodResponse }),
+  z.object({
+    status: z.literal('ok'),
+    food: foodResponse,
+    /** Alternate-source matches for the same barcode whose macros differ by >15%. */
+    conflicts: z.array(barcodeConflictItem).optional(),
+  }),
   z.object({
     status: z.literal('incomplete'),
     prefill: z.object({
@@ -819,6 +832,7 @@ export const logEntryResponse = nutrientsResponse.extend({
     id: z.string(),
     name: z.string(),
     brand: z.string().nullable(),
+    source: foodSource.optional(),
     estimated: z.boolean(),
     /** A dish logged once, not a food that is kept. */
     oneOff: z.boolean(),
@@ -1226,6 +1240,77 @@ export const historyImportResponse = z.object({
   warnings: z.array(z.string()),
 });
 
+export const healthSyncStatusResponse = z.object({
+  lastMetricSyncAt: z.string().nullable(),
+  lastWeightImportAt: z.string().nullable(),
+  lastShortcutAuthAt: z.string().nullable(),
+  hasApiToken: z.boolean(),
+  metricCount30d: z.number(),
+});
+
+/* ----------------------------------------------------------- biometrics --- */
+
+export const caliperMethodSchema = z.enum(CALIPER_METHODS);
+
+export const upsertBiometricBody = z
+  .object({
+    measuredOn: dateKey,
+    /** Waist circumference in cm (nullable to clear or omit). */
+    waistCm: z.number().min(30).max(250).nullable().optional(),
+    caliperMethod: caliperMethodSchema.nullable().optional(),
+    caliperSuprailiacMm: z.number().min(1).max(100).nullable().optional(),
+    caliperChestMm: z.number().min(1).max(100).nullable().optional(),
+    caliperAbdomenMm: z.number().min(1).max(100).nullable().optional(),
+    caliperThighMm: z.number().min(1).max(100).nullable().optional(),
+    note: z.string().trim().max(500).nullable().optional(),
+  })
+  .refine(
+    (b) =>
+      b.waistCm !== undefined && b.waistCm !== null
+        ? true
+        : Boolean(
+            b.caliperMethod &&
+              (b.caliperSuprailiacMm ||
+                (b.caliperChestMm && b.caliperAbdomenMm && b.caliperThighMm)),
+          ),
+    'Provide a waist measurement or caliper skinfolds.',
+  );
+
+export const biometricEntryResponse = z.object({
+  id: z.string(),
+  measuredOn: dateKey,
+  measuredAt: z.string(),
+  waistCm: z.number().nullable(),
+  caliperMethod: caliperMethodSchema.nullable(),
+  caliperSuprailiacMm: z.number().nullable(),
+  caliperChestMm: z.number().nullable(),
+  caliperAbdomenMm: z.number().nullable(),
+  caliperThighMm: z.number().nullable(),
+  caliperBodyFatPct: z.number().nullable(),
+  note: z.string().nullable(),
+  origin: originSchema,
+});
+
+/* ------------------------------------------------------------ quick-add --- */
+
+export const quickAddBody = z
+  .object({
+    label: z.string().trim().max(120).optional(),
+    kcal: z.number().min(0).max(10000),
+    fatG: z.number().min(0).max(1000).default(0),
+    carbsG: z.number().min(0).max(1500).default(0),
+    proteinG: z.number().min(0).max(1000).default(0),
+    fiberG: z.number().min(0).max(500).nullable().optional(),
+    alluloseG: z.number().min(0).max(500).nullable().optional(),
+    slotId: z.uuid().optional(),
+    meal: z.string().trim().min(1).max(60).optional(),
+    loggedOn: dateKey,
+    status: entryStatusSchema.optional(),
+    eatenAt: z.iso.datetime({ offset: true }).optional(),
+    note: z.string().trim().max(1000).nullable().optional(),
+  })
+  .refine((b) => Boolean(b.slotId || b.meal), 'provide slotId or meal');
+
 /* --------------------------------------------------------------- types --- */
 
 export type RegisterBody = z.infer<typeof registerBody>;
@@ -1298,3 +1383,7 @@ export type HealthImportResponse = z.infer<typeof healthImportResponse>;
 export type HealthMetricEntryResponse = z.infer<typeof healthMetricEntryResponse>;
 export type HistoryImportBody = z.infer<typeof historyImportBody>;
 export type HistoryImportResponse = z.infer<typeof historyImportResponse>;
+export type HealthSyncStatusResponse = z.infer<typeof healthSyncStatusResponse>;
+export type UpsertBiometricBody = z.infer<typeof upsertBiometricBody>;
+export type BiometricEntryResponse = z.infer<typeof biometricEntryResponse>;
+export type QuickAddBody = z.infer<typeof quickAddBody>;

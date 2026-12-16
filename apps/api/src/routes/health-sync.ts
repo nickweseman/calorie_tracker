@@ -1,18 +1,22 @@
 import {
+  addDays,
   dateKey,
   daysBetween,
   errorResponse,
   healthExportResponse,
   healthMetricEntryResponse,
+  healthSyncStatusResponse,
   historyImportBody,
   historyImportResponse,
   rangeQuery,
   toDateKey,
 } from '@eats/shared';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
+import { apiTokens, healthMetrics, weights } from '../db/schema.ts';
 import {
   buildHealthExport,
   getHealthMetrics,
@@ -27,6 +31,50 @@ import { MAX_SUMMARY_DAYS } from '../lib/log.ts';
 export const healthSyncRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const { db } = deps;
   const r = app.withTypeProvider<ZodTypeProvider>();
+
+  r.get(
+    '/status',
+    {
+      schema: {
+        response: { 200: healthSyncStatusResponse },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      const since = addDays(toDateKey(), -30);
+      const [[latestMetric], [latestWeight], tokenRows, [countRow]] = await Promise.all([
+        db
+          .select({ createdAt: healthMetrics.createdAt })
+          .from(healthMetrics)
+          .where(eq(healthMetrics.userId, user.id))
+          .orderBy(desc(healthMetrics.createdAt))
+          .limit(1),
+        db
+          .select({ createdAt: weights.createdAt })
+          .from(weights)
+          .where(and(eq(weights.userId, user.id), eq(weights.origin, 'apple_health')))
+          .orderBy(desc(weights.createdAt))
+          .limit(1),
+        db
+          .select({ lastUsedAt: apiTokens.lastUsedAt })
+          .from(apiTokens)
+          .where(and(eq(apiTokens.userId, user.id), isNull(apiTokens.revokedAt)))
+          .orderBy(desc(apiTokens.lastUsedAt)),
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(healthMetrics)
+          .where(and(eq(healthMetrics.userId, user.id), gte(healthMetrics.measuredOn, since))),
+      ]);
+      const latestAuth = tokenRows.find((t) => t.lastUsedAt !== null)?.lastUsedAt ?? null;
+      return {
+        lastMetricSyncAt: latestMetric?.createdAt.toISOString() ?? null,
+        lastWeightImportAt: latestWeight?.createdAt.toISOString() ?? null,
+        lastShortcutAuthAt: latestAuth?.toISOString() ?? null,
+        hasApiToken: tokenRows.length > 0,
+        metricCount30d: countRow?.count ?? 0,
+      };
+    },
+  );
 
   r.get(
     '/metrics',

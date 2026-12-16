@@ -122,6 +122,19 @@ export function Login() {
           ? 'Have an invite code? Register'
           : 'Already have an account?'}
       </button>
+
+      <p className="text-faint mt-8 text-center text-[11px]">
+        Nutrition data{' '}
+        <a
+          href="https://www.fatsecret.com"
+          target="_blank"
+          rel="noreferrer"
+          className="underline decoration-dotted underline-offset-2"
+        >
+          Powered by fatsecret
+        </a>
+        {' · '}USDA FoodData Central
+      </p>
     </main>
   );
 }

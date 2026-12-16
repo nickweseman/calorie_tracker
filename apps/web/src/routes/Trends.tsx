@@ -28,11 +28,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AdaptiveExpenditureCard } from '../components/AdaptiveExpenditureCard.tsx';
+import { BiometricsCard } from '../components/BiometricsCard.tsx';
 import { MACRO_META } from '../components/Macros.tsx';
 import { Card, Empty, ErrorNote, Field, Spinner } from '../components/ui.tsx';
 import { WeightCard } from '../components/WeightCard.tsx';
 import { api } from '../lib/api.ts';
-import { keys, useMaintenance } from '../lib/queries.ts';
+import { keys, useAdaptiveExpenditure, useMaintenance } from '../lib/queries.ts';
 import { useToday } from '../lib/useToday.ts';
 
 /** Past this many days, one bar per day is thinner than the gap between them. */
@@ -105,6 +107,7 @@ export function Trends() {
   }, [healthMetrics.data]);
 
   const maintenance = useMaintenance();
+  const adaptive = useAdaptiveExpenditure(today);
   const rows = summary.data ?? [];
   const stats = useMemo(() => summarise(rows), [rows]);
   const streaks = useMemo(() => computeLoggingStreaks(rows, today), [rows, today]);
@@ -219,8 +222,10 @@ export function Trends() {
       {/* First, because it is the one with something to type: today's
           weight is a daily habit, the charts below are for looking back. */}
       {valid && (
-        <div className="mb-6">
+        <div className="mb-6 space-y-4">
           <WeightCard from={from} to={to} today={today} />
+          <AdaptiveExpenditureCard estimate={adaptive} />
+          <BiometricsCard from={from} to={to} weights={weights.data ?? []} />
         </div>
       )}
 

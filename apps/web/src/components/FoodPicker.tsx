@@ -8,6 +8,7 @@ import {
   usualAmount,
   formatAmount,
   type AllergenKey,
+  type BarcodeConflictItem,
   type BarcodeScanItem,
   type EntryStatus,
   type ExternalCandidate,
@@ -29,6 +30,7 @@ import { BarcodeScanner } from './BarcodeScanner.tsx';
 import { BottomBar, BottomBarSpacer } from './BottomBar.tsx';
 import { ApplyFavoriteSheet } from './FavoriteMealSheets.tsx';
 import { Sheet } from './Sheet.tsx';
+import { SourceBadge } from './SourceBadge.tsx';
 import { FoodName, ROW } from './FoodRow.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
@@ -87,9 +89,11 @@ export function FoodPicker({
   const qc = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [picked, setPicked] = useState<{ food: FoodResponse; barcode?: string } | null>(
-    null,
-  );
+  const [picked, setPicked] = useState<{
+    food: FoodResponse;
+    barcode?: string;
+    conflicts?: BarcodeConflictItem[];
+  } | null>(null);
   const [applyingFavorite, setApplyingFavorite] = useState<SavedMealResponse | null>(null);
   const savedMeals = useSavedMeals();
   const weighIn = useWeighIn(date);
@@ -268,7 +272,8 @@ export function FoodPicker({
       try {
         const res = await api.barcode(barcode);
         void qc.invalidateQueries({ queryKey: keys.barcodeScans });
-        if (res.status === 'ok') return { food: res.food, barcode };
+        if (res.status === 'ok')
+          return { food: res.food, barcode, conflicts: res.conflicts };
         // Everything Open Food Facts did have is worth carrying over, including
         // what it was missing: landing on a blank form with no explanation is
         // the part that makes a dud scan feel like a dead end.
@@ -292,7 +297,13 @@ export function FoodPicker({
         throw err;
       }
     },
-    onSuccess: (hit) => hit && choose(hit.food, hit.barcode),
+    onSuccess: (hit) =>
+      hit &&
+      setPicked({
+        food: hit.food,
+        barcode: hit.barcode,
+        conflicts: hit.conflicts,
+      }),
   });
 
   const typedBarcode = (() => {
@@ -530,6 +541,7 @@ export function FoodPicker({
           key={picked.food.id}
           food={picked.food}
           scannedBarcode={picked.barcode}
+          conflicts={picked.conflicts}
           date={date}
           initialSlot={slot}
           slots={slots}
@@ -706,11 +718,6 @@ function SearchResults({
             showMacros
             avoidAllergens={avoidAllergens}
           />
-          {kept.some((f) => f.source === 'fatsecret') && (
-            <div className="mt-1 px-1">
-              <SourceCredit source="fatsecret" />
-            </div>
-          )}
         </section>
       )}
       {suggestionStrip}
@@ -736,9 +743,6 @@ function SearchResults({
             onPick={onPickExternal}
             avoidAllergens={avoidAllergens}
           />
-          <div className="mt-1 px-1">
-            <SourceCredit source="fatsecret" />
-          </div>
         </section>
       )}
       {usda.length > 0 && (
@@ -749,9 +753,6 @@ function SearchResults({
             onPick={onPickExternal}
             avoidAllergens={avoidAllergens}
           />
-          <div className="mt-1 px-1">
-            <SourceCredit source="usda" />
-          </div>
         </section>
       )}
       {candidates.length > 0 && (
@@ -776,6 +777,29 @@ function SearchResults({
         <p className="text-faint text-xs">
           {down.join(', ')} didn't respond, so {down.length === 1 ? 'its' : 'their'}{' '}
           foods are missing here.
+        </p>
+      )}
+      {(fatsecret.length > 0 ||
+        cleanSuggestions.length > 0 ||
+        kept.some((f) => f.source === 'fatsecret') ||
+        usda.length > 0) && (
+        <p className="text-faint pt-1 text-center text-[10px]">
+          {(fatsecret.length > 0 ||
+            cleanSuggestions.length > 0 ||
+            kept.some((f) => f.source === 'fatsecret')) && (
+            <>
+              <a
+                href="https://www.fatsecret.com"
+                target="_blank"
+                rel="noreferrer"
+                className="underline decoration-dotted underline-offset-2"
+              >
+                Powered by fatsecret
+              </a>
+              {usda.length > 0 ? ' · ' : ''}
+            </>
+          )}
+          {usda.length > 0 && 'USDA FoodData Central'}
         </p>
       )}
     </div>
@@ -851,12 +875,19 @@ function FoodList({
             <button type="button" onClick={() => onPick(f)} className={`${ROW} gap-3`}>
               <FoodThumbnail attributes={f.attributes} name={f.name} />
               <span className="min-w-0 flex-1 space-y-0.5 text-left">
-                <FoodName
-                  name={f.name}
-                  brand={f.brand}
-                  estimated={f.estimated}
-                  oneOff={f.oneOff}
-                />
+                <span className="flex items-center gap-1.5">
+                  <FoodName
+                    name={f.name}
+                    brand={f.brand}
+                    estimated={f.estimated}
+                    oneOff={f.oneOff}
+                  />
+                  <SourceBadge
+                    source={f.source}
+                    estimated={f.estimated}
+                    oneOff={f.oneOff}
+                  />
+                </span>
                 {showMacros && (
                   <span className="text-faint nums block truncate text-[11px]">
                     {Math.round(adjustedKcalPer100g(f))} kcal · F {round(f.fat100g, 1)}g · C{' '}
@@ -889,6 +920,7 @@ function FoodList({
 function QuantitySheet({
   food,
   scannedBarcode,
+  conflicts,
   date,
   initialSlot,
   slots,
@@ -900,6 +932,8 @@ function QuantitySheet({
   food: FoodResponse;
   /** The barcode that resolved to this food, when opened via scan. */
   scannedBarcode?: string;
+  /** Alternate-source matches for the same barcode whose macros differ by >15%. */
+  conflicts?: BarcodeConflictItem[];
   date: string;
   initialSlot: MealSlotResponse;
   slots: MealSlotResponse[];
@@ -909,7 +943,18 @@ function QuantitySheet({
   onDone: () => void;
 }) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [reassigning, setReassigning] = useState(false);
+  const pickConflict = useMutation({
+    mutationFn: (altFood: FoodResponse) =>
+      scannedBarcode
+        ? api.assignBarcode(scannedBarcode, altFood.id)
+        : Promise.resolve(altFood),
+    onSuccess: (chosen) => {
+      void qc.invalidateQueries({ queryKey: keys.barcodeScans });
+      onReassigned?.(chosen);
+    },
+  });
   const [status, setStatus] = useState<EntryStatus>(() =>
     date > toDateKey() ? 'planned' : 'eaten',
   );
@@ -1012,6 +1057,50 @@ function QuantitySheet({
             >
               Wrong food?
             </button>
+          </div>
+        )}
+        {conflicts && conflicts.length > 0 && (
+          <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+            <p className="font-semibold text-amber-800 dark:text-amber-200">
+              Source conflict (&gt;15% macro difference)
+            </p>
+            <p className="text-muted text-[11px]">
+              Showing <strong className="text-ink">{food.source.toUpperCase()}</strong>:{' '}
+              <span className="figure">
+                {Math.round(food.kcal100g)} kcal · F {round(food.fat100g, 1)}g · C{' '}
+                {round(food.carbs100g, 1)}g · P {round(food.protein100g, 1)}g
+              </span>{' '}
+              / 100g
+            </p>
+            {conflicts.map((c) => (
+              <div
+                key={c.food.id}
+                className="bg-surface border-line flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <SourceBadge source={c.food.source} />
+                    <span className="text-ink truncate font-medium">{c.food.name}</span>
+                    <span className="text-faint text-[10px]">
+                      ({Math.round(c.maxDiffPct * 100)}% diff)
+                    </span>
+                  </div>
+                  <p className="figure text-muted text-[11px]">
+                    {Math.round(c.food.kcal100g)} kcal · F {round(c.food.fat100g, 1)}g · C{' '}
+                    {round(c.food.carbs100g, 1)}g · P {round(c.food.protein100g, 1)}g / 100g
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="!min-h-8 shrink-0 !px-2.5 !text-[11px]"
+                  disabled={pickConflict.isPending}
+                  onClick={() => pickConflict.mutate(c.food)}
+                >
+                  Use this
+                </Button>
+              </div>
+            ))}
           </div>
         )}
         {byServing ? (

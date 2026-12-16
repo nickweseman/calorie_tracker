@@ -16,6 +16,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
 import {
+  biometrics,
   dayNotes,
   defaultMealItems,
   defaultMealOverrides,
@@ -94,6 +95,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       defaultMealRows,
       overrideRows,
       savedMealRows,
+      biometricRows,
     ] = await Promise.all([
       db
         .select({
@@ -213,6 +215,24 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .from(savedMeals)
         .where(eq(savedMeals.userId, user.id))
         .orderBy(asc(savedMeals.name)),
+
+      db
+        .select({
+          measuredOn: biometrics.measuredOn,
+          measuredAt: biometrics.measuredAt,
+          waistCm: biometrics.waistCm,
+          caliperMethod: biometrics.caliperMethod,
+          caliperSuprailiacMm: biometrics.caliperSuprailiacMm,
+          caliperChestMm: biometrics.caliperChestMm,
+          caliperAbdomenMm: biometrics.caliperAbdomenMm,
+          caliperThighMm: biometrics.caliperThighMm,
+          caliperBodyFatPct: biometrics.caliperBodyFatPct,
+          note: biometrics.note,
+          origin: biometrics.origin,
+        })
+        .from(biometrics)
+        .where(eq(biometrics.userId, user.id))
+        .orderBy(asc(biometrics.measuredOn)),
     ]);
 
     const savedItemRows = savedMealRows.length
@@ -300,6 +320,7 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         items: (savedItemsByMeal.get(sm.id) ?? []).map(({ savedMealId: _, ...rest }) => rest),
       })),
       weights: weightRows,
+      biometrics: biometricRows,
       customFoods: customFoods.map((f) => ({
         ...f,
         servings: servingsByFood.get(f.id) ?? [],

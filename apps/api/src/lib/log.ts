@@ -101,7 +101,7 @@ type SlotInfo = Pick<typeof mealSlots.$inferSelect, 'id' | 'slug' | 'name'>;
 /** An entry as the API returns it, nutrients in canonical order. */
 export function toEntryResponse(
   entry: EntryRow,
-  food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'estimated' | 'oneOff'> &
+  food: Pick<FoodRow, 'id' | 'name' | 'brand' | 'source' | 'estimated' | 'oneOff'> &
     Partial<Pick<FoodRow, 'gramsUnknown'>>,
   slot: SlotInfo,
 ): LogEntryResponse {
@@ -124,6 +124,7 @@ export function toEntryResponse(
       id: food.id,
       name: food.name,
       brand: food.brand,
+      source: food.source,
       estimated: food.estimated,
       oneOff: food.oneOff,
       gramsUnknown: food.gramsUnknown ?? false,

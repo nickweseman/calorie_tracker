@@ -2,6 +2,7 @@ import type {
   ApplySavedMealBody,
   BarcodeLookupResponse,
   BarcodeScanItem,
+  BiometricEntryResponse,
   BulkFoodsBody,
   BulkFoodsResponse,
   ConfirmSlotBody,
@@ -26,6 +27,7 @@ import type {
   GoalTargets,
   HealthExportResponse,
   HealthMetricEntryResponse,
+  HealthSyncStatusResponse,
   HistoryImportBody,
   HistoryImportResponse,
   LabelScanResponse,
@@ -38,11 +40,13 @@ import type {
   MealSlotResponse,
   MyFoodResponse,
   ProfileBody,
+  QuickAddBody,
   ExternalSource,
   SaveDefaultMealBody,
   SavedMealResponse,
   SuggestResponse,
   UpdateMealSlotBody,
+  UpsertBiometricBody,
   UpdateSavedMealBody,
   UserResponse,
   WeightEntryResponse,
@@ -201,6 +205,7 @@ export const api = {
     },
   ) => send<LogEntryResponse>('PATCH', `/log/${id}`, body),
   deleteEntry: (id: string) => send<{ ok: boolean }>('DELETE', `/log/${id}`),
+  quickAdd: (body: QuickAddBody) => send<LogEntryResponse>('POST', '/log/quick-add', body),
   setDayNote: (date: string, note: string | null) =>
     send<DayNoteResponse>('PUT', '/log/day-note', { date, note }),
   confirmSlot: (body: ConfirmSlotBody) =>
@@ -390,6 +395,7 @@ export const api = {
     send<WeightEntryResponse>('POST', '/weights', body),
   deleteWeight: (date: string) => send<{ ok: boolean }>('DELETE', `/weights/${date}`),
 
+  healthSyncStatus: () => get<HealthSyncStatusResponse>('/health-sync/status'),
   healthMetrics: (from: string, to: string) =>
     get<HealthMetricEntryResponse[]>(`/health-sync/metrics?from=${from}&to=${to}`),
   healthExport: (date?: string) =>
@@ -402,4 +408,16 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
       60_000,
     ),
+
+  biometrics: (from?: string, to?: string) => {
+    const p = new URLSearchParams();
+    if (from) p.set('from', from);
+    if (to) p.set('to', to);
+    const qs = p.toString();
+    return get<BiometricEntryResponse[]>(`/biometrics${qs ? `?${qs}` : ''}`);
+  },
+  upsertBiometric: (body: UpsertBiometricBody) =>
+    send<BiometricEntryResponse>('POST', '/biometrics', body),
+  deleteBiometric: (date: string) =>
+    send<{ ok: boolean }>('DELETE', `/biometrics/${date}`),
 };

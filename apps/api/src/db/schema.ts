@@ -661,6 +661,41 @@ export const healthMetrics = pgTable(
   ],
 );
 
+/**
+ * App-only waist circumference and caliper skinfold measurements (Phase 12).
+ * Never exported to or imported from Apple Health. Waist is stored in cm
+ * (entered/displayed in inches); raw skinfold mm per site is stored alongside
+ * the computed body-fat % so estimates can always be recomputed.
+ */
+export const biometrics = pgTable(
+  'biometrics',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    measuredOn: date('measured_on').notNull(),
+    measuredAt: timestamp('measured_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Waist circumference in cm (entered/displayed in inches). */
+    waistCm: real('waist_cm'),
+    /** 'suprailiac_1' (1-site suprailiac) or 'jp3_men' (Jackson-Pollock 3-site men). */
+    caliperMethod: text('caliper_method'),
+    caliperSuprailiacMm: real('caliper_suprailiac_mm'),
+    caliperChestMm: real('caliper_chest_mm'),
+    caliperAbdomenMm: real('caliper_abdomen_mm'),
+    caliperThighMm: real('caliper_thigh_mm'),
+    /** Body fat % derived from raw skinfolds (never averaged with scale BIA). */
+    caliperBodyFatPct: real('caliper_body_fat_pct'),
+    note: text('note'),
+    origin: originEnum('origin').notNull().default('web'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('biometrics_user_date_uq').on(t.userId, t.measuredOn),
+    index('biometrics_user_date_idx').on(t.userId, t.measuredOn),
+  ],
+);
+
 /*
  * OAuth 2.1, so Claude and other MCP clients can connect by URL alone.
  * Eats is both the resource server and its own authorization server; the
