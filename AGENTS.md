@@ -301,6 +301,24 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   additions (omega-3/magnesium/caffeine/leucine — data too unreliable; FatSecret has none of them),
   undo (Phase 11 delete confirm popup is enough), other biometrics, progress photos, fasting help,
   grocery list, recipe URL import, in-app voice (LLM session + MCP instead), second profile.
+- **Phase 13 (Normal-usage reliability, calorie semantics, interpretation, ops visibility): SPEC ONLY,
+  added 2026-12-15. Do NOT implement until Nick gives the go-ahead** (spec writing approved separately).
+  From a three-pass whole-code review refocused on ordinary daily use, not attacker scenarios (those were
+  reviewed and deprioritized; only loopback bind + log redaction kept). Full detail SPEC.md → "Phase 13
+  detail"; workstreams 1–3 land first. Headlines: idempotency keys + timeout-refetch (retry must never
+  duplicate a meal), default-vs-real double-count prompt, copy/materialize/restore can't stack or
+  resurrect, failures surface + error boundary + offline snapshot/outbox; **label calories are the single
+  currency — fiber adjustment removed (decided 2026-12-15; Nick's VeSync history/goals are label-based),
+  net carbs stay net**, unknowns shown partial not zero, goal status judged on eaten; auto-eaten defaults
+  stop fabricating unlogged days (freeze confirm with day count + distinct origin); first weigh-in of day
+  canonical, scale window derived not hardcoded 140–210; Trends excludes partial today, same-window
+  weight rate, range band, Week headlines eaten, saved meals snapshot, goal-form coherence, schedulable
+  goal changes; agents can plan/read future days, set_goals description truth, ambiguous meal match
+  refused; one-tap usual logging, strict numeric parsing (`1/2` ≠ 1), sheet dirty-guard, arm destructive
+  actions, demo mode; health checks DB, status card, external uptime alert, separate test database
+  (tests refuse non-`_test` DB), one-command deploy, verified off-machine backups, listener supervision/
+  dead-letter/heartbeat, chunked bulk inserts; precache/foods-mine/barcode performance; multi-year
+  Trends, fuzzy duplicates, travel timezone banner.
 - **API keys:** USDA FDC, FatSecret (Premier Free grant provisioned 2026-12-14; code still uses Basic
   scope `basic` until Phase 11), and `GEMINI_API_KEY` (free tier, `gemini-3.5-flash` on
   `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this key) are in `.env`
