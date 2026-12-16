@@ -318,9 +318,13 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        Shortcuts JSON assembly recipe (Steps/Active Energy grouped by day, Sleep Asleep-only summed by
        wake-up End Date, Resting HR oldest-first so latest wins, Workouts with ISO `externalId`, optional
        Weight, `Combine Text` + POST File body) for `Apple Health → Body Tracker` (6:35 AM & 9:00 PM).
-       *Manual experiment pending for Nick:* ESF-551 scale-buffering check (stop `BodyTracker-ScaleListener`,
-       weigh in twice at known times, restart listener, wait, check whether both readings arrive with
-       original timestamps — record outcome here once tested).
+       *ESF-551 scale-buffering check (COMPLETED 2026-12-15):* Controlled test with `BodyTracker-ScaleListener`
+       confirmed stopped (0 processes via Job Object) → 4 weigh-ins taken while stopped → confirmed 0 DB posts
+       → restarted listener → waited 2.5 min (0 buffered arrivals) → stepped on scale once while listener active
+       → **only the 1 live weigh-in arrived; none of the 4 buffered readings were delivered** to
+       `etekcity-esf551-ble`. **Documented gap:** weigh-ins taken while the PC/listener is down are not
+       replayed to Body Tracker's BLE listener (they remain buffered for VeSync only, or can be caught up via
+       the Apple Health inbound Shortcut if VeSync is opened).
     7. **FatSecret attribution compaction & full surface audit (`SourceCredit.tsx`, `FoodPicker.tsx`, `Today.tsx`, `EntrySheet.tsx`, `Foods.tsx`, `Login.tsx`, `Settings.tsx`, `mcp.ts`):**
        - **Verified verbatim terms (2026-12-15):**
          - `https://platform.fatsecret.com/terms` **Clause 1.3:** *"You must clearly attribute in every place that Content is provided or displayed through your Application (such as a web page or application screen), that fatsecret is the source of such Content and comply with the fatsecret Platform API Attribution Policy."*
