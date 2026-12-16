@@ -570,3 +570,31 @@ Sources for this phase (checked 2026-12-15): [fatsecret editions and pricing](ht
 - Killing Postgres makes health fail and the watchdog recover it; killing the tunnel is detected and alerted externally; tests refuse to run against the production database; a deploy during logging loses no entry and shows no blank screen; newest backup is verified, copied off-machine, and its age is visible; listener survives a poisoned queue entry and a dead scale address; server unreachable on the LAN; no API key in logs.
 - Cold Add open on cellular does not download the full food list or precache megabytes on deploy; barcode lookup for an OFF-only product completes in seconds, not ~30.
 - `npm test`, `npm run typecheck` and `npm run build` pass; server restarted after build per AGENTS.md. Nick signs off on his phone before the phase is called done.
+
+## Phase 14 detail — Remaining reliability, ops hardening, UI polish & long-term drift (queued 2026-12-16)
+
+**Status:** Phase 13 was officially signed off by Nick on 2026-12-16 (`9be76c9`). Every Phase 13 spec item that was deferred rather than silently dropped is grouped below as the Phase 14 scope. Demo mode and the default-slot replace/add prompt were permanently cancelled by Nick on 2026-12-16 and are **not** part of Phase 14.
+
+### Workstreams, in order
+
+1. **Trust & UI polish (from WS2, WS4, WS8):**
+   - Global mutation `onError` toast; EntrySheet refetch-on-open; copy-day / apply-favorite occupied-slot warning dialogs; persisted offline read snapshot + idempotent write outbox.
+   - Stale-planned past-days Today banner; midnight–4 AM date prompt; 30-day soft-lock & backdating guard UI.
+   - Grocery-scan queue persistence across sheet close; weigh-in plate expiry; settled food-scale reading stability filter (~500 ms stable + reading age); two-tap arm on remaining destructive buttons (favorite Delete, slot Remove, agent Disconnect/Revoke); empty-state action buttons; silent-failure Today banners ("No weigh-in in 3 days" / "Last scale reading N days ago"); documented password-reset CLI path.
+2. **Scale, Trends, Goals & Agents (from WS5, WS6, WS7):**
+   - Settings UI inputs for `scaleMinLb` / `scaleMaxLb`; manual-overwrite confirm & >5 lb sanity warning; date-windowed weight trend line & direction-toward-goal coloring.
+   - Same-window weight rate combined line; maintenance band & provenance label; goal-form live implied-kcal overlap warning & clearing-goal diff; future-scheduled goal/default UI (create & view pending scheduled changes).
+   - Archived-slot restore UI in Settings; scrub any remaining stale "not future" wording in older MCP tool descriptions.
+3. **Ops & Recovery Hardening (from WS9):**
+   - Watchdog starts Postgres before restarting server, probes the public URL through the tunnel, and checks the tunnel service; external uptime monitor setup guide.
+   - Settings ops status card (source health including FatSecret IP-allowlist refusal, label reader, last backup age, last scale reading, server version/uptime, disk free).
+   - One-command deploy script (`build → restart → health → print version`) + pre-migration DB dump.
+   - Verified backups (`pg_restore --list` + size/hash logged) copied to a second off-machine location + tested `restore-db.ps1`.
+   - Scale listener per-reading error isolation, dead-letter file for permanent 4xx, atomic queue writes, cached-address rediscovery fallback, heartbeat checked by watchdog, and restart-rate cap.
+4. **Performance & Long-Term Drift (from WS10, WS11):**
+   - `GET /foods/mine` pagination; concurrent barcode GTIN variants; meal-photo bounded concurrency (3–4) + `allSettled` degradation; batched health imports & streaming Apple Health XML; React Query cancellation signal threading.
+   - Multi-year Trends server-side downsampling (weekly >366 days); server-side full-history streaks; fuzzy duplicate grouping; async stale-food refresh notice when macros move >10%.
+
+### Exit criteria
+
+- All implemented workstreams verified by unit/DB tests against `calories_test` (`npm test`), `npm run typecheck`, and `npm run build`, with `scripts/restart-server.ps1` run after build and Nick's phone sign-off.
