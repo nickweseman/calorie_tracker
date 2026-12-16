@@ -6,8 +6,10 @@ import {
   scaleReadingBody,
   toDateKey,
 } from '@eats/shared';
+import { eq } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import type { AppDeps } from '../app.ts';
+import { users } from '../db/schema.ts';
 import { buildHealthExport, importHealthData } from '../lib/apple-health.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
 import { clientIp } from '../lib/client-ip.ts';
@@ -322,7 +324,13 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         return reply.status(400).send({ error: 'Export range cannot exceed 90 days.' });
       }
 
-      return buildHealthExport(db, owner.id, from, to);
+      const payload = await buildHealthExport(db, owner.id, from, to);
+      // Record last shortcut export (distinct from in-app /api/health-sync/export preview).
+      await db
+        .update(users)
+        .set({ lastHealthExportAt: new Date() })
+        .where(eq(users.id, owner.id));
+      return payload;
     },
   );
 

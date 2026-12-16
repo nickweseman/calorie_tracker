@@ -1241,6 +1241,7 @@ export const historyImportResponse = z.object({
 });
 
 export const healthSyncStatusResponse = z.object({
+  lastExportAt: z.string().nullable(),
   lastMetricSyncAt: z.string().nullable(),
   lastWeightImportAt: z.string().nullable(),
   lastShortcutAuthAt: z.string().nullable(),

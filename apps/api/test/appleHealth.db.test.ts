@@ -211,13 +211,25 @@ describe('Apple Health two-way sync & history import (DB)', { skip: !DATABASE_UR
       const unauth = await app.inject({ method: 'GET', url: '/v1/health/export?date=2025-11-10' });
       assert.equal(unauth.statusCode, 401);
 
-      // Authenticated export returns eaten nutrition
+      // Before shortcut export, lastHealthExportAt is null.
+      const [beforeExport] = await db
+        .select({ lastHealthExportAt: users.lastHealthExportAt })
+        .from(users)
+        .where(eq(users.id, userId));
+      assert.equal(beforeExport?.lastHealthExportAt, null);
+
+      // Authenticated export returns eaten nutrition and stamps lastHealthExportAt.
       const exp = await app.inject({
         method: 'GET',
         url: '/v1/health/export?date=2025-11-10',
         headers: { 'x-api-key': secretPhrase },
       });
       assert.equal(exp.statusCode, 200);
+      const [afterExport] = await db
+        .select({ lastHealthExportAt: users.lastHealthExportAt })
+        .from(users)
+        .where(eq(users.id, userId));
+      assert.ok(afterExport?.lastHealthExportAt instanceof Date);
       const expJson = exp.json() as Awaited<ReturnType<typeof buildHealthExport>>;
       assert.equal(expJson.days.length, 1);
       assert.equal(expJson.days[0]!.hasNutrition, true);

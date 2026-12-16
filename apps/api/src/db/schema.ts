@@ -77,6 +77,8 @@ export const users = pgTable('users', {
     .$type<AllergenKey[]>()
     .notNull()
     .default(sql`'{}'::text[]`),
+  /** Last time an external shortcut/client fetched GET /v1/health/export (distinct from in-app preview). */
+  lastHealthExportAt: timestamp('last_health_export_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

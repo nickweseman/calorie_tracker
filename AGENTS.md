@@ -283,7 +283,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        stationary long-press (~550 ms) on real Today entries in `useMealDrag.ts` / `Today.tsx` opening a
        "Remove <food>?" confirm dialog without fighting drag-to-reorder or tap-to-open.
 - **Phase 12 (Weekly budget, biometrics, Apple Health remainder, logging polish): IMPLEMENTED 2026-12-15, awaiting phone verification & sign-off.**
-  - **Current baseline (2026-12-15):** latest migration is `0027_biometrics.sql` (next is `0028_...`),
+  - **Current baseline (2026-12-15):** latest migration is `0028_health_export_status.sql` (next is `0029_...`),
     **348 tests passing**, `npm run typecheck` and `npm run build` clean.
   - **Implemented:**
     1. **Weekly budget (`packages/shared/src/weeklyBudget.ts`, `apps/web/src/routes/Week.tsx`, `apps/api/src/routes/mcp.ts`):**
@@ -308,11 +308,16 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        source markers (`My food`, `FatSecret`, `USDA`, `OFF`, `Quick add`, `Estimate`) on search rows and
        logged entries; >15% cross-source macro conflicts on the same barcode surface both sources in
        `QuantitySheet` so Nick can pick and assign his preferred source.
-    6. **Apple Health remainder (`GET /api/health-sync/status`, `AppleHealthCard.tsx`):**
-       live sync status strip + test-connection button, prominent write-each-day-once rule (edits to old
-       days after export stay stale in Apple Health — accepted limit), and collapsible action-by-action
-       recipes for both named iOS Shortcuts (`Body Tracker → Apple Health` at 6:30 AM for yesterday;
-       `Apple Health → Body Tracker` at 6:35 AM & 9:00 PM sending last 3 days).
+    6. **Apple Health remainder (`0028_health_export_status.sql`, `GET /api/health-sync/status`, `AppleHealthCard.tsx`):**
+       live sync status strip showing `Last export (Shortcut)` (stamped only on `GET /v1/health/export`,
+       distinct from the in-app preview test), last activity import, last weight import, 30d count, and a
+       test-connection button; inline API key generator + copyable phrase (explicitly noting hashed phrases
+       can't be shown again after creation, plus exact `Settings → Agent access → Secret phrases` steps);
+       prominent write-each-day-once rule; full Apple Health sample type/unit mapping table + weight
+       timestamp rule for `Body Tracker → Apple Health` (6:30 AM daily for yesterday); and exact per-metric
+       Shortcuts JSON assembly recipe (Steps/Active Energy grouped by day, Sleep Asleep-only summed by
+       wake-up End Date, Resting HR oldest-first so latest wins, Workouts with ISO `externalId`, optional
+       Weight, `Combine Text` + POST File body) for `Apple Health → Body Tracker` (6:35 AM & 9:00 PM).
        *Manual experiment pending for Nick:* ESF-551 scale-buffering check (stop `BodyTracker-ScaleListener`,
        weigh in twice at known times, restart listener, wait, check whether both readings arrive with
        original timestamps — record outcome here once tested).

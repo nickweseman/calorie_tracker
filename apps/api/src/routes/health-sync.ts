@@ -16,7 +16,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
-import { apiTokens, healthMetrics, weights } from '../db/schema.ts';
+import { apiTokens, healthMetrics, users, weights } from '../db/schema.ts';
 import {
   buildHealthExport,
   getHealthMetrics,
@@ -42,7 +42,12 @@ export const healthSyncRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) =
     async (req) => {
       const user = await requireUser(req);
       const since = addDays(toDateKey(), -30);
-      const [[latestMetric], [latestWeight], tokenRows, [countRow]] = await Promise.all([
+      const [[userRow], [latestMetric], [latestWeight], tokenRows, [countRow]] = await Promise.all([
+        db
+          .select({ lastHealthExportAt: users.lastHealthExportAt })
+          .from(users)
+          .where(eq(users.id, user.id))
+          .limit(1),
         db
           .select({ createdAt: healthMetrics.createdAt })
           .from(healthMetrics)
@@ -67,6 +72,7 @@ export const healthSyncRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) =
       ]);
       const latestAuth = tokenRows.find((t) => t.lastUsedAt !== null)?.lastUsedAt ?? null;
       return {
+        lastExportAt: userRow?.lastHealthExportAt?.toISOString() ?? null,
         lastMetricSyncAt: latestMetric?.createdAt.toISOString() ?? null,
         lastWeightImportAt: latestWeight?.createdAt.toISOString() ?? null,
         lastShortcutAuthAt: latestAuth?.toISOString() ?? null,

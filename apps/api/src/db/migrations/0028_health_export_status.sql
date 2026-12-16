@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "last_health_export_at" timestamp with time zone;

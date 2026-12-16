@@ -197,6 +197,13 @@
       "when": 1797384646032,
       "tag": "0027_biometrics",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797385302036,
+      "tag": "0028_health_export_status",
+      "breakpoints": true
     }
   ]
 }
