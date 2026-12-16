@@ -901,7 +901,11 @@ export const updateFoodPrefsBody = z.object({
   /** Stamp curatedAt = now (true) or clear (false). */
   curated: z.boolean().optional(),
   /** Optional cropped photo data URL to upload atomically with prefs in one transaction. */
-  photoDataUrl: z.string().min(20).max(300_000).optional(),
+  photoDataUrl: z.string().min(20).max(3_000_000).optional(),
+  /** Optional uncropped original upload data URL retained non-destructively for re-cropping. */
+  originalPhotoDataUrl: z.string().min(20).max(5_000_000).optional(),
+  /** Whether to apply near-uniform corner background cleanup on server normalization (default true). */
+  cleanupBackground: z.boolean().optional(),
 });
 export type UpdateFoodPrefsBody = z.infer<typeof updateFoodPrefsBody>;
 
@@ -942,17 +946,29 @@ export type CurationQueueResponse = z.infer<typeof curationQueueResponse>;
 
 export const iconCandidateSchema = z.object({
   id: z.string(),
-  source: z.enum(['uploaded', 'fatsecret', 'off_upc', 'off_search', 'generic']),
+  source: z.enum([
+    'uploaded',
+    'fatsecret',
+    'fatsecret_sibling',
+    'walmart',
+    'off_upc',
+    'off_search',
+    'generic',
+  ]),
   label: z.string(),
   url: z.string(),
   iconOverride: z.string(),
+  matchedName: z.string().optional(),
   warning: z.string().optional(),
+  isCurrent: z.boolean().optional(),
+  croppable: z.boolean().optional(),
 });
 export type IconCandidate = z.infer<typeof iconCandidateSchema>;
 
 export const iconCandidatesResponse = z.object({
   currentOverride: z.string().nullable(),
   hasPhoto: z.boolean(),
+  hasOriginalPhoto: z.boolean().optional(),
   candidates: z.array(iconCandidateSchema),
 });
 export type IconCandidatesResponse = z.infer<typeof iconCandidatesResponse>;

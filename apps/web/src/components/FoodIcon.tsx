@@ -1,5 +1,5 @@
 import {
-  foodThumbUrl,
+  foodBestImageUrl,
   getCuratedGenericIcon,
   inferFoodIconCategory,
   matchCuratedGenericIcon,
@@ -8,22 +8,23 @@ import {
 } from '@eats/shared';
 import { useEffect, useState } from 'react';
 
+/** Category glyph icon tints rendered on the same #FAF8F5 light tile as photos & generics (Phase 15 WS3). */
 const CATEGORY_COLORS: Record<FoodIconCategory, string> = {
-  poultry: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-  meat: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
-  seafood: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
-  egg: 'bg-yellow-500/15 text-yellow-600 dark:text-yellow-400',
-  dairy: 'bg-blue-400/15 text-blue-600 dark:text-blue-300',
-  fruit: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-  vegetable: 'bg-green-500/15 text-green-600 dark:text-green-400',
-  grain: 'bg-orange-400/15 text-orange-600 dark:text-orange-300',
-  bread: 'bg-amber-600/15 text-amber-700 dark:text-amber-300',
-  nut: 'bg-yellow-600/15 text-yellow-700 dark:text-yellow-300',
-  sweet: 'bg-pink-500/15 text-pink-600 dark:text-pink-400',
-  drink: 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400',
-  condiment: 'bg-lime-500/15 text-lime-600 dark:text-lime-400',
-  meal: 'bg-violet-500/15 text-violet-600 dark:text-violet-400',
-  other: 'bg-raised text-muted',
+  poultry: 'text-amber-700',
+  meat: 'text-rose-700',
+  seafood: 'text-sky-700',
+  egg: 'text-amber-600',
+  dairy: 'text-blue-600',
+  fruit: 'text-emerald-600',
+  vegetable: 'text-green-700',
+  grain: 'text-orange-700',
+  bread: 'text-amber-800',
+  nut: 'text-yellow-800',
+  sweet: 'text-pink-600',
+  drink: 'text-cyan-700',
+  condiment: 'text-lime-700',
+  meal: 'text-violet-700',
+  other: 'text-stone-500',
 };
 
 function CategoryGlyph({
@@ -218,7 +219,7 @@ export function FoodIcon({
       if (generic) {
         return (
           <span
-            className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+            className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
           >
             <img
               src={generic.dataUrl}
@@ -276,8 +277,8 @@ export function FoodIcon({
     );
   }
 
-  // 3. Remote source thumbnail (FatSecret / OFF).
-  const remoteUrl = !failedRemote ? foodThumbUrl(attributes) : null;
+  // 3. Remote source thumbnail (FatSecret / OFF — prefer large/medium over thumb).
+  const remoteUrl = !failedRemote ? foodBestImageUrl(attributes) : null;
   if (remoteUrl) {
     return (
       <span
@@ -294,24 +295,24 @@ export function FoodIcon({
     );
   }
 
-  // 4. Curated generic stock-style illustration for Nick's staples + obvious generics.
+  // 4. Curated generic flat illustration for fruits, staples & obvious generics.
   const generic = matchCuratedGenericIcon(name, brand, attributes);
   if (generic) {
     return (
       <span
-        className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+        className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
       >
         <img src={generic.dataUrl} alt={name} className="size-full object-contain" />
       </span>
     );
   }
 
-  // 5. Clean SVG category glyph (never blank).
+  // 5. Clean SVG category glyph on the same #FAF8F5 light tile (never dark or blank).
   const category = inferFoodIconCategory(name, brand, attributes);
   return (
     <span
       aria-hidden
-      className={`${dim} ${CATEGORY_COLORS[category]} border-line/40 grid shrink-0 place-items-center border`}
+      className={`${dim} ${CATEGORY_COLORS[category]} border-line/50 grid shrink-0 place-items-center border bg-[#FAF8F5]`}
     >
       <CategoryGlyph category={category} className={glyphSize} />
     </span>

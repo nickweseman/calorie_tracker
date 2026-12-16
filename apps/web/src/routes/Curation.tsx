@@ -37,10 +37,18 @@ export function Curation() {
     : 0;
   const activeFood = visibleItems[activeIndex] ?? visibleItems[0] ?? null;
 
+  const selectAndAnchor = (id: string | null) => {
+    setSelectedId(id);
+    // Prevent scroll jump when advancing from a long candidate list to the next food.
+    if (typeof window !== 'undefined' && window.scrollY > 120) {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  };
+
   const goRelative = (delta: number) => {
     if (visibleItems.length === 0) return;
     const nextIdx = (activeIndex + delta + visibleItems.length) % visibleItems.length;
-    setSelectedId(visibleItems[nextIdx]!.id);
+    selectAndAnchor(visibleItems[nextIdx]!.id);
   };
 
   return (
@@ -211,7 +219,7 @@ export function Curation() {
                 goRelative(1);
               } else {
                 const next = visibleItems[activeIndex + 1];
-                setSelectedId(next ? next.id : null);
+                selectAndAnchor(next ? next.id : null);
               }
             }}
           />

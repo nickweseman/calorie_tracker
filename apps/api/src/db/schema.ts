@@ -787,6 +787,9 @@ export const foodPhotos = pgTable('food_photos', {
     .references(() => foods.id, { onDelete: 'cascade' }),
   mime: text('mime').notNull(),
   dataBase64: text('data_base64').notNull(),
+  /** Non-destructive original upload retained for re-cropping (Phase 15 WS2). */
+  originalMime: text('original_mime'),
+  originalDataBase64: text('original_data_base64'),
   /** True when uploaded or explicitly picked by the user; auto-cache never overwrites. */
   isManual: boolean('is_manual').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -158,9 +158,14 @@ export function foodThumbUrl(attrs: FoodAttributes | null | undefined): string |
   return attrs?.images?.thumb ?? attrs?.images?.medium ?? attrs?.images?.large ?? null;
 }
 
-/** Best detail image URL, preferring medium then large then thumb. */
+/** Highest-resolution image URL available (Phase 15: large -> medium -> thumb). */
+export function foodBestImageUrl(attrs: FoodAttributes | null | undefined): string | null {
+  return attrs?.images?.large ?? attrs?.images?.medium ?? attrs?.images?.thumb ?? null;
+}
+
+/** Best detail image URL, preferring large then medium then thumb. */
 export function foodImageUrl(attrs: FoodAttributes | null | undefined): string | null {
-  return attrs?.images?.medium ?? attrs?.images?.large ?? attrs?.images?.thumb ?? null;
+  return attrs?.images?.large ?? attrs?.images?.medium ?? attrs?.images?.thumb ?? null;
 }
 
 /**

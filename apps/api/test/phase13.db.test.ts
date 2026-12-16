@@ -305,7 +305,11 @@ describe('Phase 13 — recents, idempotency, history honesty, scale window, MCP 
 
     const get = await call('GET', `/api/foods/${f.id}/photo`);
     assert.equal(get.statusCode, 200);
-    assert.equal(get.headers['content-type'], 'image/png');
+    assert.equal(get.headers['content-type'], 'image/webp');
+
+    const getOrig = await call('GET', `/api/foods/${f.id}/photo?original=1`);
+    assert.equal(getOrig.statusCode, 200);
+    assert.equal(getOrig.headers['content-type'], 'image/png');
 
     const del = await call('DELETE', `/api/foods/${f.id}/photo`);
     assert.equal(del.statusCode, 200);

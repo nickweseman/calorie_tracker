@@ -1,20 +1,29 @@
 import {
   CURATED_GENERIC_ICONS,
-  foodThumbUrl,
+  foodBestImageUrl,
+  isGenericFood,
   matchCuratedGenericIcon,
   type CurationQueueResponse,
+  type FoodAttributes,
   type FoodResponse,
   type IconCandidate,
   type IconCandidatesResponse,
   type UpdateFoodPrefsBody,
   type UsualsResponse,
 } from '@eats/shared';
-import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.ts';
 type Executor = Database | Parameters<Parameters<Database['transaction']>[0]>[0];
-import { foodPhotos, foods, logEntries, userFoodPrefs } from '../db/schema.ts';
+import { foodPhotos, foods, userFoodPrefs } from '../db/schema.ts';
+import type { FatSecretClient } from './fatsecret.ts';
 import { forPicking, recentFoods, visibleTo } from './foods.ts';
-import { fetchOffImageByBarcode, fetchOffImageBySearch } from './icons.ts';
+import { fetchOffImagesByBarcode, fetchOffImagesBySearch } from './icons.ts';
+import {
+  analyzePhotoHeuristics,
+  hammingDistance,
+  type PhotoHeuristics,
+} from './photoNormalize.ts';
+import { fetchWalmartImages } from './walmart.ts';
 
 export type FoodPrefRow = typeof userFoodPrefs.$inferSelect;
 
@@ -222,8 +231,8 @@ export async function getUsualsAndPinned(
 }
 
 /**
- * Uncapped frequency-ranked curation queue (Phase 14 WS3) over all visible
- * foods the user has logged or created, with resumable "X polished" progress.
+ * Uncapped frequency-ranked curation queue (Phase 14 WS3 + Phase 15 WS4):
+ * Unpolished foods come first (by frequency desc), polished foods sort to the bottom.
  */
 export async function getCurationQueue(
   db: Database,
@@ -265,28 +274,403 @@ export async function getCurationQueue(
     rows.map((r) => r.food),
   );
   const countById = new Map(rows.map((r) => [r.food.id, Number(r.logCount)]));
-  const items = hydrated.map((f) => ({
+  const withCounts = hydrated.map((f) => ({
     ...f,
     logCount: countById.get(f.id) ?? 0,
   }));
-  const polished = items.filter((f) => Boolean(f.curatedAt)).length;
+
+  // Phase 15 WS4: re-sort polished items to the bottom while preserving frequency order within each group.
+  const unpolished = withCounts.filter((f) => !f.curatedAt);
+  const polishedList = withCounts.filter((f) => Boolean(f.curatedAt));
+  const items = [...unpolished, ...polishedList];
 
   return {
     total: items.length,
-    polished,
+    polished: polishedList.length,
     items,
   };
 }
 
+/* ------------------------------------------- Phase 15 WS1 candidate pool --- */
+
+const MAX_PHOTO_CANDIDATES = 12;
+const DHASH_DUPLICATE_THRESHOLD = 6;
+const ANALYSIS_FETCH_TIMEOUT_MS = 4_500;
+const ANALYSIS_MAX_BYTES = 2_000_000;
+
+interface InternalCandidate extends IconCandidate {
+  /** Base priority bias for tie-breaking when heuristic scores are close. */
+  sourceBias: number;
+  /** Optional preloaded buffer (for local food_photos). */
+  buffer?: Buffer;
+  heuristics?: PhotoHeuristics | null;
+}
+
+function normalizeUrlKey(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.hostname.toLowerCase()}${u.pathname}`;
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
+async function fetchImageBufferForAnalysis(
+  url: string,
+  fetchImpl: typeof fetch,
+): Promise<Buffer | null> {
+  if (!/^https?:\/\//i.test(url)) return null;
+  try {
+    const res = await fetchImpl(url, {
+      headers: { 'User-Agent': 'BodyTracker/1.0' },
+      signal: AbortSignal.timeout(ANALYSIS_FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (!ct.startsWith('image/')) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength < 500 || buf.byteLength > ANALYSIS_MAX_BYTES) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+export interface BuildIconCandidatesInput {
+  food: {
+    id: string;
+    name: string;
+    brand: string | null;
+    barcode: string | null;
+    source: string;
+    attributes?: FoodAttributes | null;
+  };
+  currentOverride: string | null;
+  storedPhoto?: {
+    buffer: Buffer;
+    isManual: boolean;
+    hasOriginal: boolean;
+  } | null;
+  fatsecret?: Pick<FatSecretClient, 'search'> | null;
+  fetchImpl?: typeof fetch;
+  analyzePhoto?: (buf: Buffer) => Promise<PhotoHeuristics>;
+}
+
 /**
- * Gather all icon candidates for a food (Phase 14 WS3):
- * uploaded/cached photo, FatSecret/attributes photo, exact-UPC OFF photo,
- * name-matched OFF photo (flagged), and curated generic illustration(s).
+ * Aggregate, perceptually deduplicate, and heuristically rank icon candidates
+ * across all Phase 15 sources:
+ *   - Current / uploaded photo
+ *   - Food's own FatSecret / OFF attribute image (large size preferred)
+ *   - FatSecret sibling search (large size preferred)
+ *   - Walmart pack shots (UPC then brand+name)
+ *   - Open Food Facts exact-UPC multi-image + top ~8 name-search images
+ *   - Curated generic flat illustrations
+ *
+ * Pure / injectable so unit tests can verify dedupe, ranking, and source labels
+ * with fixture responses.
+ */
+export async function buildIconCandidates(
+  input: BuildIconCandidatesInput,
+): Promise<IconCandidatesResponse> {
+  const { food, currentOverride, storedPhoto } = input;
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const analyze = input.analyzePhoto ?? analyzePhotoHeuristics;
+  const genericFood = isGenericFood(food.name, food.brand);
+
+  const rawPhotos: InternalCandidate[] = [];
+  const seenUrlKeys = new Set<string>();
+
+  const pushPhoto = (c: InternalCandidate) => {
+    const key = normalizeUrlKey(c.url);
+    if (seenUrlKeys.has(key)) {
+      // If we already have the uploaded photo and the same source URL arrives, enrich its label.
+      const existing = rawPhotos.find((x) => normalizeUrlKey(x.url) === key);
+      if (existing && existing.source === 'uploaded' && !existing.label.includes(c.label)) {
+        existing.label = `${existing.label} · ${c.label}`;
+      }
+      return;
+    }
+    seenUrlKeys.add(key);
+    rawPhotos.push(c);
+  };
+
+  // 1. Current / uploaded local photo
+  if (storedPhoto) {
+    const localUrl = `/api/foods/${food.id}/photo`;
+    rawPhotos.push({
+      id: 'uploaded',
+      source: 'uploaded',
+      label: storedPhoto.isManual ? 'Your photo' : 'Current photo',
+      url: localUrl,
+      iconOverride: 'photo',
+      croppable: true,
+      sourceBias: storedPhoto.isManual ? 20 : 8,
+      buffer: storedPhoto.buffer,
+    });
+    seenUrlKeys.add(normalizeUrlKey(localUrl));
+  }
+
+  // 2. Food's own attribute image (large -> medium -> thumb)
+  const attrUrl = foodBestImageUrl(food.attributes);
+  if (attrUrl) {
+    const isFs = food.source === 'fatsecret';
+    const isOff = food.source === 'off';
+    pushPhoto({
+      id: 'attr',
+      source: isFs ? 'fatsecret' : 'off_upc',
+      label: isFs ? `FatSecret · ${food.name}` : isOff ? `OFF · ${food.name}` : `Source · ${food.name}`,
+      matchedName: food.name,
+      url: attrUrl,
+      iconOverride: `url:${attrUrl}`,
+      croppable: true,
+      sourceBias: isFs ? 12 : 10,
+    });
+  }
+
+  // 3. Concurrently query FatSecret siblings, Walmart pack shots, OFF exact UPC multi-image, OFF search
+  const siblingQuery = [food.brand, food.name].filter(Boolean).join(' ').trim();
+  const [fsSiblings, walmartHits, offUpcHits, offSearchHits] = await Promise.all([
+    input.fatsecret && siblingQuery.length >= 2
+      ? input.fatsecret.search(siblingQuery, 10).catch(() => [])
+      : Promise.resolve([]),
+    fetchWalmartImages(
+      { barcode: food.barcode, name: food.name, brand: food.brand },
+      fetchImpl,
+    ).catch(() => []),
+    food.barcode
+      ? fetchOffImagesByBarcode(food.barcode, 'BodyTracker/1.0', fetchImpl).catch(() => [])
+      : Promise.resolve([]),
+    fetchOffImagesBySearch(food.name, food.brand, 8, 'BodyTracker/1.0', fetchImpl).catch(
+      () => [],
+    ),
+  ]);
+
+  // 3a. Walmart pack shots
+  walmartHits.forEach((hit, i) => {
+    pushPhoto({
+      id: `walmart_${i}`,
+      source: 'walmart',
+      label: `Walmart · ${hit.matchedName}`,
+      matchedName: hit.matchedName,
+      url: hit.url,
+      iconOverride: `url:${hit.url}`,
+      croppable: true,
+      sourceBias: hit.byUpc ? 18 : 14,
+      ...(hit.byUpc ? {} : { warning: 'Name match — verify product' }),
+    });
+  });
+
+  // 3b. FatSecret siblings (always prefer large image)
+  let fsIdx = 0;
+  for (const hit of fsSiblings) {
+    const imgUrl = foodBestImageUrl(hit.attributes);
+    if (!imgUrl) continue;
+    pushPhoto({
+      id: `fs_sib_${fsIdx++}`,
+      source: 'fatsecret_sibling',
+      label: `FatSecret · ${hit.name}`,
+      matchedName: hit.name,
+      url: imgUrl,
+      iconOverride: `url:${imgUrl}`,
+      croppable: true,
+      sourceBias: genericFood ? 2 : 10,
+    });
+    if (fsIdx >= 6) break;
+  }
+
+  // 3c. OFF exact-UPC multi-image
+  offUpcHits.forEach((hit, i) => {
+    pushPhoto({
+      id: `off_upc_${i}`,
+      source: 'off_upc',
+      label: `OFF · ${hit.matchedName}${hit.label ? ` (${hit.label})` : ''}`,
+      matchedName: hit.matchedName,
+      url: hit.url,
+      iconOverride: `url:${hit.url}`,
+      croppable: true,
+      sourceBias: 15 - i,
+    });
+  });
+
+  // 3d. OFF name search (top ~8 strong-overlap results, flagged as name-matched)
+  offSearchHits.forEach((hit, i) => {
+    pushPhoto({
+      id: `off_search_${i}`,
+      source: 'off_search',
+      label: `OFF · ${hit.matchedName}`,
+      matchedName: hit.matchedName,
+      url: hit.url,
+      iconOverride: `url:${hit.url}`,
+      warning: 'Name match — verify product',
+      croppable: true,
+      sourceBias: genericFood ? 0 : 4,
+    });
+  });
+
+  // 4. Analyze heuristics + dHash in bounded concurrency (6) so we can dedupe visually identical
+  //    images (e.g. Current cached photo vs FatSecret photo) and rank clean pack shots first.
+  const CONCURRENCY = 6;
+  let cursor = 0;
+  async function analyzeWorker() {
+    while (cursor < rawPhotos.length) {
+      const item = rawPhotos[cursor++]!;
+      try {
+        const buf =
+          item.buffer ?? (await fetchImageBufferForAnalysis(item.url, fetchImpl));
+        if (buf) {
+          item.heuristics = await analyze(buf);
+        } else {
+          item.heuristics = null;
+        }
+      } catch {
+        item.heuristics = null;
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, rawPhotos.length) }, analyzeWorker),
+  );
+
+  // 5. Perceptual-hash deduplication: collapse near-identical images (Hamming distance <= 6).
+  //    Never keep two identical tiles (explicitly collapses Current photo + FatSecret/OFF copy).
+  const dedupedPhotos: InternalCandidate[] = [];
+  for (const cand of rawPhotos) {
+    const h = cand.heuristics?.dHash;
+    let dup: InternalCandidate | undefined;
+    if (h !== undefined) {
+      dup = dedupedPhotos.find(
+        (existing) =>
+          existing.heuristics?.dHash !== undefined &&
+          hammingDistance(existing.heuristics.dHash, h) <= DHASH_DUPLICATE_THRESHOLD,
+      );
+    }
+    if (dup) {
+      // Combine source labels when current cached photo matches a named source
+      const srcTag =
+        cand.source === 'fatsecret' || cand.source === 'fatsecret_sibling'
+          ? 'FatSecret'
+          : cand.source === 'walmart'
+            ? 'Walmart'
+            : cand.source === 'off_upc' || cand.source === 'off_search'
+              ? 'OFF'
+              : null;
+      if (srcTag && !dup.label.toLowerCase().includes(srcTag.toLowerCase())) {
+        dup.label = `${dup.label} · ${srcTag}`;
+      }
+      // Keep the higher rankScore if the duplicate had a cleaner resolution
+      if (
+        cand.heuristics &&
+        (!dup.heuristics || cand.heuristics.rankScore > dup.heuristics.rankScore)
+      ) {
+        dup.heuristics = cand.heuristics;
+      }
+      continue;
+    }
+    dedupedPhotos.push(cand);
+  }
+
+  // 6. Rank photo candidates: clean white-background pack shots first, hand/clutter last.
+  //    Ranking only — nothing is auto-rejected.
+  dedupedPhotos.sort((a, b) => {
+    // Keep manual uploaded photo at the very top when it exists
+    if (a.source === 'uploaded' && storedPhoto?.isManual) return -1;
+    if (b.source === 'uploaded' && storedPhoto?.isManual) return 1;
+    const scoreA = (a.heuristics?.rankScore ?? 35) + a.sourceBias;
+    const scoreB = (b.heuristics?.rankScore ?? 35) + b.sourceBias;
+    return scoreB - scoreA;
+  });
+
+  const cappedPhotos = dedupedPhotos.slice(0, MAX_PHOTO_CANDIDATES);
+
+  // 7. Curated generic candidate(s)
+  const genericCandidates: IconCandidate[] = [];
+  const matchedGeneric = matchCuratedGenericIcon(food.name, food.brand, food.attributes);
+  if (matchedGeneric) {
+    genericCandidates.push({
+      id: `generic:${matchedGeneric.slug}`,
+      source: 'generic',
+      label: `Generic · ${matchedGeneric.label}`,
+      matchedName: matchedGeneric.label,
+      url: matchedGeneric.dataUrl,
+      iconOverride: `generic:${matchedGeneric.slug}`,
+      croppable: false,
+    });
+  } else {
+    for (const g of CURATED_GENERIC_ICONS.slice(0, 4)) {
+      genericCandidates.push({
+        id: `generic:${g.slug}`,
+        source: 'generic',
+        label: `Generic · ${g.label}`,
+        matchedName: g.label,
+        url: g.dataUrl,
+        iconOverride: `generic:${g.slug}`,
+        croppable: false,
+      });
+    }
+  }
+
+  // 8. Generic-vs-photo ordering:
+  //    For generic unbranded foods, put the curated generic illustration ahead of
+  //    search-matched OFF / FatSecret-sibling photos (exact-UPC & Walmart still win for branded).
+  const photoPublic: IconCandidate[] = cappedPhotos.map(
+    ({ sourceBias: _b, buffer: _buf, heuristics: _h, ...rest }) => rest,
+  );
+
+  let ordered: IconCandidate[];
+  if (genericFood && matchedGeneric) {
+    const manualOrExact = photoPublic.filter(
+      (c) =>
+        (c.source === 'uploaded' && storedPhoto?.isManual) ||
+        c.source === 'walmart' ||
+        c.source === 'off_upc',
+    );
+    const otherPhotos = photoPublic.filter((c) => !manualOrExact.includes(c));
+    ordered = [...manualOrExact, ...genericCandidates, ...otherPhotos];
+  } else {
+    ordered = [...photoPublic, ...genericCandidates];
+  }
+
+  // 9. Explicitly mark the currently active candidate (`isCurrent: true`).
+  const hasPhoto = Boolean(storedPhoto);
+  let markedCurrent = false;
+  for (const c of ordered) {
+    if (currentOverride) {
+      if (c.iconOverride === currentOverride) {
+        c.isCurrent = true;
+        markedCurrent = true;
+        break;
+      }
+    } else if (hasPhoto && c.iconOverride === 'photo') {
+      c.isCurrent = true;
+      markedCurrent = true;
+      break;
+    } else if (!hasPhoto && attrUrl && c.iconOverride === `url:${attrUrl}`) {
+      c.isCurrent = true;
+      markedCurrent = true;
+      break;
+    }
+  }
+  if (!markedCurrent && !currentOverride && !hasPhoto && matchedGeneric) {
+    const gen = ordered.find((c) => c.iconOverride === `generic:${matchedGeneric.slug}`);
+    if (gen) gen.isCurrent = true;
+  }
+
+  return {
+    currentOverride,
+    hasPhoto,
+    hasOriginalPhoto: Boolean(storedPhoto?.hasOriginal),
+    candidates: ordered,
+  };
+}
+
+/**
+ * Gather all icon candidates for a food (Phase 15 WS1).
  */
 export async function getIconCandidates(
   db: Database,
   userId: string,
   foodId: string,
+  opts?: { fatsecret?: Pick<FatSecretClient, 'search'> | null; fetchImpl?: typeof fetch },
 ): Promise<IconCandidatesResponse | null> {
   const [food] = await db.select().from(foods).where(eq(foods.id, foodId)).limit(1);
   if (!food) return null;
@@ -298,104 +682,31 @@ export async function getIconCandidates(
       .where(and(eq(userFoodPrefs.userId, userId), eq(userFoodPrefs.foodId, foodId)))
       .limit(1),
     db
-      .select({ foodId: foodPhotos.foodId, isManual: foodPhotos.isManual })
+      .select({
+        foodId: foodPhotos.foodId,
+        isManual: foodPhotos.isManual,
+        dataBase64: foodPhotos.dataBase64,
+        originalDataBase64: foodPhotos.originalDataBase64,
+      })
       .from(foodPhotos)
       .where(eq(foodPhotos.foodId, foodId))
       .limit(1),
   ]);
 
   const pref = prefRows[0];
-  const hasPhoto = photoRows.length > 0;
-  const isManualPhoto = photoRows[0]?.isManual === true;
-  const candidates: IconCandidate[] = [];
-  const seenUrls = new Set<string>();
-  const attrUrl = foodThumbUrl(food.attributes);
+  const photoRow = photoRows[0];
 
-  if (hasPhoto) {
-    const url = `/api/foods/${food.id}/photo`;
-    candidates.push({
-      id: 'uploaded',
-      source: 'uploaded',
-      label: isManualPhoto ? 'Your uploaded photo' : 'Current photo',
-      url,
-      iconOverride: 'photo',
-    });
-    seenUrls.add(url);
-    // If food_photos is an auto-cached copy of attributes.images, don't show the identical image twice.
-    if (!isManualPhoto && attrUrl) {
-      seenUrls.add(attrUrl);
-    }
-  }
-
-  if (attrUrl && !seenUrls.has(attrUrl)) {
-    seenUrls.add(attrUrl);
-    candidates.push({
-      id: 'attr',
-      source: food.source === 'fatsecret' ? 'fatsecret' : 'off_upc',
-      label:
-        food.source === 'fatsecret'
-          ? 'FatSecret photo'
-          : food.source === 'off'
-            ? 'Open Food Facts'
-            : 'Source photo',
-      url: attrUrl,
-      iconOverride: `url:${attrUrl}`,
-    });
-  }
-
-  const [upcUrl, searchHit] = await Promise.all([
-    food.barcode ? fetchOffImageByBarcode(food.barcode).catch(() => null) : Promise.resolve(null),
-    fetchOffImageBySearch(food.name, food.brand).catch(() => null),
-  ]);
-
-  if (upcUrl && !seenUrls.has(upcUrl)) {
-    seenUrls.add(upcUrl);
-    candidates.push({
-      id: 'off_upc',
-      source: 'off_upc',
-      label: 'Open Food Facts (UPC match)',
-      url: upcUrl,
-      iconOverride: `url:${upcUrl}`,
-    });
-  }
-
-  if (searchHit && !seenUrls.has(searchHit.url)) {
-    seenUrls.add(searchHit.url);
-    candidates.push({
-      id: 'off_search',
-      source: 'off_search',
-      label: `OFF search: ${searchHit.matchedName}`,
-      url: searchHit.url,
-      iconOverride: `url:${searchHit.url}`,
-      warning: 'Name match — verify product',
-    });
-  }
-
-  const matchedGeneric = matchCuratedGenericIcon(food.name, food.brand, food.attributes);
-  if (matchedGeneric) {
-    candidates.push({
-      id: `generic:${matchedGeneric.slug}`,
-      source: 'generic',
-      label: `Generic: ${matchedGeneric.label}`,
-      url: matchedGeneric.dataUrl,
-      iconOverride: `generic:${matchedGeneric.slug}`,
-    });
-  } else {
-    // Offer a few top generics as quick picks even if name didn't match directly.
-    for (const g of CURATED_GENERIC_ICONS.slice(0, 4)) {
-      candidates.push({
-        id: `generic:${g.slug}`,
-        source: 'generic',
-        label: `Generic: ${g.label}`,
-        url: g.dataUrl,
-        iconOverride: `generic:${g.slug}`,
-      });
-    }
-  }
-
-  return {
+  return buildIconCandidates({
+    food,
     currentOverride: pref?.iconOverride ?? null,
-    hasPhoto,
-    candidates,
-  };
+    storedPhoto: photoRow
+      ? {
+          buffer: Buffer.from(photoRow.dataBase64, 'base64'),
+          isManual: photoRow.isManual === true,
+          hasOriginal: Boolean(photoRow.originalDataBase64),
+        }
+      : null,
+    fatsecret: opts?.fatsecret ?? null,
+    fetchImpl: opts?.fetchImpl,
+  });
 }
