@@ -100,3 +100,44 @@ export function gramsToInputUnit(
     }
   }
 }
+
+export interface ServingPortionSelection {
+  id: string;
+  count: string;
+}
+
+/**
+ * If `grams` is a neat half-step multiple (0.5, 1, 1.5, 2, ...) of one of the
+ * food's servings (within 0.02 serving tolerance), return that serving and
+ * count so the portion stepper opens pre-selected. Returns null otherwise.
+ */
+export function matchServingPortion(
+  grams: number,
+  servings: readonly { id: string; grams: number }[],
+): ServingPortionSelection | null {
+  if (!Number.isFinite(grams) || grams <= 0 || servings.length === 0) return null;
+  for (const s of servings) {
+    if (!Number.isFinite(s.grams) || s.grams <= 0) continue;
+    const ratio = round(grams / s.grams, 2);
+    if (ratio > 0 && Math.abs(ratio - Math.round(ratio * 2) / 2) < 0.02) {
+      return { id: s.id, count: String(ratio) };
+    }
+  }
+  return null;
+}
+
+/**
+ * Step a serving count up or down using the app's half-step rules:
+ * below 1 steps by 0.5 (floor 0.5); at or above 1 steps to the next/previous
+ * whole serving (1 → 0.5 going down, 1.5 → 2 going up, 1.5 → 1 going down).
+ */
+export function stepPortionCount(current: number, by: 1 | -1): number {
+  const n = Number.isFinite(current) ? current : 1;
+  return by > 0
+    ? n < 1
+      ? round(n + 0.5, 2)
+      : Math.floor(n) + 1
+    : n <= 1
+      ? Math.max(0.5, round(n - 0.5, 2))
+      : Math.max(0.5, Math.ceil(n) - 1);
+}

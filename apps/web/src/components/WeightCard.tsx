@@ -187,10 +187,10 @@ export function WeightCard({
           <div>
             <p className="figure text-ink text-sm font-medium">
               {weeklyRateLb !== null
-                ? `${weeklyRateLb > 0 ? '+' : ''}${round(weeklyRateLb, 2)} lb`
+                ? `${weeklyRateLb > 0 ? '+' : ''}${round(weeklyRateLb, 2)} lb/wk`
                 : '–'}
             </p>
-            <p className="text-faint text-[11px]">per week</p>
+            <p className="text-faint text-[11px]">30-day trend</p>
           </div>
           <div>
             <p className="figure text-ink text-sm font-medium">
@@ -249,6 +249,7 @@ export function WeightCard({
                   tickFormatter={(v: number) => String(Math.round(v))}
                 />
                 <Tooltip
+                  wrapperStyle={{ pointerEvents: 'none', zIndex: 10 }}
                   contentStyle={{
                     background: 'var(--color-raised)',
                     border: '1px solid var(--color-line)',
@@ -610,7 +611,7 @@ function projectionSentence(
   if (p.status === 'reached') return 'reached.';
   if (p.status === 'flat') return 'holding steady, no date yet.';
   if (p.status === 'wrong-way') {
-    return `${lbPerWeek > 0 ? 'gaining' : 'losing'} ${rate}, heading away from it.`;
+    return `${lbPerWeek > 0 ? 'gaining' : 'losing'} ${rate} (30-day trend), heading away from it.`;
   }
 
   const days = p.daysToTarget ?? 0;

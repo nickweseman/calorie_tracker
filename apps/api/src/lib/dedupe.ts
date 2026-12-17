@@ -11,6 +11,7 @@ import {
   logEntries,
   savedMealItems,
   savedMeals,
+  userFoodPrefs,
 } from '../db/schema.ts';
 import { SHARED_SOURCES, visibleTo } from './foods.ts';
 
@@ -41,21 +42,27 @@ export interface DuplicateGroup {
 }
 
 /**
- * Foods that share a name, grouped.
+ * Foods in this user's library that share an effective name, grouped.
  *
- * Scoped the same way search is: your own foods plus the shared Open Food
- * Facts entries. A group is only worth showing when at least one of
- * its members is yours -- two Open Food Facts foods with the same name are
- * not yours to merge.
+ * Includes both custom foods and shared foods (FatSecret / USDA / OFF) that
+ * this user has logged, viewed, or customized, using any display-name override
+ * so duplicates cached under multiple sources are surfaced for one-tap merge.
  */
 export async function findDuplicates(
   db: Database,
   userId: string,
 ): Promise<DuplicateGroup[]> {
+  const usedByUser = sql`(
+    exists (select 1 from log_entries le where le.food_id = foods.id and le.user_id = ${userId})
+    or exists (select 1 from food_views fv where fv.food_id = foods.id and fv.user_id = ${userId})
+    or exists (select 1 from user_food_prefs ufp where ufp.food_id = foods.id and ufp.user_id = ${userId})
+  )`;
+
   const rows = await db
     .select({
       id: foods.id,
       name: foods.name,
+      displayName: userFoodPrefs.displayName,
       brand: foods.brand,
       source: foods.source,
       kcal100g: foods.kcal100g,
@@ -70,11 +77,16 @@ export async function findDuplicates(
       )`,
     })
     .from(foods)
+    .leftJoin(
+      userFoodPrefs,
+      and(eq(userFoodPrefs.foodId, foods.id), eq(userFoodPrefs.userId, userId)),
+    )
     .where(
       and(
+        eq(foods.oneOff, false),
         or(
-          inArray(foods.source, SHARED_SOURCES),
-          eq(foods.createdBy, userId),
+          and(eq(foods.source, 'custom'), eq(foods.createdBy, userId)),
+          and(inArray(foods.source, SHARED_SOURCES), usedByUser),
         ),
         // Put away on purpose; not a duplicate to nag about.
         visibleTo(userId),
@@ -83,17 +95,22 @@ export async function findDuplicates(
 
   const byName = new Map<string, DuplicateFood[]>();
   for (const r of rows) {
-    const key = normaliseName(r.name);
+    const effectiveName = r.displayName?.trim() || r.name;
+    const key = normaliseName(effectiveName);
     const list = byName.get(key) ?? [];
     list.push({
       id: r.id,
-      name: r.name,
+      name: effectiveName,
       brand: r.brand,
       source: r.source,
       kcal100g: r.kcal100g,
       estimated: r.estimated,
       entries: r.entries,
-      removable: r.source === 'custom' && r.createdBy === userId,
+      // Custom foods are deleted on merge; shared foods are hidden for this user
+      // after moving entries, so both can be merged away safely.
+      removable:
+        (r.source === 'custom' && r.createdBy === userId) ||
+        SHARED_SOURCES.includes(r.source as (typeof SHARED_SOURCES)[number]),
     });
     byName.set(key, list);
   }

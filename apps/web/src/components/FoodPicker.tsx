@@ -2,6 +2,7 @@ import {
   FOOD_STATE_LABELS,
   inferFoodState,
   matchFoods,
+  matchServingPortion,
   netCarbsPer100g,
   parseStrictNumber,
   round,
@@ -14,6 +15,7 @@ import {
   type FoodResponse,
   type FoodSearchResponse,
   type MealSlotResponse,
+  type ServingPortionSelection,
   toDateKey,
 } from '@eats/shared';
 import {
@@ -37,8 +39,9 @@ import {
 } from './FoodAttributes.tsx';
 import { FoodCurationEditor } from './FoodCurationEditor.tsx';
 import { FoodIcon } from './FoodIcon.tsx';
+import { ServingChips } from './ServingChips.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
-import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner, StepperField, selectInputContents } from './ui.tsx';
+import { Button, Empty, ErrorNote, EstimatedMark, Field, Spinner, StepperField } from './ui.tsx';
 import { AddSplitButton } from './MealMenu.tsx';
 import { AddPlate, WeighList } from './WeighIn.tsx';
 import { api, ApiError } from '../lib/api.ts';
@@ -106,6 +109,36 @@ export function FoodPicker({
     barcode?: string;
     conflicts?: BarcodeConflictItem[];
   } | null>(null);
+  const sheetHistoryPushedRef = useRef(false);
+  const isPickedOpen = picked !== null;
+
+  // Keep browser Back (and iOS swipe-back) inside Add when the food-detail sheet
+  // is open: push a synthetic same-URL history entry on open so Back closes the
+  // sheet while preserving search/recents state instead of jumping to the previous tab.
+  useEffect(() => {
+    if (!isPickedOpen) return;
+    if (!sheetHistoryPushedRef.current) {
+      window.history.pushState(window.history.state, '', window.location.href);
+      sheetHistoryPushedRef.current = true;
+    }
+    const onPopState = () => {
+      if (!sheetHistoryPushedRef.current) return;
+      sheetHistoryPushedRef.current = false;
+      setPicked(null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [isPickedOpen]);
+
+  const closePickedFromUi = () => {
+    const hadPush = sheetHistoryPushedRef.current;
+    sheetHistoryPushedRef.current = false;
+    setPicked(null);
+    if (hadPush) window.history.back();
+  };
+
   const weighIn = useWeighIn(date, slot.id);
 
   // One-flow scan-to-log: after saving a newly created food from an unknown
@@ -598,7 +631,7 @@ export function FoodPicker({
           <span aria-hidden>↺</span>
           {repeatYesterday.isPending
             ? 'Copying…'
-            : `Repeat yesterday’s ${slot.name}`}
+            : `Repeat ${date === toDateKey() ? "yesterday's" : "previous day's"} ${slot.name}`}
         </button>
         <button
           type="button"
@@ -652,7 +685,7 @@ export function FoodPicker({
 
       {repeatYesterday.isSuccess && repeatYesterday.data.copied === 0 && (
         <p className="text-faint text-[12px]">
-          Nothing to copy from yesterday&apos;s {slot.name}.
+          Nothing to copy from {date === toDateKey() ? "yesterday's" : "previous day's"} {slot.name}.
         </p>
       )}
 
@@ -927,8 +960,9 @@ export function FoodPicker({
           onReassigned={(nextFood) =>
             setPicked({ food: nextFood, barcode: picked.barcode })
           }
-          onClose={() => setPicked(null)}
+          onClose={closePickedFromUi}
           onDone={() => {
+            sheetHistoryPushedRef.current = false;
             setPicked(null);
             onDone();
           }}
@@ -1444,14 +1478,10 @@ function QuantitySheet({
           ? String(round(food.usualGrams))
           : '100';
   const [grams, setGrams] = useState(initialGrams);
-  const [portion, setPortion] = useState<{ id: string; count: string } | null>(() => {
+  const [portion, setPortion] = useState<ServingPortionSelection | null>(() => {
     if (byServing || !food.servings[0]) return null;
     if (food.lastLoggedGrams) {
-      const ratio = round(food.lastLoggedGrams / food.servings[0].grams, 2);
-      if (Math.abs(ratio - Math.round(ratio * 2) / 2) < 0.02 && ratio > 0) {
-        return { id: food.servings[0].id, count: String(ratio) };
-      }
-      return null;
+      return matchServingPortion(food.lastLoggedGrams, food.servings);
     }
     return { id: food.servings[0].id, count: '1' };
   });
@@ -1460,27 +1490,7 @@ function QuantitySheet({
   const [note, setNote] = useState('');
   const serving = food.servings.find((s) => s.id === portion?.id);
   const { add } = useLogMutations(date);
-
-  const setCount = (count: string, of = serving) => {
-    if (!of) return;
-    setScaleSynced(false);
-    setPortion({ id: of.id, count });
-    const n = parseStrictNumber(count);
-    if (Number.isFinite(n) && n > 0) setGrams(String(round(n * of.grams)));
-  };
   const counted = parseStrictNumber(portion?.count ?? '');
-  const step = (by: 1 | -1) => {
-    const n = Number.isFinite(counted) ? counted : 1;
-    const next =
-      by > 0
-        ? n < 1
-          ? round(n + 0.5, 2)
-          : Math.floor(n) + 1
-        : n <= 1
-          ? Math.max(0.5, round(n - 0.5, 2))
-          : Math.max(0.5, Math.ceil(n) - 1);
-    setCount(String(next));
-  };
 
   const typedValue = parseStrictNumber(grams);
   const valid = Number.isFinite(typedValue) && typedValue > 0;
@@ -1719,60 +1729,15 @@ function QuantitySheet({
             the number and type one -- 2, or 1,5 for half again. The others
             stay plain chips; tapping one switches to it, at one. */}
         {!byServing && food.servings.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            {food.servings.map((s) =>
-              serving?.id === s.id && portion ? (
-                <div
-                  key={s.id}
-                  role="group"
-                  aria-label={`${s.label}, ${round(s.grams)} g each`}
-                  className="border-accent bg-accent-soft text-accent flex min-h-11 items-center rounded-full border text-[13px] font-medium"
-                >
-                  <button
-                    type="button"
-                    onClick={() => step(-1)}
-                    disabled={Number.isFinite(counted) && counted <= 0.5}
-                    aria-label="Fewer"
-                    className="grid size-11 shrink-0 place-items-center rounded-full text-lg active:bg-accent/15 disabled:opacity-40"
-                  >
-                    −
-                  </button>
-                  <input
-                    value={portion.count}
-                    onChange={(e) => setCount(e.target.value)}
-                    onFocus={(e) => selectInputContents(e.currentTarget)}
-                    inputMode="decimal"
-                    aria-label={`Number of ${s.label}`}
-                    aria-invalid={!(counted > 0) || undefined}
-                    className={`bg-raised text-ink nums focus:border-accent h-8 w-10 rounded-lg border text-center focus:outline-none ${
-                      counted > 0 ? 'border-line' : 'border-danger'
-                    }`}
-                  />
-                  <span className="px-1.5 whitespace-nowrap">
-                    × {s.label} · {round(s.grams)} g
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => step(1)}
-                    aria-label="One more"
-                    className="grid size-11 shrink-0 place-items-center rounded-full text-lg active:bg-accent/15"
-                  >
-                    +
-                  </button>
-                </div>
-              ) : (
-                <button
-                  key={s.id}
-                  type="button"
-                  aria-pressed={false}
-                  onClick={() => setCount('1', s)}
-                  className="border-line text-muted active:bg-surface rounded-full border px-3 py-1.5 text-[13px]"
-                >
-                  {s.label} · {round(s.grams)} g
-                </button>
-              ),
-            )}
-          </div>
+          <ServingChips
+            servings={food.servings}
+            portion={portion}
+            onSelect={(next, nextGrams) => {
+              setScaleSynced(false);
+              setPortion(next);
+              if (nextGrams !== null) setGrams(String(nextGrams));
+            }}
+          />
         )}
 
         <div className="bg-surface space-y-2 rounded-xl p-3">

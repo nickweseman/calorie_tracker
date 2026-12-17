@@ -283,7 +283,9 @@ export function Week() {
                         </span>
                       </div>
                       <p className={`figure text-[14px] font-semibold ${toneTextClass(m.tone)}`}>
-                        {Math.round(m.projectedTotal).toLocaleString('en-US')}
+                        {Math.round(
+                          budget.remainingDays > 0 ? m.spentSoFar : m.projectedTotal,
+                        ).toLocaleString('en-US')}
                         <span className="text-faint text-[10px] font-normal">
                           {' '}
                           / {formatBudgetTarget(m.weeklyTarget, m.unit)}
@@ -294,6 +296,11 @@ export function Week() {
                           ? `Pace ${formatPaceLine(m, budget.remainingDays)}`
                           : `Left ${Math.round(m.projectedRemaining)} ${m.unit}`}
                       </p>
+                      {budget.remainingDays > 0 && m.futurePlanned > 0 && (
+                        <p className="figure text-faint text-[10px]">
+                          +{Math.round(m.futurePlanned).toLocaleString('en-US')} {m.unit} planned
+                        </p>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -1,8 +1,9 @@
-import type { FoodSource } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { SourceBadge } from './SourceBadge.tsx';
 import { Button, Disclosure, ErrorNote, EstimatedMark } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
+import { keys } from '../lib/queries.ts';
 
 /**
  * Foods that share a name, and a way to fold them together.
@@ -20,16 +21,12 @@ export function DuplicatesCard() {
 
   const merge = useMutation({
     mutationFn: ({ keep, drop }: { keep: string; drop: string[] }) =>
-      // One at a time: each merge repoints entries, and a half-finished
-      // batch is easier to understand as "three of four moved".
-      drop.reduce<Promise<unknown>>(
-        (chain, id) => chain.then(() => api.mergeFoods(id, keep)),
-        Promise.resolve(),
-      ),
+      api.bulkFoods({ action: 'merge', ids: drop, targetId: keep }),
     onSuccess: () => {
       setArming(null);
       void qc.invalidateQueries({ queryKey: ['duplicates'] });
-      void qc.invalidateQueries({ queryKey: ['foods', 'mine'] });
+      void qc.invalidateQueries({ queryKey: keys.myFoods });
+      void qc.invalidateQueries({ queryKey: keys.usuals });
       void qc.invalidateQueries({ queryKey: ['recent'] });
       void qc.invalidateQueries({ queryKey: ['day'] });
     },
@@ -54,13 +51,14 @@ export function DuplicatesCard() {
                 return (
                   <li key={food.id} className="flex items-center justify-between gap-3">
                     <span className="min-w-0">
-                      <span className="text-ink block truncate text-[13px]">
-                        {food.brand ?? sourceLabel(food.source)}
+                      <span className="text-ink flex flex-wrap items-center gap-1.5 text-[13px]">
+                        <SourceBadge source={food.source} estimated={food.estimated} />
+                        {food.brand && <span className="truncate">{food.brand}</span>}
                         <EstimatedMark show={food.estimated} />
                       </span>
-                      <span className="text-faint nums block text-[11px]">
+                      <span className="text-faint nums mt-0.5 block text-[11px]">
                         {Math.round(food.kcal100g)} kcal/100g · {food.entries}{' '}
-                        {food.entries === 1 ? 'entry' : 'entries'}
+                        {food.entries === 1 ? 'log' : 'logs'}
                       </span>
                     </span>
                     {armed ? (
@@ -109,11 +107,3 @@ export function DuplicatesCard() {
     </Disclosure>
   );
 }
-
-const SOURCE_LABELS: Record<FoodSource, string> = {
-  custom: 'Added by you',
-  usda: 'USDA',
-  fatsecret: 'FatSecret',
-  off: 'Open Food Facts',
-};
-const sourceLabel = (source: FoodSource) => SOURCE_LABELS[source];

@@ -43,8 +43,8 @@ export function GuidedCropEditor({
     setOffsetY(0);
     setRotation(0);
     setError(null);
-    // Scroll cropper into view so it never opens off-screen when triggered from lower tiles.
-    containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    // Scroll cropper into view above the fixed tab bar so Cancel/Save are visible.
+    containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [src]);
 
   const clampZoom = (z: number) => Math.max(0.5, Math.min(4, z));
@@ -164,7 +164,7 @@ export function GuidedCropEditor({
   return (
     <div
       ref={containerRef}
-      className="border-accent/40 bg-surface space-y-3 rounded-2xl border p-3"
+      className="border-accent/40 bg-surface scroll-mb-28 space-y-3 rounded-2xl border p-3"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -199,7 +199,7 @@ export function GuidedCropEditor({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
-        className="border-line relative mx-auto aspect-square w-full max-w-[260px] touch-none overflow-hidden rounded-2xl border bg-[#FAF8F5] select-none"
+        className="border-line relative mx-auto aspect-square w-full max-w-[210px] touch-none overflow-hidden rounded-2xl border bg-[#FAF8F5] select-none sm:max-w-[260px]"
       >
         <img
           src={src}

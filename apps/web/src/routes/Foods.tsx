@@ -12,6 +12,7 @@ import { DuplicatesCard } from '../components/DuplicatesCard.tsx';
 import { AvoidAllergenBadge } from '../components/FoodAttributes.tsx';
 import { FoodCurationEditor } from '../components/FoodCurationEditor.tsx';
 import { FoodIcon } from '../components/FoodIcon.tsx';
+import { SourceBadge } from '../components/SourceBadge.tsx';
 import { SourceCredit } from '../components/SourceCredit.tsx';
 import { FoodName, ROW } from '../components/FoodRow.tsx';
 import { Sheet } from '../components/Sheet.tsx';
@@ -21,7 +22,7 @@ import { keys, useProfile } from '../lib/queries.ts';
 
 const isShared = (f: MyFoodResponse) => f.source !== 'custom';
 
-type Filter = 'all' | 'shared' | 'estimated' | 'unused' | 'hidden';
+type Filter = 'all' | 'shared' | 'estimated' | 'unused';
 
 const FILTERS: { key: Filter; label: string; keep: (f: MyFoodResponse) => boolean }[] =
   [
@@ -34,10 +35,8 @@ const FILTERS: { key: Filter; label: string; keep: (f: MyFoodResponse) => boolea
       label: 'Unused',
       keep: (f) => !f.hidden && !isShared(f) && f.entries === 0,
     },
-    // From USDA, FatSecret or Open Food Facts: can be hidden or merged, not changed in place.
+    // From USDA, FatSecret or Open Food Facts: can be customized, merged, or removed.
     { key: 'shared', label: 'Public', keep: (f) => !f.hidden && isShared(f) },
-    // Put away: kept for the days that point at them, out of every picker.
-    { key: 'hidden', label: 'Hidden', keep: (f) => f.hidden },
   ];
 
 /** Logged this often, a guessed food is worth weighing or scanning. */
@@ -140,6 +139,7 @@ export function Foods() {
   /** Select mode: null when off, else the foods ticked so far. */
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const [merging, setMerging] = useState(false);
+  const [showRemoved, setShowRemoved] = useState(false);
   const [curatingFood, setCuratingFood] = useState<MyFoodResponse | null>(null);
   const curationDirtyRef = useRef(false);
   const [visibleCount, setVisibleCount] = useState(100);
@@ -247,11 +247,13 @@ export function Foods() {
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of foods) {
+      if (f.hidden) continue;
       for (const cat of f.attributes?.categories ?? []) {
         counts.set(cat, (counts.get(cat) ?? 0) + 1);
       }
     }
     return [...counts.entries()]
+      .filter(([, count]) => count >= 2)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([c]) => c);
   }, [foods]);
@@ -270,6 +272,11 @@ export function Foods() {
     [foods, keep, words, categoryFilter, order],
   );
   const picked = foods.filter((f) => selected?.has(f.id));
+  const hiddenFoods = useMemo(
+    () => foods.filter((f) => f.hidden).sort(byName),
+    [foods],
+  );
+  const restoreFood = useBulk((msg) => setNotice(msg));
 
   return (
     <>
@@ -286,7 +293,7 @@ export function Foods() {
       </div>
       <p className="text-muted mb-4 text-[13px]">
         Tap one of yours to edit it. Public foods (FatSecret, USDA, Open Food Facts) can
-        be hidden or merged.
+        be customized, merged, or removed.
       </p>
 
       <DuplicatesCard />
@@ -559,6 +566,17 @@ export function Foods() {
               <SourceCredit source="fatsecret" />
             </div>
           )}
+          {hiddenFoods.length > 0 && (
+            <div className="pt-4 text-center">
+              <button
+                type="button"
+                onClick={() => setShowRemoved(true)}
+                className="text-faint active:text-muted text-[12px] underline underline-offset-4"
+              >
+                Restore removed foods ({hiddenFoods.length})
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -568,11 +586,10 @@ export function Foods() {
           <BottomBar>
             <SelectionBar
               picked={picked}
-              hiddenView={active.key === 'hidden'}
               onCancel={() => setSelected(null)}
               onMerge={() => setMerging(true)}
               onPolish={
-                picked.length === 1 && active.key !== 'hidden'
+                picked.length === 1
                   ? () => {
                       const target = picked[0]!;
                       setSelected(null);
@@ -587,6 +604,46 @@ export function Foods() {
             />
           </BottomBar>
         </>
+      )}
+
+      {showRemoved && (
+        <Sheet title="Removed foods" onClose={() => setShowRemoved(false)}>
+          <div className="space-y-3">
+            <p className="text-muted text-[13px]">
+              Previously removed foods are kept out of your lists and search while preserving past
+              log history.
+            </p>
+            {hiddenFoods.length === 0 ? (
+              <p className="text-faint py-4 text-center text-[13px]">No removed foods.</p>
+            ) : (
+              <ul className="divide-line max-h-[55dvh] divide-y overflow-y-auto">
+                {hiddenFoods.map((f) => (
+                  <li key={f.id} className="flex items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <FoodName name={f.name} brand={f.brand} estimated={f.estimated} />
+                      <span className="text-faint nums flex items-center gap-1.5 text-[11px]">
+                        <SourceBadge source={f.source} estimated={f.estimated} />
+                        <span>
+                          {f.entries === 0
+                            ? 'Never logged'
+                            : `${f.entries} ${f.entries === 1 ? 'log' : 'logs'}`}
+                        </span>
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={restoreFood.isPending}
+                      onClick={() => restoreFood.mutate({ action: 'unhide', ids: [f.id] })}
+                    >
+                      Restore
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Sheet>
       )}
 
       {curatingFood && (
@@ -617,7 +674,7 @@ export function Foods() {
           />
           <div className="border-line mt-4 flex items-center justify-between border-t pt-3">
             <span className="text-faint text-[12px]">
-              Need to hide, merge, or delete this food?
+              Need to merge or remove this food?
             </span>
             <button
               type="button"
@@ -676,17 +733,11 @@ function useBulk(onDone: (message: string) => void) {
         void qc.invalidateQueries({ queryKey: key });
       const n = (k: number) => `${k} ${k === 1 ? 'food' : 'foods'}`;
       const skipped = result.skipped ? ` ${n(result.skipped)} left as they were.` : '';
-      const deleted = result.done - result.hidden;
       onDone(
         {
-          hide: `${n(result.done)} hidden.`,
-          unhide: `${n(result.done)} back in search.`,
-          delete:
-            result.hidden === 0
-              ? `${n(deleted)} deleted.`
-              : deleted === 0
-                ? `${n(result.hidden)} hidden instead.`
-                : `${n(deleted)} deleted, and ${result.hidden} hidden instead.`,
+          hide: `${n(result.done)} removed.`,
+          unhide: `${n(result.done)} restored.`,
+          delete: `${n(result.done)} removed.`,
           merge: `${n(result.done)} merged; ${result.moved} ${
             result.moved === 1 ? 'entry' : 'entries'
           } moved.`,
@@ -705,15 +756,12 @@ function useBulk(onDone: (message: string) => void) {
  */
 function SelectionBar({
   picked,
-  hiddenView,
   onCancel,
   onMerge,
   onPolish,
   onDone,
 }: {
   picked: MyFoodResponse[];
-  /** On the Hidden list, bringing them back takes the place of hiding. */
-  hiddenView: boolean;
   onCancel: () => void;
   onMerge: () => void;
   onPolish?: (() => void) | undefined;
@@ -722,8 +770,7 @@ function SelectionBar({
   const bulk = useBulk(onDone);
   const [arming, setArming] = useState(false);
   const ids = picked.map((f) => f.id);
-  const shared = picked.filter(isShared).length;
-  const logged = picked.filter((f) => !isShared(f) && f.entries > 0).length;
+  const keptForHistory = picked.filter((f) => isShared(f) || f.entries > 0).length;
   const none = picked.length === 0 || bulk.isPending;
   const remove = (
     <Button
@@ -755,26 +802,14 @@ function SelectionBar({
       {bulk.error instanceof ApiError && <ErrorNote>{bulk.error.message}</ErrorNote>}
       {arming ? (
         <div className="space-y-2">
-          {shared > 0 && (
-            <p className="text-muted text-[13px]">
-              Public foods are hidden for you instead. You can bring them back under
-              Hidden.
-            </p>
-          )}
-          {logged > 0 && (
-            <p className="text-muted text-[13px]">
-              {logged === picked.length
-                ? logged === 1
-                  ? "It's on past days, so it will be hidden instead: gone from your lists, kept on those days."
-                  : "They're all on past days, so they will be hidden instead: gone from your lists, kept on those days."
-                : `${logged} of them ${logged === 1 ? 'is' : 'are'} on past days, so ${
-                    logged === 1 ? 'it' : 'those'
-                  } will be hidden instead: gone from your lists, kept on those days.`}
-            </p>
-          )}
+          <p className="text-muted text-[13px]">
+            {keptForHistory > 0
+              ? 'Removed from your foods, search, and usuals. Past days that logged it keep their history.'
+              : 'Permanently delete this food?'}
+          </p>
           <div className="flex gap-2">
             <Button variant="ghost" className="flex-1" onClick={() => setArming(false)}>
-              Keep them
+              Keep
             </Button>
             <Button
               variant="danger"
@@ -786,17 +821,6 @@ function SelectionBar({
             </Button>
           </div>
         </div>
-      ) : hiddenView ? (
-        <div className="flex gap-2">
-          <Button
-            className="flex-1"
-            disabled={none}
-            onClick={() => bulk.mutate({ action: 'unhide', ids })}
-          >
-            Show again
-          </Button>
-          {remove}
-        </div>
       ) : (
         <div className="flex gap-2">
           {onPolish && (
@@ -806,14 +830,6 @@ function SelectionBar({
           )}
           <Button className="flex-1" disabled={none} onClick={onMerge}>
             Merge…
-          </Button>
-          <Button
-            variant="ghost"
-            className="flex-1"
-            disabled={none}
-            onClick={() => bulk.mutate({ action: 'hide', ids })}
-          >
-            Hide
           </Button>
           {remove}
         </div>
@@ -849,6 +865,10 @@ function MergeSheet({
     queryFn: () => api.searchFoods(q, 'local'),
     enabled: q.length >= 2,
   });
+  const candidateById = useMemo(
+    () => new Map(candidates.map((c) => [c.id, c])),
+    [candidates],
+  );
   const words = searchWords(q);
   const list: FoodResponse[] =
     q.length >= 2
@@ -907,13 +927,36 @@ function MergeSheet({
           />
           {q.length >= 2 && search.isPending && <Spinner />}
           <ul className="divide-line max-h-[50dvh] divide-y overflow-y-auto">
-            {list.map((f) => (
-              <li key={f.id}>
-                <button type="button" onClick={() => setTarget(f)} className={ROW}>
-                  <FoodName name={f.name} brand={f.brand} estimated={f.estimated} />
-                </button>
-              </li>
-            ))}
+            {list.map((f) => {
+              const meta = candidateById.get(f.id);
+              const logCount = meta?.entries ?? null;
+              const lastLogged = meta?.lastLoggedOn ?? null;
+              return (
+                <li key={f.id}>
+                  <button
+                    type="button"
+                    onClick={() => setTarget(f)}
+                    className={`${ROW} flex-col !items-start gap-1 py-2.5`}
+                  >
+                    <FoodName name={f.name} brand={f.brand} estimated={f.estimated} />
+                    <span className="text-faint nums flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <SourceBadge
+                        source={f.source}
+                        estimated={f.estimated}
+                        oneOff={f.oneOff}
+                      />
+                      <span>{Math.round(f.kcal100g)} kcal/100g</span>
+                      {logCount !== null && (
+                        <span>
+                          · {logCount === 0 ? 'Never logged' : `${logCount} ${logCount === 1 ? 'log' : 'logs'}`}
+                        </span>
+                      )}
+                      {lastLogged && <span>· last {lastLogged}</span>}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
           {list.length === 0 && !(q.length >= 2 && search.isPending) && (
             <p className="text-faint py-4 text-center text-[13px]">Nothing found.</p>

@@ -716,8 +716,11 @@ function OpsStatusCard() {
     d &&
       (!d.dbOk ||
         d.fatsecret.ipBlocked ||
-        (d.lastBackup && d.lastBackup.ageHours > 36) ||
-        (d.listenerHeartbeat && (d.listenerHeartbeat.ageMinutes > 15 || d.listenerHeartbeat.status !== 'ok')) ||
+        !d.lastBackup ||
+        d.lastBackup.ageHours > 36 ||
+        !d.listenerHeartbeat ||
+        d.listenerHeartbeat.ageMinutes > 15 ||
+        d.listenerHeartbeat.status !== 'ok' ||
         (d.diskFreeGb !== null && d.diskFreeGb < 10)),
   );
 
@@ -787,7 +790,7 @@ function OpsStatusCard() {
                   d.listenerHeartbeat.ageMinutes <= 15 &&
                   d.listenerHeartbeat.status === 'ok'
                     ? 'text-accent'
-                    : 'text-muted'
+                    : 'text-amber-600 dark:text-amber-300 font-medium'
                 }`}
               >
                 {d.listenerHeartbeat

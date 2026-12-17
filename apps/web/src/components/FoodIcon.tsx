@@ -191,7 +191,7 @@ export function FoodIcon({
   attributes?: FoodAttributes | null | undefined;
   name: string;
   brand?: string | null;
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xxs' | 'xs' | 'sm' | 'md' | 'lg';
   cacheBust?: string | number;
 }) {
   const [failedUploaded, setFailedUploaded] = useState(false);
@@ -203,8 +203,10 @@ export function FoodIcon({
   }, [foodId, iconOverride, hasPhoto, photoVersion, cacheBust]);
 
   const dim =
-    size === 'xs'
-      ? 'size-12 rounded-[10px]' // 48x48 Today meal cards
+    size === 'xxs'
+      ? 'size-9 rounded-[8px]' // 36x36 compact planned meal cards
+      : size === 'xs'
+        ? 'size-12 rounded-[10px]' // 48x48 Today meal cards
       : size === 'sm'
         ? 'size-14 rounded-[12px]' // 56x56 Add/recents/search/Foods
         : size === 'md'

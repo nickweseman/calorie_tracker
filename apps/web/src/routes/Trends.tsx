@@ -6,6 +6,7 @@ import {
   formatProgressSummary,
   kgToLb,
   NUTRIENTS,
+  projectWeight,
   rankBestWorstDays,
   round,
   type DaySummaryResponse,
@@ -13,7 +14,7 @@ import {
   type RankedDay,
 } from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Area,
@@ -57,15 +58,105 @@ const PRESETS = [
 type MacroView = 'all' | 'fatG' | 'netCarbsG' | 'proteinG' | 'fiberG';
 type ReportPeriod = 'daily' | 'weekly' | 'monthly';
 
+const TRENDS_DAYS_KEY = 'bt.trends.days';
+const TRENDS_FROM_KEY = 'bt.trends.customFrom';
+const TRENDS_TO_KEY = 'bt.trends.customTo';
+
+function loadTrendsDays(): number | 'custom' {
+  try {
+    const raw = sessionStorage.getItem(TRENDS_DAYS_KEY);
+    if (raw === 'custom') return 'custom';
+    const n = Number(raw);
+    if (PRESETS.some((p) => p.days === n)) return n;
+  } catch {
+    // ignore storage errors
+  }
+  return 30;
+}
+
+function loadTrendsDate(key: string, fallback: string): string {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function copyTextFallback(text: string): boolean {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
 export function Trends() {
   const navigate = useNavigate();
   const today = useToday();
-  const [days, setDays] = useState<number | 'custom'>(30);
-  const [customFrom, setCustomFrom] = useState(addDays(today, -30));
-  const [customTo, setCustomTo] = useState(today);
+  const [days, setDaysState] = useState<number | 'custom'>(loadTrendsDays);
+  const [customFrom, setCustomFromState] = useState(() =>
+    loadTrendsDate(TRENDS_FROM_KEY, addDays(today, -30)),
+  );
+  const [customTo, setCustomToState] = useState(() =>
+    loadTrendsDate(TRENDS_TO_KEY, today),
+  );
   const [macroView, setMacroView] = useState<MacroView>('all');
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('weekly');
   const [shareNote, setShareNote] = useState<string | null>(null);
+
+  const setDays = (next: number | 'custom') => {
+    setDaysState(next);
+    try {
+      sessionStorage.setItem(TRENDS_DAYS_KEY, String(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const setCustomFrom = (next: string) => {
+    setCustomFromState(next);
+    try {
+      sessionStorage.setItem(TRENDS_FROM_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const setCustomTo = (next: string) => {
+    setCustomToState(next);
+    try {
+      sessionStorage.setItem(TRENDS_TO_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Dismiss any active Recharts tooltip when the user scrolls so tooltips never
+  // stick over cards during scrolling.
+  useEffect(() => {
+    const dismissTooltips = () => {
+      document.querySelectorAll('.recharts-wrapper').forEach((el) => {
+        el.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+      });
+    };
+    window.addEventListener('scroll', dismissTooltips, { passive: true });
+    window.addEventListener('touchmove', dismissTooltips, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', dismissTooltips);
+      window.removeEventListener('touchmove', dismissTooltips);
+    };
+  }, []);
 
   const from = days === 'custom' ? customFrom : addDays(today, -(days - 1));
   const to = days === 'custom' ? customTo : today;
@@ -156,14 +247,20 @@ export function Trends() {
     } catch {
       // Fall back to clipboard if user cancels or share fails.
     }
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
-      setShareNote('Copied progress summary');
-      window.setTimeout(() => setShareNote(null), 2500);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
     } catch {
-      setShareNote('Could not copy summary');
-      window.setTimeout(() => setShareNote(null), 2500);
+      copied = false;
     }
+    if (!copied) {
+      copied = copyTextFallback(text);
+    }
+    setShareNote(copied ? 'Copied progress summary' : 'Could not copy summary');
+    window.setTimeout(() => setShareNote(null), 2500);
   };
 
   return (
@@ -325,23 +422,24 @@ export function Trends() {
                     const wSlice = (weights.data ?? []).filter(
                       (w) => w.measuredOn >= from && w.measuredOn <= effectiveTo,
                     );
-                    if (wSlice.length < 2 || stats.logged === 0) return null;
+                    if (wSlice.length < 4 || stats.logged === 0) return null;
                     const firstW = wSlice[0]!;
                     const lastW = wSlice.at(-1)!;
-                    const spanDays = Math.max(
-                      1,
-                      Math.round(
-                        (new Date(`${lastW.measuredOn}T00:00:00Z`).getTime() -
-                          new Date(`${firstW.measuredOn}T00:00:00Z`).getTime()) /
-                          86_400_000,
-                      ),
+                    const spanDays = Math.round(
+                      (new Date(`${lastW.measuredOn}T00:00:00Z`).getTime() -
+                        new Date(`${firstW.measuredOn}T00:00:00Z`).getTime()) /
+                        86_400_000,
                     );
-                    if (spanDays < 4) return null;
-                    const lbPerWk = ((lastW.weightLb - firstW.weightLb) / spanDays) * 7;
+                    // Require at least 14 days so short-term water swings never
+                    // produce noisy/contradictory weekly rates vs the 30-day trend.
+                    if (spanDays < 14) return null;
+                    const proj = projectWeight(wSlice, firstW.weightKg, effectiveTo);
+                    if (proj.status === 'insufficient') return null;
+                    const lbPerWk = kgToLb(proj.kgPerWeek);
                     const impliedDelta = Math.round((lbPerWk * 3500) / 7);
                     return (
                       <p className="text-muted figure mt-1 text-[11px]">
-                        {from}–{effectiveTo}: {lbPerWk >= 0 ? '+' : ''}
+                        Weight trend ({spanDays}d): {lbPerWk >= 0 ? '+' : ''}
                         {round(lbPerWk, 2)} lb/wk · implied{' '}
                         {impliedDelta >= 0 ? `+${impliedDelta}` : impliedDelta} kcal/day
                       </p>
@@ -741,6 +839,7 @@ const axis = {
 } as const;
 
 const tooltip = {
+  wrapperStyle: { pointerEvents: 'none', zIndex: 10 },
   contentStyle: {
     background: 'var(--color-raised)',
     border: '1px solid var(--color-line)',

@@ -1,12 +1,15 @@
 import {
   addDays,
   adjustedKcalPer100g,
+  matchServingPortion,
   netCarbsPer100g,
   originLabel,
+  parseStrictNumber,
   round,
   toDateKey,
   type EntryStatus,
   type LogEntryResponse,
+  type ServingPortionSelection,
 } from '@eats/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -14,6 +17,7 @@ import { Sheet } from './Sheet.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
 import { FoodCurationEditor } from './FoodCurationEditor.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
+import { ServingChips } from './ServingChips.tsx';
 import { SourceBadge } from './SourceBadge.tsx';
 import { SourceCredit } from './SourceCredit.tsx';
 import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Toggle } from './ui.tsx';
@@ -45,12 +49,17 @@ export function EntrySheet({
   const [grams, setGrams] = useState(
     String(byServing ? round(entry.grams / 100, 2) : round(entry.grams)),
   );
+  const [portion, setPortion] = useState<ServingPortionSelection | null>(null);
+  const portionInitRef = useRef(false);
+  const userEditedGramsRef = useRef(false);
   const [guessed, setGuessed] = useState(entry.gramsEstimated);
   // Start paused when editing an existing entry so a bowl already on the scale
   // never silently overwrites a saved weight; tapping "Use scale" enables live sync.
   const [scaleSynced, setScaleSynced] = useState(false);
   const changeGrams = (next: string, fromScale = false) => {
     if (!fromScale) setScaleSynced(false);
+    userEditedGramsRef.current = true;
+    setPortion(null);
     setGrams(next);
     setGuessed(false);
   };
@@ -117,6 +126,13 @@ export function EntrySheet({
           : round(freshEntry.grams),
       ),
     );
+    userEditedGramsRef.current = false;
+    portionInitRef.current = true;
+    setPortion(
+      freshEntry.food.gramsUnknown || !food.data
+        ? null
+        : matchServingPortion(freshEntry.grams, food.data.servings),
+    );
     setGuessed(freshEntry.gramsEstimated);
     setSlotId(freshEntry.slotId);
     setStatus(freshEntry.status);
@@ -140,8 +156,18 @@ export function EntrySheet({
     queryFn: () => api.food(entry.food.id),
   });
 
-  const typedValue = Number.parseFloat(grams.replace(',', '.'));
-  const valid = Number.isFinite(typedValue) && typedValue > 0;
+  useEffect(() => {
+    if (byServing || portionInitRef.current || userEditedGramsRef.current || !food.data) {
+      return;
+    }
+    portionInitRef.current = true;
+    setPortion(matchServingPortion(entry.grams, food.data.servings));
+  }, [byServing, entry.grams, food.data]);
+
+  const typedValue = parseStrictNumber(grams);
+  const counted = parseStrictNumber(portion?.count ?? '');
+  const portionInvalid = portion !== null && !(counted > 0);
+  const valid = Number.isFinite(typedValue) && typedValue > 0 && !portionInvalid;
   const value = valid ? (byServing ? typedValue * 100 : typedValue) : 0;
   const factor = value / 100;
   const moved = loggedOn !== entry.loggedOn;
@@ -237,20 +263,20 @@ export function EntrySheet({
     >
       <div className="space-y-4">
         {discardWarn && (
-          <div className="border-amber-500/40 bg-amber-500/10 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
-            <span className="text-ink">Discard unsaved changes?</span>
+          <div className="border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+            <span className="text-ink font-medium">Discard unsaved changes?</span>
             <div className="flex shrink-0 gap-2">
               <button
                 type="button"
                 onClick={() => setDiscardWarn(false)}
-                className="text-muted px-2 py-1 font-medium"
+                className="border-line bg-surface text-muted active:text-ink min-h-9 rounded-lg border px-3 font-medium"
               >
                 Keep editing
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="text-danger px-2 py-1 font-semibold"
+                className="bg-danger/15 text-danger min-h-9 rounded-lg px-3 font-semibold"
               >
                 Discard
               </button>
@@ -357,18 +383,17 @@ export function EntrySheet({
         )}
 
         {!byServing && (food.data?.servings.length ?? 0) > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {food.data?.servings.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => changeGrams(String(s.grams))}
-                className="border-line text-muted active:bg-surface rounded-full border px-3 py-1.5 text-[13px]"
-              >
-                {s.label} · {round(s.grams)} g
-              </button>
-            ))}
-          </div>
+          <ServingChips
+            servings={food.data?.servings ?? []}
+            portion={portion}
+            onSelect={(next, nextGrams) => {
+              setScaleSynced(false);
+              userEditedGramsRef.current = true;
+              setPortion(next);
+              setGuessed(false);
+              if (nextGrams !== null) setGrams(String(nextGrams));
+            }}
+          />
         )}
 
         <Toggle
@@ -399,20 +424,23 @@ export function EntrySheet({
           </div>
         </fieldset>
 
-        <div className="grid grid-cols-[1fr_auto] gap-3">
-          <Field
-            label="Date"
-            type="date"
-            value={loggedOn}
-            onChange={(e) => setLoggedOn(e.target.value || entry.loggedOn)}
-          />
-          <Field
-            label="Time"
-            type="time"
-            value={time}
-            onChange={(e) => setTime(e.target.value)}
-            className="w-28"
-          />
+        <div className="grid grid-cols-2 gap-3">
+          <div className="min-w-0">
+            <Field
+              label="Date"
+              type="date"
+              value={loggedOn}
+              onChange={(e) => setLoggedOn(e.target.value || entry.loggedOn)}
+            />
+          </div>
+          <div className="min-w-0">
+            <Field
+              label="Time"
+              type="time"
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
+            />
+          </div>
           <div className="col-span-2 -mt-1 flex flex-wrap gap-2">
             {[
               ['Yesterday', addDays(toDateKey(), -1)],

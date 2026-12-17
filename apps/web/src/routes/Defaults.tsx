@@ -140,7 +140,7 @@ export function Defaults() {
         </div>
         <button
           type="button"
-          onClick={() => navigate('/')}
+          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/favorites'))}
           className="border-line text-muted min-h-8 shrink-0 rounded-full border px-3 text-[12px]"
         >
           Back

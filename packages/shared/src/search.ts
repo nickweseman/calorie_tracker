@@ -83,6 +83,7 @@ export function dedupeCandidates<
 >(input: {
   local: readonly {
     name: string;
+    originalName?: string | null | undefined;
     brand: string | null;
     source: string;
     sourceId: string | null;
@@ -98,7 +99,11 @@ export function dedupeCandidates<
     input.local.flatMap((f) => (f.sourceId ? [`${f.source}:${f.sourceId}`] : [])),
   );
   for (const r of input.hidden?.refs ?? []) held.add(r);
-  const names = new Set(input.local.map((f) => sameFoodKey(f.name, f.brand)));
+  const names = new Set<string>();
+  for (const f of input.local) {
+    names.add(sameFoodKey(f.name, f.brand));
+    if (f.originalName) names.add(sameFoodKey(f.originalName, f.brand));
+  }
   const barcodes = new Set(
     input.local.flatMap((f) => (f.barcode ? [barcodeKey(f.barcode)] : [])),
   );

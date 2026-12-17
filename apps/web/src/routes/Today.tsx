@@ -138,10 +138,12 @@ export function Today() {
           replacedDefaultSlotId: res.replacedDefault ? vars.slotId : undefined,
         });
         showNotice(
-          `Copied ${res.copied} ${res.copied === 1 ? 'item' : 'items'} from yesterday’s ${slotName}`,
+          `Copied ${res.copied} ${res.copied === 1 ? 'item' : 'items'} from ${date === today ? "yesterday's" : "previous day's"} ${slotName}`,
         );
       } else {
-        showNotice(`Nothing in yesterday’s ${slotName} to copy`);
+        showNotice(
+          `Nothing in ${date === today ? "yesterday's" : "previous day's"} ${slotName} to copy`,
+        );
       }
     },
   });
@@ -589,6 +591,7 @@ export function Today() {
 
                         <SlotOverflowMenu
                           slot={slot}
+                          prevDayLabel={date === today ? "yesterday's" : "previous day's"}
                           open={openMenuSlot === slot.id}
                           onToggle={() =>
                             setOpenMenuSlot((prev) => (prev === slot.id ? null : slot.id))
@@ -747,12 +750,12 @@ export function Today() {
           >
             <div className="space-y-1">
               <h2 className="text-ink text-base font-semibold">
-                Repeat yesterday’s {confirmRepeatSlot.name}?
+                Repeat {date === today ? "yesterday's" : "previous day's"} {confirmRepeatSlot.name}?
               </h2>
               <p className="text-muted text-[13px]">
                 {confirmRepeatSlot.defaultState === 'active'
-                  ? `${confirmRepeatSlot.name} already has your default meal active today. Replace today’s default or add alongside?`
-                  : `${confirmRepeatSlot.name} already has ${confirmRepeatSlot.entries.length} ${confirmRepeatSlot.entries.length === 1 ? 'item' : 'items'} today.`}
+                  ? `${confirmRepeatSlot.name} already has your default meal active ${date === today ? 'today' : 'on this day'}. Replace the default or add alongside?`
+                  : `${confirmRepeatSlot.name} already has ${confirmRepeatSlot.entries.length} ${confirmRepeatSlot.entries.length === 1 ? 'item' : 'items'} ${date === today ? 'today' : 'on this day'}.`}
               </p>
             </div>
             <div className="flex flex-col gap-2">
@@ -912,6 +915,7 @@ export function Today() {
 
 function SlotOverflowMenu({
   slot,
+  prevDayLabel,
   open,
   onToggle,
   onClose,
@@ -924,6 +928,7 @@ function SlotOverflowMenu({
   onRepeatYesterday,
 }: {
   slot: DaySlotResponse;
+  prevDayLabel: string;
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
@@ -953,7 +958,7 @@ function SlotOverflowMenu({
   }, [open, onClose]);
 
   const items: { label: string; onClick: () => void }[] = [
-    { label: `Repeat yesterday’s ${slot.name}`, onClick: onRepeatYesterday },
+    { label: `Repeat ${prevDayLabel} ${slot.name}`, onClick: onRepeatYesterday },
   ];
   if (slot.entries.length > 0) {
     items.push({ label: 'Save as favorite meal…', onClick: onSaveFavorite });
@@ -1045,10 +1050,12 @@ function EntryTile({
           type="button"
           {...dragProps}
           onClick={onOpen}
-          className="press active:bg-raised flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-2 text-left select-none"
+          className={`press active:bg-raised flex min-w-0 flex-1 items-center rounded-xl py-2 text-left select-none ${
+            isPlanned ? 'gap-1.5 px-1.5' : 'gap-2 px-2'
+          }`}
         >
           <FoodIcon
-            size="xs"
+            size={isPlanned ? 'xxs' : 'xs'}
             foodId={entry.food.id}
             hasPhoto={entry.food.hasPhoto}
             hasManualPhoto={entry.food.hasManualPhoto}
@@ -1060,29 +1067,31 @@ function EntryTile({
             brand={entry.food.brand}
           />
           <span className="flex min-w-0 flex-1 flex-col justify-between gap-1">
-            <span className="flex items-center gap-1">
-              <span className="text-ink truncate text-[13px] leading-snug">
+            <span className="flex items-start gap-1">
+              <span className="text-ink line-clamp-2 text-[13px] leading-snug">
                 {entry.food.name}
               </span>
               {entry.note && (
                 <NoteIcon
                   title={entry.note}
-                  className="text-faint size-3 shrink-0"
+                  className="text-faint mt-0.5 size-3 shrink-0"
                 />
               )}
             </span>
             <span className="flex items-center gap-1.5 text-[11px]">
-              <span className="text-faint nums mr-auto flex min-w-0 items-center gap-1 truncate">
-                <AboutMark show={entry.gramsEstimated} />
-                {formatAmount(entry.grams, entry.food.gramsUnknown)}
-                {(entry.food.estimated || entry.food.oneOff) && (
-                  <SourceBadge
-                    source={entry.food.source}
-                    estimated={entry.food.estimated}
-                    oneOff={entry.food.oneOff}
-                  />
-                )}
-              </span>
+              {!isPlanned && (
+                <span className="text-faint nums mr-auto flex min-w-0 items-center gap-1 truncate">
+                  <AboutMark show={entry.gramsEstimated} />
+                  {formatAmount(entry.grams, entry.food.gramsUnknown)}
+                  {(entry.food.estimated || entry.food.oneOff) && (
+                    <SourceBadge
+                      source={entry.food.source}
+                      estimated={entry.food.estimated}
+                      oneOff={entry.food.oneOff}
+                    />
+                  )}
+                </span>
+              )}
               <BalanceDot entry={entry} />
               <span
                 className="figure shrink-0 text-[12px]"
@@ -1116,7 +1125,7 @@ function EntryTile({
               e.stopPropagation();
               onMarkEaten();
             }}
-            className="press border-accent/25 text-accent active:bg-accent-soft grid w-9 shrink-0 place-items-center rounded-r-xl border-l border-dashed"
+            className="press border-accent/25 text-accent active:bg-accent-soft grid w-8 shrink-0 place-items-center rounded-r-xl border-l border-dashed"
           >
             <CheckIcon className="size-4" />
           </button>
