@@ -11,6 +11,13 @@ import { num } from './external.ts';
 import { foodSources, searchLocal } from './foods.ts';
 import { extractJsonObject, type LabelProvider } from './label.ts';
 import { openExternal, searchExternal, type SourceClients } from './sources.ts';
+import {
+  createVisionClient,
+  VisionEmptyError,
+  VisionUnavailableError,
+  type VisionClientOptions,
+  type VisionTarget,
+} from './vision.ts';
 
 /**
  * Vision-API whole-meal photo scanner: sends a meal photo (plus optional user
@@ -35,6 +42,7 @@ export interface RawMealPhotoItem {
 }
 
 export interface ParsedMealPhoto {
+  provider?: LabelProvider;
   summary: string | null;
   items: RawMealPhotoItem[];
   warnings: string[];
@@ -173,160 +181,53 @@ export function parseMealPhotoResult(raw: unknown): ParsedMealPhoto {
   };
 }
 
-export interface MealPhotoReaderOptions {
-  geminiApiKey?: string | undefined;
-  geminiModel?: string | undefined;
-  anthropicApiKey?: string | undefined;
-  anthropicModel?: string | undefined;
-  timeoutMs?: number;
-  fetchImpl?: typeof fetch;
-}
+export type MealPhotoReaderOptions = VisionClientOptions;
 
 export interface MealPhotoReader {
   readonly provider: LabelProvider;
-  analyzeMeal(imageBase64: string, mimeType: string, hint?: string): Promise<ParsedMealPhoto>;
+  readonly targets: readonly VisionTarget[];
+  analyzeMeal(
+    imageBase64: string,
+    mimeType: string,
+    hint?: string,
+    log?: FastifyBaseLogger,
+  ): Promise<ParsedMealPhoto>;
 }
-
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
-
-const bareBase64 = (s: string): string => {
-  const idx = s.indexOf(',');
-  return s.startsWith('data:') && idx !== -1 ? s.slice(idx + 1) : s;
-};
 
 /**
  * Create a whole-meal vision scanner from whichever API key is set in `.env`.
- * Prefers Gemini when both are present (free tier); returns null when neither
- * key is set.
+ * Tries configured Gemini models in order (1st -> 2nd -> 3rd, 10 s timeout each),
+ * falling back to Anthropic if also configured. Returns null when neither key is set.
  */
 export function createMealPhotoReader(opts: MealPhotoReaderOptions): MealPhotoReader | null {
-  const { timeoutMs = 30_000, fetchImpl = fetch } = opts;
+  const client = createVisionClient(opts);
+  if (!client) return null;
 
-  if (opts.geminiApiKey) {
-    const apiKey = opts.geminiApiKey;
-    const model = opts.geminiModel ?? 'gemini-3.5-flash';
-    return {
-      provider: 'gemini',
-      async analyzeMeal(imageBase64, mimeType, hint) {
-        let res: Response;
-        try {
-          res = await fetchImpl(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`, {
-            method: 'POST',
-            signal: AbortSignal.timeout(timeoutMs),
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { text: buildMealPrompt(hint) },
-                    {
-                      inline_data: {
-                        mime_type: mimeType,
-                        data: bareBase64(imageBase64),
-                      },
-                    },
-                  ],
-                },
-              ],
-              generationConfig: {
-                responseMimeType: 'application/json',
-                temperature: 0.1,
-              },
-            }),
-          });
-        } catch (cause) {
-          throw new MealPhotoUnavailableError('Gemini is not responding.', { cause });
+  return {
+    provider: client.provider,
+    targets: client.targets,
+    async analyzeMeal(imageBase64, mimeType, hint, log) {
+      try {
+        const res = await client.completeImage({
+          prompt: buildMealPrompt(hint),
+          imageBase64,
+          mimeType,
+          temperature: 0.1,
+          maxTokens: 2048,
+          log,
+        });
+        return { provider: res.provider, ...parseMealPhotoResult(extractJsonObject(res.text)) };
+      } catch (err) {
+        if (err instanceof VisionUnavailableError) {
+          throw new MealPhotoUnavailableError(err.message, { cause: err });
         }
-
-        if (!res.ok) {
-          throw new MealPhotoUnavailableError(`Gemini returned ${res.status}.`);
+        if (err instanceof VisionEmptyError) {
+          throw new MealPhotoReadError(err.message, { cause: err });
         }
-
-        const body = (await res.json().catch(() => null)) as {
-          candidates?: { content?: { parts?: { text?: string }[] } }[];
-        } | null;
-        const text =
-          body?.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text ?? '')
-            .join('\n')
-            .trim() ?? '';
-        if (!text) {
-          throw new MealPhotoReadError("Gemini didn't return any text for that photo.");
-        }
-        return parseMealPhotoResult(extractJsonObject(text));
-      },
-    };
-  }
-
-  if (opts.anthropicApiKey) {
-    const apiKey = opts.anthropicApiKey;
-    const model = opts.anthropicModel ?? 'claude-sonnet-4-5';
-    return {
-      provider: 'anthropic',
-      async analyzeMeal(imageBase64, mimeType, hint) {
-        let res: Response;
-        try {
-          res = await fetchImpl(ANTHROPIC_URL, {
-            method: 'POST',
-            signal: AbortSignal.timeout(timeoutMs),
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': apiKey,
-              'anthropic-version': '2023-06-01',
-            },
-            body: JSON.stringify({
-              model,
-              max_tokens: 2048,
-              temperature: 0.1,
-              messages: [
-                {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'image',
-                      source: {
-                        type: 'base64',
-                        media_type: mimeType,
-                        data: bareBase64(imageBase64),
-                      },
-                    },
-                    { type: 'text', text: buildMealPrompt(hint) },
-                  ],
-                },
-              ],
-            }),
-          });
-        } catch (cause) {
-          throw new MealPhotoUnavailableError('Claude is not responding.', { cause });
-        }
-
-        if (!res.ok) {
-          throw new MealPhotoUnavailableError(`Claude returned ${res.status}.`);
-        }
-
-        const body = (await res.json().catch(() => null)) as {
-          content?: { type?: string; text?: string }[];
-        } | null;
-        const text =
-          body?.content
-            ?.filter((b) => b.type === 'text')
-            .map((b) => b.text ?? '')
-            .join('\n')
-            .trim() ?? '';
-        if (!text) {
-          throw new MealPhotoReadError("Claude didn't return any text for that photo.");
-        }
-        return parseMealPhotoResult(extractJsonObject(text));
-      },
-    };
-  }
-
-  return null;
+        throw err;
+      }
+    },
+  };
 }
 
 /**

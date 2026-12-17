@@ -8,7 +8,7 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 (SPEC.md → "Approved decisions"). The work goes in phases (SPEC.md → Phases); do one phase at a time and
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
-## Status (as of 2026-12-16)
+## Status (as of 2026-12-17)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
   home PC + Cloudflare Tunnel. Reasoning: `docs/phase-0-plan.md`. Label reading moved to Phase 3.
 - **Phase 1 (Bluetooth): body scale DONE (range confirmed 2026-12-14); food scale moved to Bluefy Web Bluetooth for Phase 8.**
@@ -398,10 +398,18 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     4. **Add back navigation (`FoodPicker.tsx`):** pushes a synthetic same-URL history entry while `QuantitySheet` is open so browser/iOS Back closes the sheet and keeps `/add` search/recents state intact instead of jumping to the previous tab.
     5. **Duplicates, Merge targets & Foods Delete/Hidden cleanup (`apps/api/src/lib/dedupe.ts`, `packages/shared/src/search.ts`, `DuplicatesCard.tsx`, `Foods.tsx`):** `findDuplicates` groups by effective display name across both custom and used shared foods and merges via `bulkFoods` (`allowShared = true`); `dedupeCandidates` also checks `originalName`; `MergeSheet` rows show `SourceBadge`, `kcal/100g`, log count, and last-logged date; singleton (<2-food) category options are hidden; removed the `Hidden` top filter tab and redundant `Hide` button in favor of plain **Delete** + a quiet **"Restore removed foods"** link at the bottom of Foods.
     6. **Trends, Week, Defaults, Settings & Polish polish (`Trends.tsx`, `WeightCard.tsx`, `Week.tsx`, `Defaults.tsx`, `Settings.tsx`, `GuidedCropEditor.tsx`, `Today.tsx`):** Recharts tooltips dismiss on scroll/touchmove; Weight card labels its slope `30-day trend` and Calories card uses the same regression only for spans ≥ 14 d; Share summary adds a `<textarea>` clipboard fallback; Trends range persists in `sessionStorage` across Best-day navigation; Week macro cards headline `spentSoFar / weeklyTarget` matching `Pace` (+ separate `+planned` line); Yesterday/non-today slot menus say `"Repeat previous day's <Slot>"`; Defaults `Back` returns via `navigate(-1)` (fallback `/favorites`); Settings `OpsStatusCard` flags `Needs attention` when scale listener heartbeat or backup is missing; `GuidedCropEditor` scrolls cleanly above the tab bar.
+- **Post-Phase 15 Vision 3-Model Fallback Chain (2026-12-17): DONE.**
+  - **Current baseline (2026-12-17):** latest migration is `0033_packshot_cache.sql` (next is `0034_...`), **403 tests passing** against `calories_test`, `npm run typecheck` and `npm run build` clean, deployed live on `http://127.0.0.1:3000`.
+  - **Implemented:**
+    1. **Shared vision fallback client (`apps/api/src/lib/vision.ts`):** unified Gemini + Anthropic image-completion helper shared by `label.ts` and `meal-photo.ts`, trying 1st → 2nd → 3rd choice Gemini models (`gemini-3.7-flash` → `gemini-3.5-flash-lite` → `gemini-3-flash-preview`) with a **10 s per-attempt timeout** (`DEFAULT_VISION_TIMEOUT_MS = 10_000`), automatically failing over on timeouts, network errors, `404`, `429`, and `5xx` responses (skipping remaining models for a provider on `401`/`403`, and falling back to Anthropic as a final cross-provider backup when both keys are configured).
+    2. **Env config & logging (`apps/api/src/env.ts`, `.env.example`, `apps/api/src/index.ts`, `apps/api/src/routes/foods.ts`):** updated `GEMINI_MODEL` default to `gemini-3.7-flash`, added optional comma-separated `GEMINI_MODELS` override, logged the active fallback chain at boot, and logged per-attempt model failures and fallback successes via Fastify `req.log`.
+    3. **Tests (`apps/api/test/label.test.ts`, `apps/api/test/mealPhoto.test.ts`):** added 4 unit tests covering 1st → 2nd → 3rd failover on `503`/timeout, cross-provider Gemini → Anthropic fallback, `GEMINI_MODELS` parsing/resolution, and meal-photo fallback.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
-  `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier,
-  `gemini-3.5-flash` on `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this
-  key) are in `.env` and all work (a missing key just disables that feature, logged at startup). The
+  `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier on
+  `generativelanguage.googleapis.com`, defaulting to 3-model chain
+  `gemini-3.7-flash -> gemini-3.5-flash-lite -> gemini-3-flash-preview`, overrideable via `GEMINI_MODELS`,
+  10 s per-attempt timeout; note `gemini-2.5-flash` returns 404 for this key) are in `.env` and all work
+  (a missing key just disables that feature, logged at startup). The
   FatSecret allowlist has the home IP (error 21 "Invalid IP address" means the home IP changed: update it
   in the FatSecret console). **FatSecret covers the chains** (Chick-fil-A, McDonald's, Chipotle, Taco Bell
   found with full labels); some items have no gram weight (see `docs/data-model.md`).
@@ -426,7 +434,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, `BOOT_VERSION`, serves the built web app
     when `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0033_packshot_cache`),
     `lib/` (foods, curation, icons, photoNormalize, safeImageFetch, walmart, packshot-prefetch, log, meals, meal-photo,
-    apple-health, planning, weights, sources, usda, fatsecret, off, label, oauth, tokens, dedupe,
+    apple-health, planning, weights, sources, usda, fatsecret, off, label, vision, oauth, tokens, dedupe,
     client-ip), `cli/reset-password.ts`,
     `routes/` (REST under `/api`, `planning.ts`, `biometrics.ts`, `health-sync.ts`, `export.ts` JSON v5 +
     `/api/export/csv`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
@@ -442,7 +450,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     singleton, `lib/useMealDrag.ts` drag-to-move + long-press-to-remove, `lib/offlineSnapshot.ts`,
     `lib/toastStore.ts`, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites require `TEST_DATABASE_URL` pointing to `calories_test`
-    with strict `_test` suffix guard; 399 tests passing).
+    with strict `_test` suffix guard; 403 tests passing).
 - `scripts/`: PowerShell hosting scripts (`JobObject.ps1`, `start-server.ps1`, `restart-server.ps1`,
   `deploy.ps1`, `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, `restore-db.ps1`,
   `install-tasks.ps1`). Logs go to git-ignored `logs/`; nightly dumps go to git-ignored `backups/`.

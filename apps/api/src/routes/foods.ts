@@ -535,12 +535,13 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         });
       }
       try {
-        return await labelReader.readLabel(req.body.imageBase64, req.body.mimeType);
+        return await labelReader.readLabel(req.body.imageBase64, req.body.mimeType, req.log);
       } catch (err) {
         if (err instanceof LabelReadError) {
           return reply.status(422).send({ error: err.message });
         }
         if (err instanceof LabelUnavailableError) {
+          req.log.warn({ err }, 'Nutrition label scan unavailable');
           return reply.status(503).send({ error: err.message });
         }
         throw err;
@@ -576,6 +577,7 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           req.body.imageBase64,
           req.body.mimeType,
           req.body.hint,
+          req.log,
         );
         const matched = await matchMealPhotoItems(
           db,
@@ -584,12 +586,13 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           { off, usda, fatsecret },
           req.log,
         );
-        return { provider: mealPhotoReader.provider, ...matched };
+        return { provider: parsed.provider ?? mealPhotoReader.provider, ...matched };
       } catch (err) {
         if (err instanceof MealPhotoReadError) {
           return reply.status(422).send({ error: err.message });
         }
         if (err instanceof MealPhotoUnavailableError) {
+          req.log.warn({ err }, 'Meal photo scan unavailable');
           return reply.status(503).send({ error: err.message });
         }
         throw err;

@@ -7,6 +7,7 @@ import {
   LabelUnavailableError,
   parseLabelResult,
 } from '../src/lib/label.ts';
+import { DEFAULT_GEMINI_MODELS, parseModelList, resolveGeminiModels } from '../src/lib/vision.ts';
 
 describe('extractJsonObject', () => {
   it('reads plain JSON and strips markdown fences', () => {
@@ -189,9 +190,111 @@ describe('createLabelReader', () => {
   });
 
   it('throws LabelUnavailableError on non-2xx responses', async () => {
-    const fakeFetch = (async () => new Response('rate limited', { status: 429 })) as typeof fetch;
+    const calledUrls: string[] = [];
+    const fakeFetch = (async (url: string | URL) => {
+      calledUrls.push(String(url));
+      return new Response('rate limited', { status: 429 });
+    }) as typeof fetch;
     const reader = createLabelReader({ geminiApiKey: 'k', fetchImpl: fakeFetch });
     assert.ok(reader);
     await assert.rejects(() => reader.readLabel('AAAA', 'image/jpeg'), LabelUnavailableError);
+    assert.equal(calledUrls.length, DEFAULT_GEMINI_MODELS.length);
+  });
+
+  it('falls back from 1st -> 2nd -> 3rd Gemini model on 503 and timeout', async () => {
+    const calledUrls: string[] = [];
+    const fakeFetch = (async (url: string | URL) => {
+      const s = String(url);
+      calledUrls.push(s);
+      if (calledUrls.length === 1) {
+        return new Response('overloaded', { status: 503 });
+      }
+      if (calledUrls.length === 2) {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      basis: 'per_serving',
+                      servingLabel: '1 bar',
+                      servingGrams: 50,
+                      perServing: { kcal: 200, fatG: 8, carbsG: 20, proteinG: 12 },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const reader = createLabelReader({
+      geminiApiKey: 'test-key',
+      geminiModels: ['gemini-first', 'gemini-second', 'gemini-third'],
+      fetchImpl: fakeFetch,
+    });
+    assert.ok(reader);
+    const result = await reader.readLabel('AAAA', 'image/jpeg');
+    assert.equal(result.provider, 'gemini');
+    assert.equal(result.per100g?.kcal100g, 400);
+    assert.equal(calledUrls.length, 3);
+    assert.ok(calledUrls[0]!.includes('/gemini-first:generateContent'));
+    assert.ok(calledUrls[1]!.includes('/gemini-second:generateContent'));
+    assert.ok(calledUrls[2]!.includes('/gemini-third:generateContent'));
+  });
+
+  it('falls back to Anthropic when all Gemini models fail and both keys are set', async () => {
+    const calledUrls: string[] = [];
+    const fakeFetch = (async (url: string | URL) => {
+      const s = String(url);
+      calledUrls.push(s);
+      if (s.includes('generativelanguage.googleapis.com')) {
+        return new Response('unavailable', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                basis: 'per_100g',
+                perServing: { kcal: 100, fatG: 2, carbsG: 10, proteinG: 10 },
+              }),
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const reader = createLabelReader({
+      geminiApiKey: 'g-key',
+      geminiModels: ['g-1', 'g-2'],
+      anthropicApiKey: 'a-key',
+      fetchImpl: fakeFetch,
+    });
+    assert.ok(reader);
+    const result = await reader.readLabel('AAAA', 'image/jpeg');
+    assert.equal(result.provider, 'anthropic');
+    assert.equal(result.per100g?.kcal100g, 100);
+    assert.equal(calledUrls.length, 3);
+  });
+
+  it('parses GEMINI_MODELS and resolves fallback defaults cleanly', () => {
+    assert.deepEqual(parseModelList(' a, b , a , '), ['a', 'b']);
+    assert.equal(parseModelList('  ,  '), undefined);
+    assert.deepEqual(resolveGeminiModels({}), [...DEFAULT_GEMINI_MODELS]);
+    assert.deepEqual(resolveGeminiModels({ geminiModel: 'custom-flash' }), [
+      'custom-flash',
+      ...DEFAULT_GEMINI_MODELS,
+    ]);
+    assert.deepEqual(resolveGeminiModels({ geminiModels: ['m1', 'm2', 'm3'] }), ['m1', 'm2', 'm3']);
   });
 });

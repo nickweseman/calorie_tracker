@@ -139,6 +139,54 @@ describe('createMealPhotoReader', () => {
     assert.equal(res.items[0]!.name, 'Ribeye steak');
   });
 
+  it('falls back to the 2nd Gemini model when the 1st returns 503', async () => {
+    const calledUrls: string[] = [];
+    const reader = createMealPhotoReader({
+      geminiApiKey: 'fake-key',
+      geminiModels: ['meal-primary', 'meal-backup'],
+      fetchImpl: (async (url) => {
+        calledUrls.push(String(url));
+        if (calledUrls.length === 1) {
+          return new Response('overloaded', { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        summary: 'Eggs',
+                        items: [
+                          {
+                            name: 'Scrambled eggs',
+                            searchQuery: 'scrambled eggs',
+                            grams: 120,
+                            portionDescription: '2 eggs',
+                            confidence: 'high',
+                            estimated: { kcal: 180, fatG: 12, carbsG: 2, proteinG: 12 },
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }) as typeof fetch,
+    });
+    assert.ok(reader);
+    const res = await reader.analyzeMeal('AAAA', 'image/jpeg');
+    assert.equal(res.items[0]!.name, 'Scrambled eggs');
+    assert.equal(calledUrls.length, 2);
+    assert.ok(calledUrls[0]!.includes('/meal-primary:generateContent'));
+    assert.ok(calledUrls[1]!.includes('/meal-backup:generateContent'));
+  });
+
   it('throws MealPhotoUnavailableError on non-200 vision responses', async () => {
     const reader = createMealPhotoReader({
       anthropicApiKey: 'fake-key',

@@ -9,7 +9,16 @@ import {
 } from '@eats/shared';
 
 type StoredPer100gKey = MacroPer100gKey | DetailPer100gKey;
+import type { FastifyBaseLogger } from 'fastify';
 import { num, servingLabel } from './external.ts';
+import {
+  createVisionClient,
+  VisionEmptyError,
+  VisionUnavailableError,
+  type VisionClientOptions,
+  type VisionProvider,
+  type VisionTarget,
+} from './vision.ts';
 
 /**
  * Vision-API nutrition label reader: sends a photo of a Nutrition Facts panel
@@ -20,7 +29,7 @@ import { num, servingLabel } from './external.ts';
  * and sanity checks happen deterministically here.
  */
 
-export type LabelProvider = 'gemini' | 'anthropic';
+export type LabelProvider = VisionProvider;
 
 export class LabelUnavailableError extends Error {}
 export class LabelReadError extends Error {}
@@ -189,159 +198,50 @@ export function parseLabelResult(
   };
 }
 
-export interface LabelReaderOptions {
-  geminiApiKey?: string | undefined;
-  geminiModel?: string | undefined;
-  anthropicApiKey?: string | undefined;
-  anthropicModel?: string | undefined;
-  timeoutMs?: number;
-  fetchImpl?: typeof fetch;
-}
+export type LabelReaderOptions = VisionClientOptions;
 
 export interface LabelReader {
   readonly provider: LabelProvider;
-  readLabel(imageBase64: string, mimeType: string): Promise<LabelScanResponse>;
+  readonly targets: readonly VisionTarget[];
+  readLabel(
+    imageBase64: string,
+    mimeType: string,
+    log?: FastifyBaseLogger,
+  ): Promise<LabelScanResponse>;
 }
-
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
-
-/** Strip an optional "data:image/jpeg;base64," prefix so callers can send either. */
-const bareBase64 = (s: string): string => {
-  const idx = s.indexOf(',');
-  return s.startsWith('data:') && idx !== -1 ? s.slice(idx + 1) : s;
-};
 
 /**
  * Create a vision label reader from whichever API key is set in `.env`.
- * Prefers Gemini when both are present (free tier); returns null when neither
- * key is set.
+ * Tries configured Gemini models in order (1st -> 2nd -> 3rd, 10 s timeout each),
+ * falling back to Anthropic if also configured. Returns null when neither key is set.
  */
 export function createLabelReader(opts: LabelReaderOptions): LabelReader | null {
-  const { timeoutMs = 25_000, fetchImpl = fetch } = opts;
+  const client = createVisionClient(opts);
+  if (!client) return null;
 
-  if (opts.geminiApiKey) {
-    const apiKey = opts.geminiApiKey;
-    const model = opts.geminiModel ?? 'gemini-3.5-flash';
-    return {
-      provider: 'gemini',
-      async readLabel(imageBase64, mimeType) {
-        let res: Response;
-        try {
-          res = await fetchImpl(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`, {
-            method: 'POST',
-            signal: AbortSignal.timeout(timeoutMs),
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { text: LABEL_PROMPT },
-                    {
-                      inline_data: {
-                        mime_type: mimeType,
-                        data: bareBase64(imageBase64),
-                      },
-                    },
-                  ],
-                },
-              ],
-              generationConfig: {
-                responseMimeType: 'application/json',
-                temperature: 0,
-              },
-            }),
-          });
-        } catch (cause) {
-          throw new LabelUnavailableError('Gemini is not responding.', { cause });
+  return {
+    provider: client.provider,
+    targets: client.targets,
+    async readLabel(imageBase64, mimeType, log) {
+      try {
+        const res = await client.completeImage({
+          prompt: LABEL_PROMPT,
+          imageBase64,
+          mimeType,
+          temperature: 0,
+          maxTokens: 1024,
+          log,
+        });
+        return { provider: res.provider, ...parseLabelResult(extractJsonObject(res.text)) };
+      } catch (err) {
+        if (err instanceof VisionUnavailableError) {
+          throw new LabelUnavailableError(err.message, { cause: err });
         }
-
-        if (!res.ok) {
-          throw new LabelUnavailableError(`Gemini returned ${res.status}.`);
+        if (err instanceof VisionEmptyError) {
+          throw new LabelReadError(err.message, { cause: err });
         }
-
-        const body = (await res.json().catch(() => null)) as {
-          candidates?: { content?: { parts?: { text?: string }[] } }[];
-        } | null;
-        const text =
-          body?.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text ?? '')
-            .join('\n')
-            .trim() ?? '';
-        if (!text) {
-          throw new LabelReadError("Gemini didn't return any text for that photo.");
-        }
-        return { provider: 'gemini', ...parseLabelResult(extractJsonObject(text)) };
-      },
-    };
-  }
-
-  if (opts.anthropicApiKey) {
-    const apiKey = opts.anthropicApiKey;
-    const model = opts.anthropicModel ?? 'claude-sonnet-4-5';
-    return {
-      provider: 'anthropic',
-      async readLabel(imageBase64, mimeType) {
-        let res: Response;
-        try {
-          res = await fetchImpl(ANTHROPIC_URL, {
-            method: 'POST',
-            signal: AbortSignal.timeout(timeoutMs),
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': apiKey,
-              'anthropic-version': '2023-06-01',
-            },
-            body: JSON.stringify({
-              model,
-              max_tokens: 1024,
-              temperature: 0,
-              messages: [
-                {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'image',
-                      source: {
-                        type: 'base64',
-                        media_type: mimeType,
-                        data: bareBase64(imageBase64),
-                      },
-                    },
-                    { type: 'text', text: LABEL_PROMPT },
-                  ],
-                },
-              ],
-            }),
-          });
-        } catch (cause) {
-          throw new LabelUnavailableError('Claude is not responding.', { cause });
-        }
-
-        if (!res.ok) {
-          throw new LabelUnavailableError(`Claude returned ${res.status}.`);
-        }
-
-        const body = (await res.json().catch(() => null)) as {
-          content?: { type?: string; text?: string }[];
-        } | null;
-        const text =
-          body?.content
-            ?.filter((b) => b.type === 'text')
-            .map((b) => b.text ?? '')
-            .join('\n')
-            .trim() ?? '';
-        if (!text) {
-          throw new LabelReadError("Claude didn't return any text for that photo.");
-        }
-        return { provider: 'anthropic', ...parseLabelResult(extractJsonObject(text)) };
-      },
-    };
-  }
-
-  return null;
+        throw err;
+      }
+    },
+  };
 }

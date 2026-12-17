@@ -13,6 +13,7 @@ import { loadEnv } from './env.ts';
 import { createFatSecretClient } from './lib/fatsecret.ts';
 import { createLabelReader } from './lib/label.ts';
 import { createMealPhotoReader } from './lib/meal-photo.ts';
+import { parseModelList } from './lib/vision.ts';
 import { createOffClient } from './lib/off.ts';
 import { createUsdaClient } from './lib/usda.ts';
 import { purgeExpiredSessions } from './lib/auth.ts';
@@ -72,15 +73,18 @@ const fatsecret =
       })
     : null;
 
+const geminiModels = parseModelList(env.GEMINI_MODELS);
 const labelReader = createLabelReader({
   geminiApiKey: env.GEMINI_API_KEY,
   geminiModel: env.GEMINI_MODEL,
+  geminiModels,
   anthropicApiKey: env.ANTHROPIC_API_KEY,
   anthropicModel: env.ANTHROPIC_MODEL,
 });
 const mealPhotoReader = createMealPhotoReader({
   geminiApiKey: env.GEMINI_API_KEY,
   geminiModel: env.GEMINI_MODEL,
+  geminiModels,
   anthropicApiKey: env.ANTHROPIC_API_KEY,
   anthropicModel: env.ANTHROPIC_MODEL,
 });
@@ -113,7 +117,8 @@ if (!fatsecret) {
   });
 }
 if (labelReader) {
-  app.log.info(`Nutrition label reader enabled (${labelReader.provider})`);
+  const chain = labelReader.targets.map((t) => `${t.provider}:${t.model}`).join(' -> ');
+  app.log.info(`Nutrition label reader enabled (${chain})`);
 } else {
   app.log.info('GEMINI_API_KEY / ANTHROPIC_API_KEY not set: nutrition label scanning disabled');
 }

@@ -29,9 +29,11 @@ const envSchema = z.object({
       (v) => (v === '' || v === undefined ? undefined : v === 'true' || v === '1'),
       z.boolean().optional(),
     ),
-  /** Vision API for reading nutrition labels (either key enables it). */
+  /** Vision API for reading nutrition labels and meal photos (either key enables it). */
   GEMINI_API_KEY: optionalKey,
-  GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash'),
+  GEMINI_MODEL: z.string().min(1).default('gemini-3.7-flash'),
+  /** Comma-separated 1st, 2nd, 3rd choice Gemini models (overrides default fallback chain). */
+  GEMINI_MODELS: optionalKey,
   ANTHROPIC_API_KEY: optionalKey,
   ANTHROPIC_MODEL: z.string().min(1).default('claude-sonnet-4-5'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
