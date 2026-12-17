@@ -389,6 +389,15 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     2. **Food photo cache-busting (`packages/shared/src/schemas.ts`, `apps/api/src/lib/foods.ts`, `log.ts`, `planning.ts`, `curation.ts`, `apps/api/src/routes/foods.ts`, `apps/web/src/components/FoodIcon.tsx` + all screen call sites):** added `photoVersion` (`food_photos.updated_at` epoch ms) to food/entry/meal responses and appended `?v=<photoVersion>` in `FoodIcon` so replacing a cached OFF photo with a Walmart pack shot updates immediately across all screens; `GET /api/foods/:id/photo` sends `private, max-age=31536000, immutable` when `?v=` is present and `private, no-cache` (ETag revalidation) when omitted.
     3. **Fiber color (`apps/web/src/styles.css`):** changed `--color-fiber` from green to pink/magenta (`oklch(0.73 0.15 332)`) so it is distinct from both Calories (cyan/blue) and goal-met green (`--color-lean`).
     4. **Polish queue scope & direct Polish entry points (`apps/api/src/lib/curation.ts`, `apps/web/src/routes/Curation.tsx`, `Foods.tsx`, `NewFood.tsx`, `EntrySheet.tsx`, `apps/api/test/phase14Curation.db.test.ts`):** `getCurationQueue` now includes ALL visible DB foods (logged, opened-from-search, barcode-scanned, custom, barcode-reassigned; unopened transient search hits stay out), ordered logged-first (freq desc, recency tiebreak) then never-logged (newest cached/created first), with polished items sinking to the bottom within each group and progress counts covering the full queue. Added direct `FoodCurationEditor` access from **Today `EntrySheet`** (`Polish / Customize`), **Foods tab** (tapping any public/shared food opens `Customize name & icon` with a `Manage…` link for hide/merge/delete, plus `Polish` in `SelectionBar` for single-item selection), and **Edit custom food** (`NewFood.tsx`). Regression-tested and live-verified on `http://127.0.0.1:3000`.
+- **Post-Phase 15 5-Tab UI Fixes & Foods Delete Cleanup (2026-12-16): DONE, approved (`61957dd`).**
+  - **Current baseline (2026-12-16):** latest migration is `0033_packshot_cache.sql` (next is `0034_...`), **399 tests passing** against `calories_test`, `npm run typecheck` and `npm run build` clean, deployed live on `http://127.0.0.1:3000`.
+  - **Implemented:**
+    1. **Shared entry/add servings stepper (`packages/shared/src/units.ts`, `apps/web/src/components/ServingChips.tsx`, `EntrySheet.tsx`, `FoodPicker.tsx`, `apps/api/test/servingPortion.test.ts`):** `EntrySheet` now shares `ServingChips`, `matchServingPortion`, and `stepPortionCount` with `QuantitySheet` — neat half-step multiples pre-select on open, `− [count] +` steps or accepts typed counts with two-way gram sync, manual gram/scale edits clear selection, and `gramsUnknown` foods keep the `Servings` stepper.
+    2. **Sheet stability & visible `✕` (`Sheet.tsx`, `EntrySheet.tsx`):** stabilized `beforeClose`/`onClose` via refs (fixing `body.style.overflow` getting stuck `'hidden'` on re-render), added a 220 ms `leaving` fallback timer, auto-scrolled to top on blocked close, added an accessible `✕` close button to all sheet headers, and upgraded `Keep editing`/`Discard` buttons and `grid-cols-2` Date/Time row in `EntrySheet`.
+    3. **Planned card layout (`Today.tsx`, `FoodIcon.tsx`):** planned cards drop grams (showing `kcal` + green high-protein dot + check button only), use compact `xxs` (36×36) icons and tighter padding so kcal never clips at 375 px, and wrap long food names to 2 lines (`line-clamp-2`). Eaten cards keep `grams · kcal`.
+    4. **Add back navigation (`FoodPicker.tsx`):** pushes a synthetic same-URL history entry while `QuantitySheet` is open so browser/iOS Back closes the sheet and keeps `/add` search/recents state intact instead of jumping to the previous tab.
+    5. **Duplicates, Merge targets & Foods Delete/Hidden cleanup (`apps/api/src/lib/dedupe.ts`, `packages/shared/src/search.ts`, `DuplicatesCard.tsx`, `Foods.tsx`):** `findDuplicates` groups by effective display name across both custom and used shared foods and merges via `bulkFoods` (`allowShared = true`); `dedupeCandidates` also checks `originalName`; `MergeSheet` rows show `SourceBadge`, `kcal/100g`, log count, and last-logged date; singleton (<2-food) category options are hidden; removed the `Hidden` top filter tab and redundant `Hide` button in favor of plain **Delete** + a quiet **"Restore removed foods"** link at the bottom of Foods.
+    6. **Trends, Week, Defaults, Settings & Polish polish (`Trends.tsx`, `WeightCard.tsx`, `Week.tsx`, `Defaults.tsx`, `Settings.tsx`, `GuidedCropEditor.tsx`, `Today.tsx`):** Recharts tooltips dismiss on scroll/touchmove; Weight card labels its slope `30-day trend` and Calories card uses the same regression only for spans ≥ 14 d; Share summary adds a `<textarea>` clipboard fallback; Trends range persists in `sessionStorage` across Best-day navigation; Week macro cards headline `spentSoFar / weeklyTarget` matching `Pace` (+ separate `+planned` line); Yesterday/non-today slot menus say `"Repeat previous day's <Slot>"`; Defaults `Back` returns via `navigate(-1)` (fallback `/favorites`); Settings `OpsStatusCard` flags `Needs attention` when scale listener heartbeat or backup is missing; `GuidedCropEditor` scrolls cleanly above the tab bar.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier,
   `gemini-3.5-flash` on `generativelanguage.googleapis.com`; note `gemini-2.5-flash` returns 404 for this
@@ -408,7 +417,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `goals.ts` (target/limit/range goal math & canonical ordering), `nutrition.ts` (TDEE, lb/kg, ft+in/cm,
     slot guessing), `days.ts` (America/Chicago date keys & Sun–Sat week helpers), `origin.ts`,
     `schemas.ts` (zod request/response schemas), `search.ts`, `suggest.ts`, `foodScale.ts` (ESN00 BLE
-    decoder), `units.ts` (`g | oz | lb:oz | mL | mL milk` conversion), `reports.ts` (streaks, best/worst
+    decoder), `units.ts` (`g | oz | lb:oz | mL | mL milk` conversion, `matchServingPortion`, `stepPortionCount`), `reports.ts` (streaks, best/worst
     days, Sun–Sat weekly & monthly rollups, RFC 4180 CSV, shareable summary), `attributes.ts` (tri-state
     allergens/dietary preferences, images, categories, food form, nutrient tags), `weeklyBudget.ts`
     (Sun–Sat weekly budget & per-remaining-day pace), `biometrics.ts` (waist in/cm, JP3 + 1-site caliper
@@ -427,13 +436,13 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `MealPhotoSheet.tsx`, `QuickAddSheet.tsx`, `AdaptiveExpenditureCard.tsx`, `BiometricsCard.tsx`,
     `AppleHealthCard.tsx`, `SourceBadge.tsx`, `SourceCredit.tsx`, `FoodAttributes.tsx`, `FoodPicker.tsx`,
     `FoodCurationEditor.tsx`, `PhotoCaptureModal.tsx`, `GuidedCropEditor.tsx`, `FoodIcon.tsx`,
-    `ErrorToast.tsx`, `AmountUnitInput.tsx`, `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`,
+    `ErrorToast.tsx`, `AmountUnitInput.tsx`, `ServingChips.tsx`, `FoodScale.tsx`, `Macros.tsx`, `DayTimeline.tsx`,
     `CopySheet.tsx`, `FavoriteMealSheets.tsx`; `lib/scanner.ts` barcode
     camera via self-hosted ZXing-WASM ponyfill + ambient audio session, `lib/foodScale.ts` Web Bluetooth
     singleton, `lib/useMealDrag.ts` drag-to-move + long-press-to-remove, `lib/offlineSnapshot.ts`,
     `lib/toastStore.ts`, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites require `TEST_DATABASE_URL` pointing to `calories_test`
-    with strict `_test` suffix guard; 395 tests passing).
+    with strict `_test` suffix guard; 399 tests passing).
 - `scripts/`: PowerShell hosting scripts (`JobObject.ps1`, `start-server.ps1`, `restart-server.ps1`,
   `deploy.ps1`, `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, `restore-db.ps1`,
   `install-tasks.ps1`). Logs go to git-ignored `logs/`; nightly dumps go to git-ignored `backups/`.
