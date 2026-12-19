@@ -265,7 +265,7 @@ export function Today() {
       const entry = day.data?.slots
         .flatMap((s) => s.entries)
         .find((e) => e.id === entryId);
-      if (!entry || entry.fromDefault) return;
+      if (!entry) return;
       setLongPressEntry(entry);
     },
   );
@@ -704,7 +704,6 @@ export function Today() {
                               id: entry.id,
                               label: entry.food.name,
                               slotId: slot.id,
-                              canLongPress: !entry.fromDefault,
                             })}
                             onMarkEaten={() => markItemEaten(entry)}
                             onOpen={() => {
@@ -874,6 +873,11 @@ export function Today() {
                 {formatAmount(longPressEntry.grams, longPressEntry.food.gramsUnknown)} ·{' '}
                 {Math.round(longPressEntry.kcal)} kcal
               </p>
+              {longPressEntry.fromDefault && (
+                <p className="text-faint text-[12px]">
+                  Default meal item. Remove skips it for this day only.
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <button
@@ -897,11 +901,21 @@ export function Today() {
               </button>
               <button
                 type="button"
-                disabled={remove.isPending}
+                disabled={remove.isPending || materializeDefault.isPending}
                 onClick={() => {
-                  const id = longPressEntry.id;
+                  const target = longPressEntry;
                   setLongPressEntry(null);
-                  remove.mutate(id);
+                  if (target.fromDefault && target.defaultItemId) {
+                    // Removes this default item for this day only; the default meal is unchanged.
+                    materializeDefault.mutate({
+                      slotId: target.slotId,
+                      date,
+                      defaultItemId: target.defaultItemId,
+                      action: 'delete',
+                    });
+                  } else {
+                    remove.mutate(target.id);
+                  }
                 }}
                 className="bg-danger text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
               >
