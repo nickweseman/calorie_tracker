@@ -99,8 +99,6 @@ export function WeightCard({
   const last = shown.at(-1);
   const changeLb =
     first && last && shown.length > 1 ? last.weightLb - first.weightLb : null;
-  const loggedTodayLb = latest?.measuredOn === today ? latest.weightLb : null;
-  const loggedTodayIsScale = latest?.measuredOn === today && latest.origin === 'scale';
   const weeklyRateLb =
     rateProbe.status !== 'insufficient' ? kgToLb(rateProbe.kgPerWeek) : null;
   const toGoalLb =
@@ -150,20 +148,6 @@ export function WeightCard({
                 }`
               : 'No weight logged yet'}
           </p>
-          {latest && (latest.impedanceOhm !== null || latest.bodyFatPct !== null) && (
-            <p className="text-muted mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
-              {latest.bodyFatPct !== null && (
-                <span>
-                  Body fat <span className="figure text-ink">{round(latest.bodyFatPct, 1)}%</span>
-                </span>
-              )}
-              {latest.impedanceOhm !== null && (
-                <span>
-                  Impedance <span className="figure text-ink">{Math.round(latest.impedanceOhm)} Ω</span>
-                </span>
-              )}
-            </p>
-          )}
         </div>
         {changeLb !== null && (
           <div className="text-right">
@@ -323,9 +307,8 @@ export function WeightCard({
         </p>
       )}
 
-      <TodayWeight
-        loggedTodayLb={loggedTodayLb}
-        loggedTodayIsScale={loggedTodayIsScale}
+      <ManualWeightForm
+        weights={weights.data ?? []}
         latestLb={latest?.weightLb ?? null}
         onSaved={() => {
           void qc.invalidateQueries({ queryKey: ['weights'] });
@@ -437,11 +420,6 @@ function WeightHistoryList({
                           Canonical
                         </span>
                       )}
-                      {r.bodyFatPct !== null && (
-                        <span className="figure text-faint text-[10px]">
-                          {round(r.bodyFatPct, 1)}% BF
-                        </span>
-                      )}
                     </div>
                     <p className="figure text-faint text-[11px]">
                       {humanDate(r.measuredOn, today)} · {formatWeightTime(r.measuredAt)}
@@ -489,28 +467,31 @@ function WeightHistoryList({
 }
 
 /**
- * Today's number, inline. Not focused on its own: this card shares a page
- * with the intake charts now, and opening Trends to look at a chart should
- * not throw a keyboard over it.
+ * Manual weight entry, inline with a changeable date (defaults to today; past
+ * dates allowed, future dates blocked). Always appends a separate manual-origin
+ * reading rather than overwriting scale readings (lowest-of-day canonical handles
+ * multiples).
  */
-function TodayWeight({
+function ManualWeightForm({
   today,
-  loggedTodayLb,
-  loggedTodayIsScale,
+  weights,
   latestLb,
   onSaved,
 }: {
   today: string;
-  loggedTodayLb: number | null;
-  loggedTodayIsScale: boolean;
+  weights: WeightEntryResponse[];
   latestLb: number | null;
   onSaved: () => void;
 }) {
+  const [date, setDate] = useState(today);
   const [value, setValue] = useState('');
   const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
   const save = useMutation({
-    mutationFn: (weightLb: number) =>
-      api.addWeight({ measuredOn: today, weightKg: round(lbToKg(weightLb), 4) }),
+    mutationFn: (vars: { measuredOn: string; weightLb: number }) =>
+      api.addWeight({
+        measuredOn: vars.measuredOn,
+        weightKg: round(lbToKg(vars.weightLb), 4),
+      }),
     onSuccess: () => {
       setValue('');
       setConfirmMsg(null);
@@ -518,23 +499,33 @@ function TodayWeight({
     },
   });
 
+  const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today;
+  const existingOnDate = useMemo(
+    () => weights.find((r) => r.measuredOn === date) ?? null,
+    [weights, date],
+  );
+  const existingOnDateLb = existingOnDate ? kgToLb(existingOnDate.weightKg) : null;
+  const existingOnDateIsScale = existingOnDate?.origin === 'scale';
+
   const parsed = Number.parseFloat(value.replace(',', '.'));
   const kg = lbToKg(parsed);
-  const valid = Number.isFinite(parsed) && kg >= 20 && kg <= 400;
+  const valid = dateValid && Number.isFinite(parsed) && kg >= 20 && kg <= 400;
   const bigJump =
     valid && latestLb !== null && Math.abs(parsed - latestLb) > 5;
 
   return (
     <>
       <form
-        className="border-line mt-4 flex items-center gap-2 border-t pt-3"
+        className="border-line mt-4 space-y-2 border-t pt-3"
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid) return;
-          if (!confirmMsg && (loggedTodayIsScale || bigJump)) {
+          if (!confirmMsg && (existingOnDateIsScale || bigJump)) {
             const parts: string[] = [];
-            if (loggedTodayIsScale && loggedTodayLb !== null) {
-              parts.push(`Today already has a scale reading (${round(loggedTodayLb)} lb).`);
+            if (existingOnDateIsScale && existingOnDateLb !== null) {
+              parts.push(
+                `${humanDate(date, today)} already has a scale reading (${round(existingOnDateLb)} lb). Saving adds a separate manual reading — charts use the lowest reading of the day.`,
+              );
             }
             if (bigJump && latestLb !== null) {
               parts.push(
@@ -545,44 +536,70 @@ function TodayWeight({
             return;
           }
           setConfirmMsg(null);
-          save.mutate(parsed);
+          save.mutate({ measuredOn: date, weightLb: parsed });
         }}
       >
-        <span className="text-muted shrink-0 text-[13px]">Today</span>
-        <div className="min-w-0 flex-1 lg:max-w-xs">
-          <StepperField
-            value={value}
-            onChange={(next) => {
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="manual-weight-date"
+            className="text-muted shrink-0 text-[13px]"
+          >
+            Log weight
+          </label>
+          <input
+            id="manual-weight-date"
+            type="date"
+            max={today}
+            value={date}
+            onChange={(e) => {
               setConfirmMsg(null);
-              if (value === '' && latestLb !== null) {
-                const n = Number.parseFloat(next);
-                if (n === 0.2 || n === 50) {
-                  setValue(String(round(latestLb + (n === 0.2 ? 0.2 : -0.2), 1)));
-                  return;
-                }
-              }
-              setValue(next);
+              setDate(e.target.value || today);
             }}
-            step={0.2}
-            min={50}
-            max={700}
-            dp={1}
-            suffix="lb"
-            ariaLabel="Today's weight in pounds"
-            placeholder={
-              loggedTodayLb === null
-                ? latestLb !== null
-                  ? String(round(latestLb))
-                  : 'lb'
-                : `${round(loggedTodayLb)}`
-            }
-            invalid={value !== '' && !valid}
+            aria-label="Weight date"
+            className="border-line bg-surface text-ink figure focus:border-accent min-h-9 rounded-lg border px-2.5 text-[13px] outline-none"
           />
         </div>
-        <Button type="submit" disabled={!valid || save.isPending} className="shrink-0">
-          {save.isPending ? 'Saving…' : loggedTodayLb === null ? 'Save' : 'Update'}
-        </Button>
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1 lg:max-w-xs">
+            <StepperField
+              value={value}
+              onChange={(next) => {
+                setConfirmMsg(null);
+                if (value === '' && latestLb !== null) {
+                  const n = Number.parseFloat(next);
+                  if (n === 0.2 || n === 50) {
+                    setValue(String(round(latestLb + (n === 0.2 ? 0.2 : -0.2), 1)));
+                    return;
+                  }
+                }
+                setValue(next);
+              }}
+              step={0.2}
+              min={50}
+              max={700}
+              dp={1}
+              suffix="lb"
+              ariaLabel="Weight in pounds"
+              placeholder={
+                existingOnDateLb !== null
+                  ? String(round(existingOnDateLb))
+                  : latestLb !== null
+                    ? String(round(latestLb))
+                    : 'lb'
+              }
+              invalid={value !== '' && !valid}
+            />
+          </div>
+          <Button type="submit" disabled={!valid || save.isPending} className="shrink-0">
+            {save.isPending ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
       </form>
+      {!dateValid && (
+        <p className="mt-2">
+          <ErrorNote>Choose today or a past date.</ErrorNote>
+        </p>
+      )}
       {confirmMsg && (
         <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-800 dark:text-amber-200">
           {confirmMsg}

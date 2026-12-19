@@ -108,6 +108,7 @@ const productSchema = z.object({
   image_front_thumb_url: z.string().optional(),
   image_front_small_url: z.string().optional(),
   image_front_url: z.string().optional(),
+  ingredients_text: z.string().optional(),
   no_nutrition_data: looseBool.optional(),
   nutriments: nutrimentsSchema.optional(),
 });
@@ -135,6 +136,8 @@ export type OffProduct =
       per100g: Per100g;
       /** Optional OFF front product image URLs (Phase 13 WS1). */
       images?: { thumb?: string; medium?: string; large?: string } | null;
+      /** Raw ingredients text when OFF has it (used for sugar-alcohol factor inference). */
+      ingredients?: string | null;
     }
   /** Found, but the nutrition data is missing or unusable. The name and brand
    *  are still worth returning: they prefill the manual entry form. */
@@ -231,7 +234,7 @@ export function createOffClient(opts: OffClientOptions) {
       const fields =
         'code,product_name,product_name_en,brands,quantity,serving_size,' +
         'image_front_thumb_url,image_front_small_url,image_front_url,' +
-        'no_nutrition_data,nutriments';
+        'ingredients_text,no_nutrition_data,nutriments';
       const url = `${PRODUCT_URL}/${encodeURIComponent(barcode)}.json?fields=${fields}`;
       const body = await call(url);
       if (!body || typeof body !== 'object') return { status: 'not_found', barcode };
@@ -340,6 +343,7 @@ export function createOffClient(opts: OffClientOptions) {
         servingG,
         per100g: { ...macros, ...offDetails(n) },
         images,
+        ingredients: p.ingredients_text?.trim() || null,
       };
     },
   };

@@ -10,6 +10,7 @@ import {
   dayResponse,
   daySummaryResponse,
   defaultOverrideBody,
+  enqueueVoicePendingBody,
   errorResponse,
   logEntryResponse,
   logMealBody,
@@ -22,6 +23,12 @@ import {
   setDayNoteBody,
   toDateKey,
   updateLogBody,
+  voiceParseBody,
+  voiceParseResponse,
+  voicePendingQueueResponse,
+  voiceTranscribeBody,
+  voiceTranscribeResponse,
+  voiceUndoBody,
 } from '@eats/shared';
 import { and, asc, between, eq, inArray, lte } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
@@ -39,6 +46,19 @@ import {
 import { isStale, upsertOffFood } from '../lib/foods.ts';
 import { withIdempotency } from '../lib/idempotency.ts';
 import { openExternal } from '../lib/sources.ts';
+import {
+  parseAndMatchVoiceTranscript,
+  VoiceEmptyError,
+  VoiceParseError,
+  VoiceUnavailableError,
+} from '../lib/voice.ts';
+import {
+  approveAllPendingVoiceItems,
+  approvePendingVoiceItem,
+  dismissPendingVoiceItem,
+  enqueuePendingVoiceItems,
+  listPendingVoiceApprovals,
+} from '../lib/voicePending.ts';
 import {
   deleteEntry,
   MAX_SUMMARY_DAYS,
@@ -62,7 +82,7 @@ import {
 const idParam = z.object({ id: z.uuid() });
 
 export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
-  const { db, off, usda, fatsecret } = deps;
+  const { db, off, usda, fatsecret, voiceClient } = deps;
   const r = app.withTypeProvider<ZodTypeProvider>();
 
   r.get(
@@ -766,6 +786,17 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         nextSlot = resolved;
       }
 
+      let targetFood = existing.food;
+      if (req.body.foodId && req.body.foodId !== existing.food.id) {
+        const [replacement] = await db
+          .select()
+          .from(foods)
+          .where(eq(foods.id, req.body.foodId))
+          .limit(1);
+        if (!replacement) return reply.status(404).send({ error: 'No such food.' });
+        targetFood = replacement;
+      }
+
       const grams = req.body.grams ?? existing.entry.grams;
       // A new amount is taken as weighed unless it says otherwise; moving an
       // entry leaves the mark alone.
@@ -775,10 +806,15 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       const loggedOn = req.body.loggedOn ?? existing.entry.loggedOn;
       const status = req.body.status ?? existing.entry.status;
       const editedAfterDay = existing.entry.editedAfterDay || loggedOn < toDateKey();
+      const shouldResnapshot =
+        grams !== existing.entry.grams ||
+        req.body.refreshNutrition === true ||
+        targetFood.id !== existing.food.id;
 
       const [row] = await db
         .update(logEntries)
         .set({
+          foodId: targetFood.id,
           grams,
           gramsEstimated,
           slotId: nextSlot.id,
@@ -788,7 +824,7 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           updatedAt: new Date(),
           ...(req.body.eatenAt ? { eatenAt: new Date(req.body.eatenAt) } : {}),
           ...(req.body.note !== undefined ? { note: normalizeNote(req.body.note) } : {}),
-          ...(grams !== existing.entry.grams ? snapshotFor(existing.food, grams) : {}),
+          ...(shouldResnapshot ? snapshotFor(targetFood, grams) : {}),
         })
         .where(
           and(eq(logEntries.id, existing.entry.id), eq(logEntries.userId, user.id)),
@@ -796,7 +832,220 @@ export const logRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         .returning();
       if (!row) throw new Error('log update returned no row');
 
-      return toEntryResponse(row, existing.food, nextSlot);
+      return toEntryResponse(row, targetFood, nextSlot);
+    },
+  );
+
+  r.post(
+    '/voice/transcribe',
+    {
+      bodyLimit: 8 * 1024 * 1024,
+      schema: {
+        body: voiceTranscribeBody,
+        response: {
+          200: voiceTranscribeResponse,
+          422: errorResponse,
+          503: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await requireUser(req);
+      if (!voiceClient) {
+        return reply
+          .status(503)
+          .send({ error: 'Voice logging is not configured on this server.' });
+      }
+      try {
+        return await voiceClient.transcribe({
+          audioBase64: req.body.audioBase64,
+          mimeType: req.body.mimeType,
+          log: req.log,
+        });
+      } catch (err) {
+        if (err instanceof VoiceEmptyError) {
+          return reply.status(422).send({ error: err.message });
+        }
+        if (err instanceof VoiceUnavailableError) {
+          return reply.status(503).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  r.post(
+    '/voice/parse',
+    {
+      schema: {
+        body: voiceParseBody,
+        response: {
+          200: voiceParseResponse,
+          422: errorResponse,
+          503: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      if (!voiceClient) {
+        return reply
+          .status(503)
+          .send({ error: 'Voice logging is not configured on this server.' });
+      }
+      try {
+        const res = await parseAndMatchVoiceTranscript({
+          db,
+          userId: user.id,
+          transcript: req.body.transcript,
+          defaultDate: req.body.date,
+          defaultSlotId: req.body.slotId,
+          voiceClient,
+          sourceClients: { off, usda, fatsecret },
+          log: req.log,
+        });
+        req.log.info(
+          {
+            canAutoCommit: res.canAutoCommit,
+            slot: res.slotName,
+            date: res.date,
+            items: res.items.map((i) => ({
+              q: i.spokenQuery,
+              food: i.food?.name ?? i.externalCandidate?.name ?? null,
+              matched: i.matched,
+              isNew: i.isNewFoodCandidate,
+              confidence: i.confidence,
+              reason: i.confidenceReason,
+            })),
+          },
+          'voice parse result',
+        );
+        return res;
+      } catch (err) {
+        if (err instanceof VoiceParseError) {
+          return reply.status(422).send({ error: err.message });
+        }
+        if (err instanceof VoiceUnavailableError) {
+          return reply.status(503).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  r.get(
+    '/voice/pending',
+    {
+      schema: {
+        response: { 200: voicePendingQueueResponse },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      return listPendingVoiceApprovals(db, user.id);
+    },
+  );
+
+  r.post(
+    '/voice/pending',
+    {
+      schema: {
+        body: enqueueVoicePendingBody,
+        response: {
+          200: z.object({ groupId: z.uuid(), count: z.number().int() }),
+        },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      return enqueuePendingVoiceItems(db, user.id, req.body, 'web');
+    },
+  );
+
+  r.post(
+    '/voice/pending/approve-all',
+    {
+      schema: {
+        response: {
+          200: z.object({
+            approved: z.number().int(),
+            failed: z.number().int(),
+            dates: z.array(dateKey),
+          }),
+        },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      return approveAllPendingVoiceItems(db, user.id, { off, usda, fatsecret });
+    },
+  );
+
+  r.post(
+    '/voice/pending/:id/approve',
+    {
+      schema: {
+        params: idParam,
+        response: {
+          200: z.object({
+            ok: z.boolean(),
+            entryId: z.uuid(),
+            foodId: z.uuid(),
+            loggedOn: dateKey,
+          }),
+          404: errorResponse,
+          422: errorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const res = await approvePendingVoiceItem(db, user.id, req.params.id, {
+        off,
+        usda,
+        fatsecret,
+      });
+      if (!res.ok) return reply.status(res.status).send({ error: res.error });
+      return res;
+    },
+  );
+
+  r.delete(
+    '/voice/pending/:id',
+    {
+      schema: {
+        params: idParam,
+        response: { 200: z.object({ ok: z.boolean() }), 404: errorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await requireUser(req);
+      const ok = await dismissPendingVoiceItem(db, user.id, req.params.id);
+      if (!ok) return reply.status(404).send({ error: 'Pending item not found.' });
+      return { ok: true };
+    },
+  );
+
+  r.post(
+    '/voice/undo',
+    {
+      schema: {
+        body: voiceUndoBody,
+        response: { 200: z.object({ ok: z.boolean(), deleted: z.number().int() }) },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      const deleted = await db
+        .delete(logEntries)
+        .where(
+          and(
+            eq(logEntries.userId, user.id),
+            inArray(logEntries.id, req.body.entryIds),
+          ),
+        )
+        .returning({ id: logEntries.id });
+      return { ok: true, deleted: deleted.length };
     },
   );
 

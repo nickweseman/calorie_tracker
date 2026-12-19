@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 
-export const TILE_BG = { r: 250, g: 248, b: 245, alpha: 1 } as const; // #FAF8F5
+export const TILE_BG = { r: 203, g: 213, b: 225, alpha: 1 } as const; // #CBD5E1
 export const MASTER_SIZE = 360;
 const SUBJECT_BOX = 324; // ~5% margin on each side of 360x360 tile
 

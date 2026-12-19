@@ -469,6 +469,7 @@ export const labelScanResponse = z.object({
   servingGrams: z.number().nullable(),
   perServing: nullablePerServingShape,
   per100g: nullablePer100gShape.nullable(),
+  suggestedSugarAlcoholFactor: z.number().min(0).max(1).nullable().optional(),
   warnings: z.array(z.string()),
 });
 export type LabelScanResponse = z.infer<typeof labelScanResponse>;
@@ -721,6 +722,10 @@ export const updateLogBody = z.object({
   note: z.string().trim().max(1000).nullable().optional(),
   /** Optional optimistic concurrency guard (ISO timestamp); returns 409 if entry changed elsewhere. */
   expectedUpdatedAt: z.string().optional(),
+  /** Optionally switch the entry to a different food (e.g. a newly created personal copy) and re-snapshot. */
+  foodId: z.uuid().optional(),
+  /** Re-snapshot nutrients from the entry's food definition at the entry's grams. */
+  refreshNutrition: z.boolean().optional(),
 });
 
 export const setDayNoteBody = z.object({
@@ -1542,3 +1547,215 @@ export type HealthSyncStatusResponse = z.infer<typeof healthSyncStatusResponse>;
 export type UpsertBiometricBody = z.infer<typeof upsertBiometricBody>;
 export type BiometricEntryResponse = z.infer<typeof biometricEntryResponse>;
 export type QuickAddBody = z.infer<typeof quickAddBody>;
+
+/* ----------------------------------------------------------- voice log --- */
+
+export const voiceUnitSchema = z.enum([
+  'g',
+  'oz',
+  'lb',
+  'cup',
+  'tbsp',
+  'tsp',
+  'ml',
+  'serving',
+  'count',
+]);
+
+export const voiceTranscribeBody = z.object({
+  /** Raw base64 or data URL of recorded audio. */
+  audioBase64: z.string().min(16).max(10_000_000),
+  /** Audio MIME type, e.g. audio/mp4, audio/webm, audio/m4a, audio/wav. */
+  mimeType: z
+    .string()
+    .trim()
+    .min(3)
+    .max(80)
+    .default('audio/mp4'),
+});
+
+export const voiceTranscribeResponse = z.object({
+  transcript: z.string(),
+  provider: z.string(),
+  model: z.string(),
+});
+
+export const voiceParseBody = z.object({
+  transcript: z.string().trim().min(1).max(2000),
+  /** Default date (YYYY-MM-DD) when the user doesn't mention another date. */
+  date: dateKey.optional(),
+  /** Default meal slot ID when the user doesn't mention a meal slot. */
+  slotId: z.uuid().optional(),
+});
+
+export const voiceExternalCandidateSchema = z.object({
+  source: z.enum(['fatsecret', 'usda', 'off']),
+  sourceId: z.string(),
+  name: z.string(),
+  brand: z.string().nullable(),
+  summary: z.string().nullable().optional(),
+  kcal100g: z.number().nullable().optional(),
+  gramsUnknown: z.boolean().optional(),
+  servings: z.array(z.object({ label: z.string(), grams: z.number() })).default([]),
+});
+
+export const voiceMatchedItemSchema = z.object({
+  /** Spoken food phrase from transcript, e.g. "small banana". */
+  spokenQuery: z.string(),
+  quantity: z.number().positive(),
+  unit: voiceUnitSchema,
+  qualifier: z.string().nullable(),
+  /** Computed grams ready to log. */
+  grams: z.number().positive(),
+  /** True when resolved to a food already in the user's library (existing foodId). */
+  matched: z.boolean(),
+  /** True when matched ONLY via FatSecret/USDA/OFF (not yet in DB — requires user approval). */
+  isNewFoodCandidate: z.boolean(),
+  /** Deterministic confidence rating (not LLM self-reported). */
+  confidence: z.enum(['high', 'ambiguous', 'low']),
+  /** Optional reason when confidence is not 'high'. */
+  confidenceReason: z.string().nullable(),
+  /** Existing DB food when matched locally. */
+  food: foodResponse.nullable(),
+  /** Transient external candidate when isNewFoodCandidate is true. */
+  externalCandidate: voiceExternalCandidateSchema.nullable(),
+  /** Optional explanation or warning (e.g. why unmatched or qualifier note). */
+  note: z.string().nullable(),
+});
+
+export const voiceParseResponse = z.object({
+  transcript: z.string(),
+  date: dateKey,
+  slotId: z.uuid(),
+  slotName: z.string(),
+  provider: z.string(),
+  model: z.string(),
+  /** True iff every item is high-confidence (matched existing food, unambiguous, deterministic qty/serving). */
+  canAutoCommit: z.boolean(),
+  items: z.array(voiceMatchedItemSchema),
+});
+
+export const voiceShortcutLogBody = z
+  .object({
+    audioBase64: z.string().min(16).max(10_000_000).optional(),
+    mimeType: z.string().trim().min(3).max(80).optional(),
+    transcript: z.string().trim().min(1).max(2000).optional(),
+    date: dateKey.optional(),
+    slot: z.string().trim().min(1).max(60).optional(),
+    meal: z.string().trim().min(1).max(60).optional(),
+  })
+  .refine(
+    (b) => Boolean(b.audioBase64 || b.transcript),
+    'Provide either audioBase64 or transcript',
+  );
+
+export const voiceShortcutLogResponse = z.object({
+  ok: z.boolean(),
+  transcript: z.string(),
+  date: dateKey,
+  slotId: z.uuid(),
+  slotName: z.string(),
+  totalKcal: z.number(),
+  entryIds: z.array(z.uuid()),
+  logged: z.array(
+    z.object({
+      entryId: z.uuid(),
+      foodId: z.uuid(),
+      name: z.string(),
+      grams: z.number(),
+      kcal: z.number(),
+      isNewFood: z.boolean(),
+    }),
+  ),
+  unmatched: z.array(z.string()),
+  skippedNewFoods: z.array(z.string()).default([]),
+  summary: z.string(),
+  appUrl: z.string(),
+});
+
+export const voiceUndoBody = z.object({
+  entryIds: z.array(z.uuid()).min(1).max(30),
+});
+
+export type VoiceUnit = z.infer<typeof voiceUnitSchema>;
+export type VoiceTranscribeBody = z.infer<typeof voiceTranscribeBody>;
+export type VoiceTranscribeResponse = z.infer<typeof voiceTranscribeResponse>;
+export type VoiceParseBody = z.infer<typeof voiceParseBody>;
+export type VoiceExternalCandidate = z.infer<typeof voiceExternalCandidateSchema>;
+export type VoiceMatchedItem = z.infer<typeof voiceMatchedItemSchema>;
+export type VoiceParseResponse = z.infer<typeof voiceParseResponse>;
+export type VoiceShortcutLogBody = z.infer<typeof voiceShortcutLogBody>;
+export type VoiceShortcutLogResponse = z.infer<typeof voiceShortcutLogResponse>;
+export type VoiceUndoBody = z.infer<typeof voiceUndoBody>;
+
+/* ------------------------------------------------ voice pending queue --- */
+
+export const voicePendingItemSchema = z.object({
+  id: z.uuid(),
+  groupId: z.uuid(),
+  transcript: z.string(),
+  loggedOn: dateKey,
+  slotId: z.uuid(),
+  slotName: z.string(),
+  spokenQuery: z.string(),
+  grams: z.number(),
+  quantity: z.number(),
+  unit: z.string(),
+  qualifier: z.string().nullable(),
+  externalSource: z.enum(['fatsecret', 'usda', 'off']),
+  externalSourceId: z.string(),
+  candidateName: z.string(),
+  candidateBrand: z.string().nullable(),
+  candidateKcal100g: z.number().nullable(),
+  candidateSummary: z.string().nullable(),
+  estimatedKcal: z.number().nullable(),
+  gramsUnknown: z.boolean(),
+  origin: originSchema,
+  createdAt: z.string(),
+});
+
+export const voicePendingGroupSchema = z.object({
+  groupId: z.uuid(),
+  transcript: z.string(),
+  loggedOn: dateKey,
+  slotId: z.uuid(),
+  slotName: z.string(),
+  origin: originSchema,
+  createdAt: z.string(),
+  items: z.array(voicePendingItemSchema),
+});
+
+export const voicePendingQueueResponse = z.object({
+  totalCount: z.number().int().nonnegative(),
+  groups: z.array(voicePendingGroupSchema),
+});
+
+export const enqueueVoicePendingBody = z.object({
+  transcript: z.string().trim().min(1).max(2000),
+  loggedOn: dateKey,
+  slotId: z.uuid(),
+  items: z
+    .array(
+      z.object({
+        spokenQuery: z.string().trim().min(1).max(200),
+        grams: z.number().min(0.1).max(5000),
+        quantity: z.number().positive(),
+        unit: z.string().trim().min(1).max(20),
+        qualifier: z.string().nullable().optional(),
+        externalSource: z.enum(['fatsecret', 'usda', 'off']),
+        externalSourceId: z.string().trim().min(1).max(120),
+        candidateName: z.string().trim().min(1).max(200),
+        candidateBrand: z.string().nullable().optional(),
+        candidateKcal100g: z.number().nullable().optional(),
+        candidateSummary: z.string().nullable().optional(),
+        gramsUnknown: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(30),
+});
+
+export type VoicePendingItem = z.infer<typeof voicePendingItemSchema>;
+export type VoicePendingGroup = z.infer<typeof voicePendingGroupSchema>;
+export type VoicePendingQueueResponse = z.infer<typeof voicePendingQueueResponse>;
+export type EnqueueVoicePendingBody = z.infer<typeof enqueueVoicePendingBody>;

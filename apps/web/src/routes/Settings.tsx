@@ -72,6 +72,8 @@ export function Settings() {
 
         <AppleHealthCard />
 
+        <VoiceShortcutCard />
+
         <FoodSourcesCard />
 
         <ExportCard />
@@ -1983,6 +1985,61 @@ function ProfileCard() {
         </Button>
       </form>
     </Disclosure>
+  );
+}
+
+function VoiceShortcutCard() {
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://body.nickweseman.com';
+  const voiceUrl = `${origin}/v1/voice/log`;
+  const undoUrl = `${origin}/v1/voice/undo`;
+
+  return (
+    <Card>
+      <Disclosure
+        title="Voice Shortcut (Action Button)"
+        hint="Log hands-free from iOS"
+      >
+        <div className="text-muted space-y-2.5 pt-2 text-[12px] leading-relaxed">
+          <p>
+            Record a voice note from your iPhone Action Button or Shortcuts without
+            opening the app. Uses a revocable <strong className="text-ink">Secret phrase</strong>{' '}
+            from <span className="text-ink">Agent access</span> above.
+          </p>
+          <div className="bg-surface border-line space-y-1 rounded-xl border p-2.5 font-mono text-[11px]">
+            <p className="text-ink break-all">POST {voiceUrl}</p>
+            <p className="text-faint">Header: X-API-Key: &lt;your secret phrase&gt;</p>
+            <p className="text-faint">
+              Body JSON: {'{"audioBase64": "<Base64>", "mimeType": "audio/m4a"}'}
+            </p>
+            <p className="text-faint">Undo endpoint: POST {undoUrl} ({'{"entryIds": [...]}'})</p>
+          </div>
+          <ol className="list-decimal space-y-1 pl-4 text-[12px]">
+            <li>
+              In Apple Shortcuts: <strong className="text-ink">Record Audio</strong> (Finish: On Tap).
+            </li>
+            <li>
+              <strong className="text-ink">Base64 Encode</strong> the recorded audio (Line Breaks: None).
+            </li>
+            <li>
+              <strong className="text-ink">Get Contents of URL</strong> → POST JSON to{' '}
+              <code className="text-ink">{voiceUrl}</code> with header{' '}
+              <code className="text-ink">X-API-Key</code>.
+            </li>
+            <li>
+              <strong className="text-ink">Show Notification</strong> using{' '}
+              <code className="text-ink">summary</code> from the JSON response (or{' '}
+              <code className="text-ink">error</code> if something failed).
+            </li>
+            <li>
+              Optional: <strong className="text-ink">Choose from Menu</strong> (“Done” / “Open app” →{' '}
+              <code className="text-ink">appUrl</code> / “Undo” → POST{' '}
+              <code className="text-ink">entryIds</code> to <code className="text-ink">/v1/voice/undo</code>).
+            </li>
+          </ol>
+        </div>
+      </Disclosure>
+    </Card>
   );
 }
 

@@ -510,7 +510,7 @@ export function FoodCurationEditor({
                     className="flex w-full flex-col items-center gap-1.5"
                   >
                     <span
-                      className={`border-line/50 grid size-14 place-items-center overflow-hidden rounded-[12px] border bg-[#FAF8F5] ${
+                      className={`grid size-14 place-items-center overflow-hidden rounded-[12px] border border-black/20 bg-[#CBD5E1] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)] ${
                         c.source === 'generic' ? 'p-1.5' : 'p-1'
                       }`}
                     >
@@ -532,7 +532,11 @@ export function FoodCurationEditor({
                             });
                           }
                         }}
-                        className="size-full object-contain"
+                        className={`size-full object-contain ${
+                          c.source === 'generic'
+                            ? 'drop-shadow-[0_0.5px_1px_rgba(0,0,0,0.52)] drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]'
+                            : ''
+                        }`}
                       />
                     </span>
                     <span className="text-ink line-clamp-2 text-[11px] leading-tight">
@@ -634,12 +638,12 @@ export function FoodCurationEditor({
                               active ? 'border-accent bg-accent-soft' : 'border-transparent'
                             }`}
                           >
-                            <span className="border-line/40 grid size-11 place-items-center overflow-hidden rounded-[10px] border bg-[#FAF8F5] p-1.5">
+                            <span className="grid size-11 place-items-center overflow-hidden rounded-[10px] border border-black/20 bg-[#CBD5E1] p-1.5 shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]">
                               <img
                                 src={g.dataUrl}
                                 alt={g.label}
                                 loading="lazy"
-                                className="size-full object-contain"
+                                className="size-full object-contain drop-shadow-[0_0.5px_1px_rgba(0,0,0,0.52)] drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]"
                               />
                             </span>
                             <span className="text-muted line-clamp-1 text-[10px]">{g.label}</span>
@@ -671,12 +675,12 @@ export function FoodCurationEditor({
                           active ? 'border-accent bg-accent-soft' : 'border-transparent'
                         }`}
                       >
-                        <span className="border-line/40 grid size-11 place-items-center overflow-hidden rounded-[10px] border bg-[#FAF8F5] p-1.5">
+                        <span className="grid size-11 place-items-center overflow-hidden rounded-[10px] border border-black/20 bg-[#CBD5E1] p-1.5 shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]">
                           <img
                             src={g.dataUrl}
                             alt={g.label}
                             loading="lazy"
-                            className="size-full object-contain"
+                            className="size-full object-contain drop-shadow-[0_0.5px_1px_rgba(0,0,0,0.52)] drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]"
                           />
                         </span>
                         <span className="text-muted line-clamp-1 text-[10px]">{g.label}</span>

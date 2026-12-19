@@ -3,18 +3,30 @@ import {
   daysBetween,
   healthImportBody,
   originFromClientName,
+  round,
   scaleReadingBody,
   toDateKey,
+  voiceShortcutLogBody,
+  voiceUndoBody,
 } from '@eats/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import type { AppDeps } from '../app.ts';
-import { users } from '../db/schema.ts';
+import { foods, logEntries, users } from '../db/schema.ts';
 import { buildHealthExport, importHealthData } from '../lib/apple-health.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
 import { clientIp } from '../lib/client-ip.ts';
+import { snapshotFor } from '../lib/log.ts';
 import { resolveAccessToken } from '../lib/oauth.ts';
+import { resolveSlot } from '../lib/planning.ts';
 import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
+import {
+  parseAndMatchVoiceTranscript,
+  VoiceEmptyError,
+  VoiceParseError,
+  VoiceUnavailableError,
+} from '../lib/voice.ts';
+import { enqueuePendingVoiceItems } from '../lib/voicePending.ts';
 import { recordScaleReading } from '../lib/weights.ts';
 import { callTool, TOOLS } from './mcp.ts';
 
@@ -368,6 +380,310 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         'apple health import',
       );
       return result;
+    },
+  );
+
+  /**
+   * iOS Shortcut / Action Button voice logging endpoint.
+   * Accepts base64 audio (or pre-transcribed text), runs the shared transcribe +
+   * MCP-backed parse + local-first match pipeline, commits all matched entries
+   * atomically, and returns a concise notification summary + undo IDs + appUrl.
+   * On any error or 0 matches, logs nothing.
+   */
+  app.post(
+    '/v1/voice/log',
+    {
+      bodyLimit: 8 * 1024 * 1024,
+      config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      const ip = clientIp(req);
+      const owner = await authenticate(req);
+      if (!owner) {
+        if (attempts.blocked(ip)) {
+          return reply
+            .status(429)
+            .header('retry-after', String(attempts.retryAfter(ip)))
+            .send({ error: 'Too many failed attempts. Try again later.' });
+        }
+        attempts.fail(ip);
+        req.log.warn({ ip }, 'voice shortcut auth failed');
+        return reply.status(401).send({ error: 'Missing or invalid API key.' });
+      }
+
+      if (!deps.voiceClient) {
+        return reply
+          .status(503)
+          .send({ error: 'Voice logging is not configured on this server.' });
+      }
+
+      const parsedBody = voiceShortcutLogBody.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        return reply
+          .status(400)
+          .send({ error: parsedBody.error.issues[0]?.message ?? 'Invalid voice payload.' });
+      }
+
+      try {
+        let transcript = parsedBody.data.transcript?.trim() ?? '';
+        if (!transcript && parsedBody.data.audioBase64) {
+          const tx = await deps.voiceClient.transcribe({
+            audioBase64: parsedBody.data.audioBase64,
+            mimeType: parsedBody.data.mimeType ?? 'audio/mp4',
+            log: req.log,
+          });
+          transcript = tx.transcript;
+        }
+        if (!transcript) {
+          return reply.status(422).send({ error: "Couldn't hear any speech in that recording." });
+        }
+
+        const explicitSlotHint = parsedBody.data.slot ?? parsedBody.data.meal;
+        const explicitSlot = explicitSlotHint
+          ? await resolveSlot(db, owner.id, { meal: explicitSlotHint })
+          : null;
+
+        const matchRes = await parseAndMatchVoiceTranscript({
+          db,
+          userId: owner.id,
+          transcript,
+          defaultDate: parsedBody.data.date,
+          defaultSlotId: explicitSlot?.id,
+          voiceClient: deps.voiceClient,
+          sourceClients: { off: deps.off, usda: deps.usda, fatsecret: deps.fatsecret },
+          log: req.log,
+        });
+
+        // On the Shortcut path there is no confirmation sheet: NEVER create/open
+        // new external foods without approval. Commit only existing DB matches,
+        // enqueue any external new-food candidates into the pending approval queue,
+        // and report them in the notification summary.
+        const resolvedToLog: {
+          foodId: string;
+          name: string;
+          grams: number;
+          isNewFood: boolean;
+        }[] = [];
+        const pendingCandidates: {
+          spokenQuery: string;
+          grams: number;
+          quantity: number;
+          unit: string;
+          qualifier: string | null;
+          externalSource: 'fatsecret' | 'usda' | 'off';
+          externalSourceId: string;
+          candidateName: string;
+          candidateBrand: string | null;
+          candidateKcal100g: number | null;
+          candidateSummary: string | null;
+          gramsUnknown: boolean;
+        }[] = [];
+        const skippedNewFoods: string[] = [];
+        const unmatched: string[] = [];
+
+        for (const item of matchRes.items) {
+          if (item.matched && item.food) {
+            resolvedToLog.push({
+              foodId: item.food.id,
+              name: item.food.name,
+              grams: item.grams,
+              isNewFood: false,
+            });
+          } else if (item.isNewFoodCandidate && item.externalCandidate) {
+            skippedNewFoods.push(item.externalCandidate.name);
+            pendingCandidates.push({
+              spokenQuery: item.spokenQuery,
+              grams: item.grams,
+              quantity: item.quantity,
+              unit: item.unit,
+              qualifier: item.qualifier,
+              externalSource: item.externalCandidate.source,
+              externalSourceId: item.externalCandidate.sourceId,
+              candidateName: item.externalCandidate.name,
+              candidateBrand: item.externalCandidate.brand,
+              candidateKcal100g: item.externalCandidate.kcal100g ?? null,
+              candidateSummary: item.externalCandidate.summary ?? null,
+              gramsUnknown: item.externalCandidate.gramsUnknown ?? false,
+            });
+          } else {
+            unmatched.push(item.spokenQuery);
+          }
+        }
+
+        const origin = owner.origin ?? 'api';
+        if (pendingCandidates.length > 0) {
+          await enqueuePendingVoiceItems(
+            db,
+            owner.id,
+            {
+              transcript,
+              loggedOn: matchRes.date,
+              slotId: matchRes.slotId,
+              items: pendingCandidates,
+            },
+            origin,
+          );
+        }
+
+        if (resolvedToLog.length === 0) {
+          if (pendingCandidates.length > 0) {
+            return {
+              ok: true,
+              transcript,
+              date: matchRes.date,
+              slotId: matchRes.slotId,
+              slotName: matchRes.slotName,
+              totalKcal: 0,
+              entryIds: [],
+              logged: [],
+              unmatched,
+              skippedNewFoods,
+              summary: `Queued ${pendingCandidates.length} new ${
+                pendingCandidates.length === 1 ? 'food' : 'foods'
+              } for approval in Body Tracker: ${skippedNewFoods.join(', ')}${
+                unmatched.length > 0 ? ` · Unmatched: ${unmatched.join(', ')}` : ''
+              }`,
+              appUrl: `${env.PUBLIC_URL}/day/${matchRes.date}`,
+            };
+          }
+          return reply.status(422).send({
+            error: `Couldn't match any foods from "${transcript}". Nothing was logged.`,
+          });
+        }
+
+        const foodIds = [...new Set(resolvedToLog.map((r) => r.foodId))];
+        const foodRows = await db.select().from(foods).where(inArray(foods.id, foodIds));
+        const foodById = new Map(foodRows.map((f) => [f.id, f]));
+
+        const today = toDateKey();
+        const status = matchRes.date > today ? ('planned' as const) : ('eaten' as const);
+        const eatenAt = new Date();
+
+        const logged: {
+          entryId: string;
+          foodId: string;
+          name: string;
+          grams: number;
+          kcal: number;
+          isNewFood: boolean;
+        }[] = [];
+
+        await db.transaction(async (tx) => {
+          for (const item of resolvedToLog) {
+            const foodRow = foodById.get(item.foodId);
+            if (!foodRow) continue;
+            const snap = snapshotFor(foodRow, item.grams);
+            const [inserted] = await tx
+              .insert(logEntries)
+              .values({
+                userId: owner.id,
+                foodId: foodRow.id,
+                loggedOn: matchRes.date,
+                slotId: matchRes.slotId,
+                status,
+                grams: item.grams,
+                gramsEstimated: true,
+                eatenAt,
+                ...snap,
+                origin,
+              })
+              .returning({ id: logEntries.id, kcal: logEntries.kcal });
+            if (inserted) {
+              logged.push({
+                entryId: inserted.id,
+                foodId: foodRow.id,
+                name: item.name,
+                grams: round(item.grams, 1),
+                kcal: Math.round(inserted.kcal),
+                isNewFood: item.isNewFood,
+              });
+            }
+          }
+        });
+
+        const totalKcal = logged.reduce((acc, r) => acc + r.kcal, 0);
+        const itemSummary = logged
+          .map((l) => `${l.name} (${l.grams}g, ${l.kcal} kcal)`)
+          .join(', ');
+        const skippedNewSuffix =
+          skippedNewFoods.length > 0
+            ? ` · Skipped new foods (add in-app): ${skippedNewFoods.join(', ')}`
+            : '';
+        const unmatchedSuffix =
+          unmatched.length > 0 ? ` · Unmatched: ${unmatched.join(', ')}` : '';
+        const dateSuffix = matchRes.date === today ? '' : ` on ${matchRes.date}`;
+        const summary = `Logged to ${matchRes.slotName}${dateSuffix} (${totalKcal} kcal): ${itemSummary}${skippedNewSuffix}${unmatchedSuffix}`;
+
+        req.log.info(
+          {
+            tokenId: owner.tokenId,
+            date: matchRes.date,
+            slot: matchRes.slotName,
+            count: logged.length,
+            skippedNewCount: skippedNewFoods.length,
+            unmatchedCount: unmatched.length,
+            totalKcal,
+          },
+          'voice shortcut logged',
+        );
+
+        return {
+          ok: true,
+          transcript,
+          date: matchRes.date,
+          slotId: matchRes.slotId,
+          slotName: matchRes.slotName,
+          totalKcal,
+          entryIds: logged.map((l) => l.entryId),
+          logged,
+          unmatched,
+          skippedNewFoods,
+          summary,
+          appUrl: `${env.PUBLIC_URL}/day/${matchRes.date}`,
+        };
+      } catch (err) {
+        if (err instanceof VoiceEmptyError || err instanceof VoiceParseError) {
+          return reply.status(422).send({ error: err.message });
+        }
+        if (err instanceof VoiceUnavailableError) {
+          return reply.status(503).send({ error: err.message });
+        }
+        throw err;
+      }
+    },
+  );
+
+  /** Undo entries logged by the iOS Voice Shortcut. */
+  app.post(
+    '/v1/voice/undo',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const ip = clientIp(req);
+      const owner = await authenticate(req);
+      if (!owner) {
+        if (attempts.blocked(ip)) {
+          return reply
+            .status(429)
+            .header('retry-after', String(attempts.retryAfter(ip)))
+            .send({ error: 'Too many failed attempts. Try again later.' });
+        }
+        attempts.fail(ip);
+        return reply.status(401).send({ error: 'Missing or invalid API key.' });
+      }
+      const parsed = voiceUndoBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Provide entryIds to undo.' });
+      }
+      const deleted = await db
+        .delete(logEntries)
+        .where(
+          and(
+            eq(logEntries.userId, owner.id),
+            inArray(logEntries.id, parsed.data.entryIds),
+          ),
+        )
+        .returning({ id: logEntries.id });
+      return { ok: true, deleted: deleted.length };
     },
   );
 };

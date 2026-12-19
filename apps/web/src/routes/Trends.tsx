@@ -330,7 +330,7 @@ export function Trends() {
         <div className="mb-6 space-y-4">
           <WeightCard from={from} to={to} today={today} />
           <AdaptiveExpenditureCard estimate={adaptive} />
-          <BiometricsCard from={from} to={to} weights={weights.data ?? []} />
+          <BiometricsCard from={from} to={to} />
         </div>
       )}
 

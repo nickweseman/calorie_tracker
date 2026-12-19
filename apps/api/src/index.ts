@@ -13,6 +13,7 @@ import { loadEnv } from './env.ts';
 import { createFatSecretClient } from './lib/fatsecret.ts';
 import { createLabelReader } from './lib/label.ts';
 import { createMealPhotoReader } from './lib/meal-photo.ts';
+import { createVoiceClient } from './lib/voice.ts';
 import { parseModelList } from './lib/vision.ts';
 import { createOffClient } from './lib/off.ts';
 import { createUsdaClient } from './lib/usda.ts';
@@ -88,6 +89,16 @@ const mealPhotoReader = createMealPhotoReader({
   anthropicApiKey: env.ANTHROPIC_API_KEY,
   anthropicModel: env.ANTHROPIC_MODEL,
 });
+const voiceClient = createVoiceClient({
+  geminiApiKey: env.GEMINI_API_KEY,
+  geminiModel: env.GEMINI_MODEL,
+  geminiModels,
+  anthropicApiKey: env.ANTHROPIC_API_KEY,
+  anthropicModel: env.ANTHROPIC_MODEL,
+  openaiApiKey: env.OPENAI_API_KEY,
+  parseProviderOrder: env.VOICE_PROVIDER_ORDER,
+  transcribeProviderOrder: env.VOICE_TRANSCRIBE_ORDER,
+});
 
 const app = await buildApp({
   db,
@@ -96,6 +107,7 @@ const app = await buildApp({
   fatsecret,
   labelReader,
   mealPhotoReader,
+  voiceClient,
   env: { ...env, WEB_DIST: webDist },
 });
 
@@ -121,6 +133,11 @@ if (labelReader) {
   app.log.info(`Nutrition label reader enabled (${chain})`);
 } else {
   app.log.info('GEMINI_API_KEY / ANTHROPIC_API_KEY not set: nutrition label scanning disabled');
+}
+if (voiceClient) {
+  const tx = voiceClient.transcribeTargets.map((t) => `${t.provider}:${t.model}`).join(' -> ');
+  const px = voiceClient.parseTargets.map((t) => `${t.provider}:${t.model}`).join(' -> ');
+  app.log.info(`Voice logging enabled (transcribe: ${tx || 'none'}; parse: ${px || 'none'})`);
 }
 
 const oauthSweep = setInterval(

@@ -490,8 +490,6 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .select({
             measuredOn: weights.measuredOn,
             weightKg: weights.weightKg,
-            impedanceOhm: weights.impedanceOhm,
-            bodyFatPct: weights.bodyFatPct,
             origin: weights.origin,
             measuredAt: weights.measuredAt,
           })
@@ -500,21 +498,11 @@ export const exportRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .orderBy(asc(weights.measuredOn));
 
         csv = toCsv(
-          [
-            'date',
-            'weight_lb',
-            'weight_kg',
-            'impedance_ohm',
-            'body_fat_pct',
-            'origin',
-            'measured_at',
-          ],
+          ['date', 'weight_lb', 'weight_kg', 'origin', 'measured_at'],
           rows.map((w) => [
             w.measuredOn,
             round(kgToLb(w.weightKg), 1),
             round(w.weightKg, 2),
-            w.impedanceOhm,
-            w.bodyFatPct,
             w.origin,
             w.measuredAt.toISOString(),
           ]),

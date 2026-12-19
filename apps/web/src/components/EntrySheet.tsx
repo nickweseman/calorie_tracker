@@ -12,10 +12,9 @@ import {
   type ServingPortionSelection,
 } from '@eats/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { AmountUnitInput } from './AmountUnitInput.tsx';
-import { FoodCurationEditor } from './FoodCurationEditor.tsx';
 import { FoodScalePanel } from './FoodScale.tsx';
 import { ServingChips } from './ServingChips.tsx';
 import { SourceBadge } from './SourceBadge.tsx';
@@ -24,6 +23,13 @@ import { Button, ErrorNote, EstimatedMark, OneOffMark, Field, StepperField, Togg
 import { api, ApiError } from '../lib/api.ts';
 import { removeEntry } from '../lib/pendingRemoval.ts';
 import { useLogMutations, useMealSlots } from '../lib/queries.ts';
+
+const FoodCurationEditor = lazy(() =>
+  import('./FoodCurationEditor.tsx').then((m) => ({ default: m.FoodCurationEditor })),
+);
+const EditNutritionSheet = lazy(() =>
+  import('./EditNutritionSheet.tsx').then((m) => ({ default: m.EditNutritionSheet })),
+);
 
 /** "15:05", in local time. */
 const clockOf = (iso: string) => {
@@ -81,6 +87,7 @@ export function EntrySheet({
   const [staleConflict, setStaleConflict] = useState(false);
   const [discardWarn, setDiscardWarn] = useState(false);
   const [curating, setCurating] = useState(false);
+  const [editingNutrition, setEditingNutrition] = useState(false);
   const curationDirtyRef = useRef(false);
 
   const initialGramsStr = String(
@@ -218,6 +225,29 @@ export function EntrySheet({
     { id: entry.slotId, name: entry.slotName, slug: null, sortOrder: 0, defaultTime: null, archivedAt: null },
   ];
 
+  if (editingNutrition && food.data) {
+    return (
+      <Sheet
+        key="edit-nutrition"
+        title={`Edit nutrition · ${food.data.name}`}
+        onClose={() => setEditingNutrition(false)}
+      >
+        <Suspense fallback={null}>
+          <EditNutritionSheet
+            food={food.data}
+            entry={entry}
+            date={date}
+            onSaved={() => {
+              setEditingNutrition(false);
+              onClose();
+            }}
+            onCancel={() => setEditingNutrition(false)}
+          />
+        </Suspense>
+      </Sheet>
+    );
+  }
+
   if (curating && food.data) {
     return (
       <Sheet
@@ -234,16 +264,18 @@ export function EntrySheet({
           setCurating(false);
         }}
       >
-        <FoodCurationEditor
-          food={food.data}
-          onDirtyChange={(d) => {
-            curationDirtyRef.current = d;
-          }}
-          onSaved={() => {
-            curationDirtyRef.current = false;
-            setCurating(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <FoodCurationEditor
+            food={food.data}
+            onDirtyChange={(d) => {
+              curationDirtyRef.current = d;
+            }}
+            onSaved={() => {
+              curationDirtyRef.current = false;
+              setCurating(false);
+            }}
+          />
+        </Suspense>
       </Sheet>
     );
   }
@@ -317,14 +349,25 @@ export function EntrySheet({
               </span>
             )}
           </div>
-          {!entry.food.oneOff && food.data && (
-            <button
-              type="button"
-              onClick={() => setCurating(true)}
-              className="text-accent text-[12px] font-medium underline underline-offset-4"
-            >
-              Polish / Customize
-            </button>
+          {food.data && (
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setEditingNutrition(true)}
+                className="text-accent text-[12px] font-medium underline underline-offset-4"
+              >
+                Edit nutrition
+              </button>
+              {!entry.food.oneOff && (
+                <button
+                  type="button"
+                  onClick={() => setCurating(true)}
+                  className="text-muted active:text-ink text-[12px] font-medium underline underline-offset-4"
+                >
+                  Polish / Customize
+                </button>
+              )}
+            </div>
           )}
         </div>
 

@@ -1186,6 +1186,7 @@ function SearchResults({
                   className={`${ROW} min-w-0 flex-1 gap-3`}
                 >
                   <FoodIcon
+                    size="md"
                     attributes={c.thumb ? { images: { thumb: c.thumb } } : null}
                     name={c.name}
                     brand={c.brand}
@@ -1260,7 +1261,7 @@ function CandidateList({
               onClick={() => onPick(c)}
               className={`${ROW} min-w-0 flex-1 gap-3`}
             >
-              <FoodIcon attributes={c.attributes} name={c.name} brand={c.brand} />
+              <FoodIcon size="md" attributes={c.attributes} name={c.name} brand={c.brand} />
               <span className="min-w-0 flex-1 space-y-1 text-left">
                 <FoodName name={c.name} brand={c.brand} />
                 <span className="flex flex-wrap items-center gap-1.5">
@@ -1357,6 +1358,7 @@ function FoodList({
               className={`${ROW} min-w-0 flex-1 gap-3`}
             >
               <FoodIcon
+                size="md"
                 foodId={f.id}
                 hasPhoto={f.hasPhoto}
                 hasManualPhoto={f.hasManualPhoto}

@@ -511,6 +511,7 @@ export function Foods() {
                   >
                     {selected && <Tick on={selected.has(f.id)} />}
                     <FoodIcon
+                      size="md"
                       foodId={f.id}
                       hasPhoto={f.hasPhoto}
                       hasManualPhoto={f.hasManualPhoto}

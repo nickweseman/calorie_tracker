@@ -519,9 +519,19 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
   r.post(
     '/weights',
-    { schema: { body: createWeightBody, response: { 200: weightEntryResponse } } },
-    async (req) => {
+    {
+      schema: {
+        body: createWeightBody,
+        response: { 200: weightEntryResponse, 400: errorResponse },
+      },
+    },
+    async (req, reply) => {
       const user = await requireUser(req);
+      if (req.body.measuredOn && req.body.measuredOn > toDateKey()) {
+        return reply
+          .status(400)
+          .send({ error: "Can't log a weight for a future date." });
+      }
       return upsertWeight(db, user.id, req.body, 'web');
     },
   );

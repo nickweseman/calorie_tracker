@@ -18,6 +18,11 @@ import {
 } from '@eats/shared';
 import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError } from './api.ts';
+import {
+  clearOfflineSnapshots,
+  peekDaySnapshot,
+  peekMeSnapshot,
+} from './offlineSnapshot.ts';
 import { useHiddenOn, without } from './pendingRemoval.ts';
 
 /**
@@ -72,10 +77,15 @@ export function useMe(): UseQueryResult<UserResponse | null> {
       try {
         return await api.me();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) return null;
+        if (err instanceof ApiError && err.status === 401) {
+          clearOfflineSnapshots();
+          return null;
+        }
         throw err;
       }
     },
+    initialData: () => peekMeSnapshot() ?? undefined,
+    initialDataUpdatedAt: 0,
     retry: false,
     staleTime: 5 * 60_000,
   });
@@ -91,6 +101,8 @@ export function useDay(date: string) {
   return useQuery({
     queryKey: keys.day(date),
     queryFn: ({ signal }) => api.day(date, signal),
+    initialData: () => peekDaySnapshot(date) ?? undefined,
+    initialDataUpdatedAt: 0,
     select,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
@@ -209,13 +221,15 @@ export function useWarmCache(enabled: boolean): void {
   useEffect(() => {
     if (!enabled || saveDataEnabled()) return;
 
-    // Phase 13 WS10: only warm lightweight shell metadata, never the full food
-    // list or 90 days of weights on every app mount.
-    void qc.prefetchQuery({
-      queryKey: keys.mealSlots(false),
-      queryFn: () => api.mealSlots(false),
-    });
-    void qc.prefetchQuery({ queryKey: keys.goals, queryFn: api.goals });
+    // Defer warming until after the initial render + Today fetch settle.
+    const timer = window.setTimeout(() => {
+      void qc.prefetchQuery({
+        queryKey: keys.mealSlots(false),
+        queryFn: () => api.mealSlots(false),
+      });
+      void qc.prefetchQuery({ queryKey: keys.goals, queryFn: api.goals });
+    }, 800);
+    return () => window.clearTimeout(timer);
   }, [enabled, qc]);
 }
 
@@ -228,12 +242,15 @@ export function usePrefetchAdjacentDays(date: string): void {
 
   useEffect(() => {
     if (saveDataEnabled()) return;
-    for (const neighbour of [addDays(date, -1), addDays(date, 1)]) {
-      void qc.prefetchQuery({
-        queryKey: keys.day(neighbour),
-        queryFn: () => api.day(neighbour),
-      });
-    }
+    const timer = window.setTimeout(() => {
+      for (const neighbour of [addDays(date, -1), addDays(date, 1)]) {
+        void qc.prefetchQuery({
+          queryKey: keys.day(neighbour),
+          queryFn: () => api.day(neighbour),
+        });
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
   }, [date, qc]);
 }
 
@@ -277,6 +294,8 @@ export function useLogMutations(date: string) {
       eatenAt?: string;
       note?: string | null;
       expectedUpdatedAt?: string;
+      foodId?: string;
+      refreshNutrition?: boolean;
     }) => api.updateEntry(vars.id, vars),
     onSuccess: (_entry, vars) => {
       settle();

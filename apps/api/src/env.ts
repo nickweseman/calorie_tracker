@@ -36,6 +36,12 @@ const envSchema = z.object({
   GEMINI_MODELS: optionalKey,
   ANTHROPIC_API_KEY: optionalKey,
   ANTHROPIC_MODEL: z.string().min(1).default('claude-sonnet-4-5'),
+  /** Optional OpenAI key for Whisper audio transcription fallback. */
+  OPENAI_API_KEY: optionalKey,
+  /** Comma-separated LLM provider order for voice parsing (default: "gemini,anthropic"). */
+  VOICE_PROVIDER_ORDER: optionalKey,
+  /** Comma-separated transcription provider order (default: "gemini,openai"). */
+  VOICE_TRANSCRIBE_ORDER: optionalKey,
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().default('127.0.0.1'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),

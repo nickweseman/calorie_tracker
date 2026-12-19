@@ -844,6 +844,41 @@ export const idempotencyKeys = pgTable(
   ],
 );
 
+/**
+ * Queue of new-food candidates from voice notes (iOS Shortcut or skipped in-app)
+ * awaiting user approval before creating the food and logging the entry.
+ */
+export const voicePendingApprovals = pgTable(
+  'voice_pending_approvals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    groupId: uuid('group_id').notNull(),
+    transcript: text('transcript').notNull(),
+    loggedOn: text('logged_on').notNull(),
+    slotId: uuid('slot_id')
+      .notNull()
+      .references(() => mealSlots.id, { onDelete: 'cascade' }),
+    spokenQuery: text('spoken_query').notNull(),
+    grams: real('grams').notNull(),
+    quantity: real('quantity').notNull(),
+    unit: text('unit').notNull(),
+    qualifier: text('qualifier'),
+    externalSource: text('external_source').notNull(),
+    externalSourceId: text('external_source_id').notNull(),
+    candidateName: text('candidate_name').notNull(),
+    candidateBrand: text('candidate_brand'),
+    candidateKcal100g: real('candidate_kcal_100g'),
+    candidateSummary: text('candidate_summary'),
+    gramsUnknown: boolean('grams_unknown').notNull().default(false),
+    origin: originEnum('origin').notNull().default('api'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('voice_pending_user_created_idx').on(t.userId, t.createdAt)],
+);
+
 export interface StoredPackshotCandidate {
   url: string;
   matchedName: string;

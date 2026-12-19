@@ -2,6 +2,7 @@ import {
   atwaterAgrees,
   barcodeKey,
   DETAIL_NUTRIENTS,
+  inferSugarAlcoholFactor,
   netCarbs,
   round,
   toDateKey,
@@ -182,6 +183,13 @@ export function NewFood() {
       setManualServingG('');
       if (res.name && !name.trim()) setName(res.name);
       if (res.brand && !brand.trim()) setBrand(res.brand);
+      if (
+        res.suggestedSugarAlcoholFactor !== null &&
+        res.suggestedSugarAlcoholFactor !== undefined &&
+        !factor.trim()
+      ) {
+        setFactor(String(res.suggestedSugarAlcoholFactor));
+      }
       if (res.per100g) {
         applyPer100g(
           res.per100g,
@@ -371,7 +379,11 @@ export function NewFood() {
     const v = parsedDetails[d.per100g];
     return v !== null && !(Number.isFinite(v) && v >= 0 && v <= d.max100g);
   });
-  const parsedFactor = factor.trim() ? num(factor) : 0;
+  const inferredFactor =
+    (parsedDetails.sugarAlcohols100g ?? 0) > 0
+      ? inferSugarAlcoholFactor(name, brand)
+      : null;
+  const parsedFactor = factor.trim() ? num(factor) : (inferredFactor ?? 0);
   const badFactor = !(Number.isFinite(parsedFactor) && parsedFactor >= 0 && parsedFactor <= 1);
   const knownDetails = DETAIL_NUTRIENTS.filter((d) => parsedDetails[d.per100g] !== null).length;
 
@@ -431,7 +443,9 @@ export function NewFood() {
         carbs100g: parsed.carbs100g,
         protein100g: parsed.protein100g,
         ...parsedDetails,
-        sugarAlcoholFactor: parsedFactor,
+        sugarAlcoholFactor: factor.trim()
+          ? parsedFactor
+          : (inferredFactor ?? (editingId ? 0 : undefined)),
         estimated,
         servings: cleanedServings,
       };

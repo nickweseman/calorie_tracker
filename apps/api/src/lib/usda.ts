@@ -192,6 +192,8 @@ export function mapUsdaFood(raw: unknown): ExternalFood | null {
     ? String(o.brandName || o.brandOwner || '').trim()
     : '';
   const gtin = typeof o.gtinUpc === 'string' ? o.gtinUpc.trim() : '';
+  const ingredients =
+    typeof o.ingredients === 'string' && o.ingredients.trim() ? o.ingredients.trim() : null;
   return {
     source: 'usda',
     sourceId: String(fdcId),
@@ -201,6 +203,7 @@ export function mapUsdaFood(raw: unknown): ExternalFood | null {
     per100g,
     gramsUnknown: false,
     servings: usdaServings(o),
+    ingredients,
   };
 }
 

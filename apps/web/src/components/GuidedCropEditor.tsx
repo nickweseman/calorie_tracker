@@ -134,7 +134,7 @@ export function GuidedCropEditor({
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas unavailable.');
 
-      ctx.fillStyle = '#FAF8F5';
+      ctx.fillStyle = '#CBD5E1';
       ctx.fillRect(0, 0, outSize, outSize);
 
       // Contain-fit base dimensions (matching CSS object-contain in the square sample box)
@@ -199,7 +199,7 @@ export function GuidedCropEditor({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
-        className="border-line relative mx-auto aspect-square w-full max-w-[210px] touch-none overflow-hidden rounded-2xl border bg-[#FAF8F5] select-none sm:max-w-[260px]"
+        className="border-line relative mx-auto aspect-square w-full max-w-[210px] touch-none overflow-hidden rounded-2xl border bg-[#CBD5E1] select-none sm:max-w-[260px]"
       >
         <img
           src={src}
@@ -233,7 +233,7 @@ export function GuidedCropEditor({
       {/* Live previews at actual 56px row size & 48px Today size on light & dark rows */}
       <div className="grid grid-cols-2 gap-2">
         <div className="flex items-center gap-2.5 rounded-xl border border-stone-200 bg-white p-2 text-stone-900">
-          <span className="relative size-14 shrink-0 overflow-hidden rounded-[12px] border border-stone-200 bg-[#FAF8F5]">
+          <span className="relative size-14 shrink-0 overflow-hidden rounded-[12px] border border-black/20 bg-[#CBD5E1] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]">
             <img
               src={src}
               alt=""
@@ -247,7 +247,7 @@ export function GuidedCropEditor({
           </div>
         </div>
         <div className="flex items-center gap-2.5 rounded-xl border border-stone-700 bg-stone-900 p-2 text-stone-100">
-          <span className="relative size-12 shrink-0 overflow-hidden rounded-[10px] border border-stone-600 bg-[#FAF8F5]">
+          <span className="relative size-12 shrink-0 overflow-hidden rounded-[10px] border border-black/20 bg-[#CBD5E1] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]">
             <img
               src={src}
               alt=""

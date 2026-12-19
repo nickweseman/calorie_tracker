@@ -199,17 +199,29 @@ export const adjustedKcalPer100g = (
 ): number => Math.max(0, round(food.kcal100g, 1));
 
 /**
- * Suggest a default sugar-alcohol subtraction factor from food name/brand when
- * sugar alcohols are present and no explicit factor was set.
- * Erythritol / monk fruit blends: 1.0; maltitol / sorbitol / xylitol: 0.5.
+ * Suggest a default sugar-alcohol subtraction factor from food name, brand,
+ * and/or ingredients list when sugar alcohols are present and no explicit
+ * factor was set.
+ * Erythritol / monk fruit blends: 1.0; maltitol / sorbitol / xylitol / etc.: 0.5.
+ * When both classes appear (e.g. in an ingredients list), whichever appears
+ * first wins because ingredients are ordered by weight.
  */
 export function inferSugarAlcoholFactor(
   name: string,
   brand?: string | null,
+  ingredients?: string | null,
 ): number | null {
-  const hay = `${name} ${brand ?? ''}`.toLowerCase();
-  if (/\b(erythritol|swerve|lakanto|truvia|monk\s*fruit)\b/.test(hay)) return 1;
-  if (/\b(maltitol|sorbitol|xylitol|isomalt|lactitol)\b/.test(hay)) return 0.5;
+  const hay = `${name} ${brand ?? ''} ${ingredients ?? ''}`.toLowerCase();
+  const fullMatch = /\b(erythritol|swerve|lakanto|truvia|monk\s*fruit)\b/.exec(hay);
+  const halfMatch =
+    /\b(maltitol|sorbitol|xylitol|isomalt|lactitol|mannitol|polyglycitol|hydrogenated\s+starch)\b/.exec(
+      hay,
+    );
+  if (fullMatch && halfMatch) {
+    return fullMatch.index <= halfMatch.index ? 1 : 0.5;
+  }
+  if (fullMatch) return 1;
+  if (halfMatch) return 0.5;
   return null;
 }
 

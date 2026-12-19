@@ -19,6 +19,7 @@ import type {
   DefaultMealResponse,
   DefaultOverrideBody,
   DuplicateGroupResponse,
+  EnqueueVoicePendingBody,
   EntryStatus,
   FatSecretStatus,
   FoodResponse,
@@ -55,6 +56,11 @@ import type {
   UpdateSavedMealBody,
   UserResponse,
   UsualsResponse,
+  VoiceParseBody,
+  VoiceParseResponse,
+  VoicePendingQueueResponse,
+  VoiceTranscribeBody,
+  VoiceTranscribeResponse,
   WeightEntryResponse,
 } from '@eats/shared';
 import {
@@ -319,6 +325,8 @@ export const api = {
       eatenAt?: string;
       note?: string | null;
       expectedUpdatedAt?: string;
+      foodId?: string;
+      refreshNutrition?: boolean;
     },
   ) => send<LogEntryResponse>('PATCH', `/log/${id}`, body),
   deleteEntry: (id: string) => send<{ ok: boolean }>('DELETE', `/log/${id}`),
@@ -326,6 +334,36 @@ export const api = {
     sendIdempotent<LogEntryResponse>('POST', '/log/quick-add', body),
   setDayNote: (date: string, note: string | null) =>
     send<DayNoteResponse>('PUT', '/log/day-note', { date, note }),
+  voiceTranscribe: (body: VoiceTranscribeBody) =>
+    request<VoiceTranscribeResponse>(
+      '/log/voice/transcribe',
+      { method: 'POST', body: JSON.stringify(body) },
+      45_000,
+    ),
+  voiceParse: (body: VoiceParseBody) =>
+    request<VoiceParseResponse>(
+      '/log/voice/parse',
+      { method: 'POST', body: JSON.stringify(body) },
+      45_000,
+    ),
+  voicePending: (signal?: AbortSignal) =>
+    get<VoicePendingQueueResponse>('/log/voice/pending', signal),
+  enqueueVoicePending: (body: EnqueueVoicePendingBody) =>
+    send<{ groupId: string; count: number }>('POST', '/log/voice/pending', body),
+  approveVoicePending: (id: string) =>
+    send<{ ok: boolean; entryId: string; foodId: string; loggedOn: string }>(
+      'POST',
+      `/log/voice/pending/${id}/approve`,
+    ),
+  dismissVoicePending: (id: string) =>
+    send<{ ok: boolean }>('DELETE', `/log/voice/pending/${id}`),
+  approveAllVoicePending: () =>
+    send<{ approved: number; failed: number; dates: string[] }>(
+      'POST',
+      '/log/voice/pending/approve-all',
+    ),
+  voiceUndo: (entryIds: string[]) =>
+    send<{ ok: boolean; deleted: number }>('POST', '/log/voice/undo', { entryIds }),
   confirmSlot: (body: ConfirmSlotBody) =>
     sendIdempotent<{ ok: boolean }>('POST', '/log/confirm-slot', body),
   copyLog: (body: CopyLogBody) =>

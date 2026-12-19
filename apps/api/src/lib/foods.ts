@@ -890,11 +890,16 @@ export async function upsertExternalFood(
       .limit(1);
     if (taken && taken.sourceId !== food.sourceId) barcode = null;
   }
+  const inferredSa =
+    (food.per100g.sugarAlcohols100g ?? 0) > 0
+      ? inferSugarAlcoholFactor(food.name, food.brand, food.ingredients)
+      : null;
   const fields = {
     name: food.name,
     brand: food.brand,
     barcode,
     ...food.per100g,
+    ...(inferredSa !== null ? { sugarAlcoholFactor: inferredSa } : {}),
     gramsUnknown: food.gramsUnknown,
     ...(food.attributes !== undefined ? { attributes: food.attributes } : {}),
     offFetchedAt: new Date(),
@@ -933,6 +938,10 @@ export async function upsertOffFood(
   product: Extract<OffProduct, { status: 'ok' }>,
   origin: Origin = 'web',
 ): Promise<FoodResponse> {
+  const inferredSa =
+    (product.per100g.sugarAlcohols100g ?? 0) > 0
+      ? inferSugarAlcoholFactor(product.name, product.brand, product.ingredients)
+      : null;
   const [row] = await db
     .insert(foods)
     .values({
@@ -945,6 +954,7 @@ export async function upsertOffFood(
       name: product.name,
       brand: product.brand,
       ...product.per100g,
+      ...(inferredSa !== null ? { sugarAlcoholFactor: inferredSa } : {}),
       ...(product.images ? { attributes: { images: product.images } } : {}),
       offFetchedAt: new Date(),
     })
@@ -955,6 +965,7 @@ export async function upsertOffFood(
         name: product.name,
         brand: product.brand,
         ...product.per100g,
+        ...(inferredSa !== null ? { sugarAlcoholFactor: inferredSa } : {}),
         ...(product.images ? { attributes: { images: product.images } } : {}),
         offFetchedAt: new Date(),
       },

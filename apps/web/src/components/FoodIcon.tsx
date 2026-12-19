@@ -213,14 +213,28 @@ export function FoodIcon({
           ? 'size-16 rounded-[14px]'
           : 'size-20 rounded-2xl';
   const glyphSize =
-    size === 'xs' ? 'size-5' : size === 'sm' ? 'size-6' : size === 'md' ? 'size-7' : 'size-8';
-  const tilePadding = size === 'xs' ? 'p-0.5' : 'p-1';
+    size === 'xxs'
+      ? 'size-6' // 24px in 36px (67%)
+      : size === 'xs'
+        ? 'size-8' // 32px in 48px (67%)
+        : size === 'sm'
+          ? 'size-[38px]' // 38px in 56px (68%)
+          : size === 'md'
+            ? 'size-11' // 44px in 64px (69%)
+            : 'size-14'; // 56px in 80px (70%)
+  const tilePadding = 'p-0.5';
+  const genericPadding = size === 'xxs' ? 'p-0.5' : 'p-1';
 
   const effectiveVersion = cacheBust ?? photoVersion;
   const photoUrl =
     foodId && !failedUploaded
       ? `/api/foods/${foodId}/photo${effectiveVersion ? `?v=${effectiveVersion}` : ''}`
       : null;
+
+  const tileSurface =
+    'border border-black/20 bg-[#CBD5E1] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]';
+  const genericImgClass =
+    'size-full object-contain drop-shadow-[0_0.5px_1px_rgba(0,0,0,0.52)] drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]';
 
   // 1. Explicit manual override wins everywhere.
   if (iconOverride) {
@@ -229,12 +243,12 @@ export function FoodIcon({
       if (generic) {
         return (
           <span
-            className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
+            className={`${dim} ${tileSurface} ${genericPadding} grid shrink-0 place-items-center overflow-hidden`}
           >
             <img
               src={generic.dataUrl}
               alt={name}
-              className="size-full object-contain"
+              className={genericImgClass}
             />
           </span>
         );
@@ -242,7 +256,7 @@ export function FoodIcon({
     } else if (iconOverride === 'photo' && photoUrl) {
       return (
         <span
-          className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+          className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
         >
           <img
             src={photoUrl}
@@ -256,7 +270,7 @@ export function FoodIcon({
     } else if (iconOverride.startsWith('url:') && !failedRemote) {
       return (
         <span
-          className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+          className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
         >
           <img
             src={iconOverride.slice(4)}
@@ -274,7 +288,7 @@ export function FoodIcon({
   if (hasManualPhoto && photoUrl) {
     return (
       <span
-        className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+        className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
       >
         <img
           src={photoUrl}
@@ -294,9 +308,9 @@ export function FoodIcon({
   if (matchedGeneric && isGenericFood(name, brand) && !barcode) {
     return (
       <span
-        className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
+        className={`${dim} ${tileSurface} ${genericPadding} grid shrink-0 place-items-center overflow-hidden`}
       >
-        <img src={matchedGeneric.dataUrl} alt={name} className="size-full object-contain" />
+        <img src={matchedGeneric.dataUrl} alt={name} className={genericImgClass} />
       </span>
     );
   }
@@ -305,7 +319,7 @@ export function FoodIcon({
   if (hasPhoto && photoUrl) {
     return (
       <span
-        className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+        className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
       >
         <img
           src={photoUrl}
@@ -323,7 +337,7 @@ export function FoodIcon({
   if (remoteUrl) {
     return (
       <span
-        className={`${dim} ${tilePadding} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5]`}
+        className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
       >
         <img
           src={remoteUrl}
@@ -340,19 +354,19 @@ export function FoodIcon({
   if (matchedGeneric) {
     return (
       <span
-        className={`${dim} border-line/50 grid shrink-0 place-items-center overflow-hidden border bg-[#FAF8F5] p-1.5`}
+        className={`${dim} ${tileSurface} ${genericPadding} grid shrink-0 place-items-center overflow-hidden`}
       >
-        <img src={matchedGeneric.dataUrl} alt={name} className="size-full object-contain" />
+        <img src={matchedGeneric.dataUrl} alt={name} className={genericImgClass} />
       </span>
     );
   }
 
-  // 5. Clean SVG category glyph on the same #FAF8F5 light tile (never dark or blank).
+  // 7. Clean SVG category glyph on the same neutral tile (never dark or blank).
   const category = inferFoodIconCategory(name, brand, attributes);
   return (
     <span
       aria-hidden
-      className={`${dim} ${CATEGORY_COLORS[category]} border-line/50 grid shrink-0 place-items-center border bg-[#FAF8F5]`}
+      className={`${dim} ${CATEGORY_COLORS[category]} ${tileSurface} grid shrink-0 place-items-center`}
     >
       <CategoryGlyph category={category} className={glyphSize} />
     </span>

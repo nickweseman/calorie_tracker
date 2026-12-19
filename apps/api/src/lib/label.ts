@@ -1,5 +1,6 @@
 import {
   atwaterAgrees,
+  inferSugarAlcoholFactor,
   round,
   STORED_NUTRIENTS,
   type DetailPer100gKey,
@@ -38,6 +39,7 @@ const LABEL_PROMPT = `Read this nutrition label photo and return ONLY a JSON obj
 {
   "name": string or null (product name if clearly visible on the package, else null),
   "brand": string or null (brand name if clearly visible, else null),
+  "ingredients": string or null (ingredients list if visible on the package, else null),
   "basis": "per_serving" or "per_100g" ("per_serving" for standard US Nutrition Facts labels; "per_100g" if the numbers read are from a per-100g / per-100ml column),
   "servingLabel": string or null (household serving size, e.g. "1 cup", "2 tbsp", "1 bar", "1 can", without the gram weight in parentheses),
   "servingGrams": number or null (metric serving weight in grams or mL from the serving size line, e.g. 240 from "1 cup (240mL)" or 28 from "1 oz (28g)"),
@@ -186,14 +188,23 @@ export function parseLabelResult(
     );
   }
 
+  const parsedName = cleanText(o.name, 200);
+  const parsedBrand = cleanText(o.brand, 120);
+  const parsedIngredients = cleanText(o.ingredients, 1500);
+  const suggestedSugarAlcoholFactor =
+    (perServing.sugarAlcoholsG ?? 0) > 0
+      ? inferSugarAlcoholFactor(parsedName ?? '', parsedBrand, parsedIngredients)
+      : null;
+
   return {
-    name: cleanText(o.name, 200),
-    brand: cleanText(o.brand, 120),
+    name: parsedName,
+    brand: parsedBrand,
     basis,
     servingLabel: label,
     servingGrams,
     perServing,
     per100g,
+    suggestedSugarAlcoholFactor,
     warnings,
   };
 }

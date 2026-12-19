@@ -24,6 +24,7 @@ import type { LabelReader } from './lib/label.ts';
 import type { MealPhotoReader } from './lib/meal-photo.ts';
 import type { OffClient } from './lib/off.ts';
 import type { UsdaClient } from './lib/usda.ts';
+import type { VoiceClient } from './lib/voice.ts';
 import { authRoutes } from './routes/auth.ts';
 import { biometricsRoutes } from './routes/biometrics.ts';
 import { exportRoutes } from './routes/export.ts';
@@ -55,6 +56,8 @@ export interface AppDeps {
   labelReader?: LabelReader | null;
   /** Vision API whole-meal photo scanner; null or absent when neither Gemini nor Anthropic key is set. */
   mealPhotoReader?: MealPhotoReader | null;
+  /** Voice transcription & tool-calling food parser; null when no AI key is configured. */
+  voiceClient?: VoiceClient | null;
 }
 
 function computeServerVersion(): { version: string; commit: string } {
@@ -151,7 +154,21 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.decorateRequest('user', null);
 
   // Resolve the session once per request so routes can just read req.user.
+  // Skip static asset paths so JS/CSS/font/SVG icon requests never hit PostgreSQL.
   app.addHook('onRequest', async (req) => {
+    const url = req.url;
+    if (
+      url.startsWith('/assets/') ||
+      url.startsWith('/icons/') ||
+      url.startsWith('/icon-') ||
+      url.startsWith('/workbox-') ||
+      url === '/favicon.png' ||
+      url === '/apple-touch-icon.png' ||
+      url === '/manifest.webmanifest' ||
+      url === '/sw.js'
+    ) {
+      return;
+    }
     const token = req.cookies[SESSION_COOKIE];
     req.user = token ? await resolveSession(deps.db, token) : null;
   });
@@ -201,7 +218,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // In production the same process serves the built SPA. Unknown non-API paths
   // fall through to index.html so client-side routes survive a hard refresh.
   if (env.WEB_DIST) {
-    await app.register(fastifyStatic, { root: env.WEB_DIST, wildcard: false });
+    await app.register(fastifyStatic, {
+      root: env.WEB_DIST,
+      wildcard: false,
+      setHeaders(res, filePath) {
+        const normalized = filePath.replace(/\\/g, '/');
+        if (normalized.includes('/assets/')) {
+          res.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (normalized.includes('/icons/')) {
+          res.header('Cache-Control', 'public, max-age=604800');
+        } else if (normalized.endsWith('/index.html') || normalized.endsWith('/sw.js')) {
+          res.header('Cache-Control', 'no-cache');
+        }
+      },
+    });
     app.setNotFoundHandler((req, reply) => {
       // Serving index.html for everything made OAuth discovery fail in the
       // most confusing way available: a client probing /.well-known/... got

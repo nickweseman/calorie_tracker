@@ -8,24 +8,41 @@ import {
   type LogEntryResponse,
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import { CopySheet } from '../components/CopySheet.tsx';
 import { FoodIcon } from '../components/FoodIcon.tsx';
 import { SourceBadge } from '../components/SourceBadge.tsx';
 import { SourceCredit } from '../components/SourceCredit.tsx';
 import { DayTimeline } from '../components/DayTimeline.tsx';
-import { EntrySheet } from '../components/EntrySheet.tsx';
-import {
-  ApplyFavoriteSheet,
-  SaveFavoriteSheet,
-} from '../components/FavoriteMealSheets.tsx';
+import { VoiceLogButton } from '../components/VoiceLogButton.tsx';
 import {
   DaySummary,
   MACRO_META,
   MacroSplit,
   type MacroFocus,
 } from '../components/Macros.tsx';
+
+const CopySheet = lazy(() =>
+  import('../components/CopySheet.tsx').then((m) => ({ default: m.CopySheet })),
+);
+const EntrySheet = lazy(() =>
+  import('../components/EntrySheet.tsx').then((m) => ({ default: m.EntrySheet })),
+);
+const ApplyFavoriteSheet = lazy(() =>
+  import('../components/FavoriteMealSheets.tsx').then((m) => ({
+    default: m.ApplyFavoriteSheet,
+  })),
+);
+const SaveFavoriteSheet = lazy(() =>
+  import('../components/FavoriteMealSheets.tsx').then((m) => ({
+    default: m.SaveFavoriteSheet,
+  })),
+);
+const VoicePendingSheet = lazy(() =>
+  import('../components/VoicePendingSheet.tsx').then((m) => ({
+    default: m.VoicePendingSheet,
+  })),
+);
 import {
   AboutMark,
   Button,
@@ -179,10 +196,16 @@ export function Today() {
   const [dismissedWeighBanner, setDismissedWeighBanner] = useState(false);
   const [dismissedStalePlanBanner, setDismissedStalePlanBanner] = useState(false);
 
+  const [deferredReady, setDeferredReady] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDeferredReady(true), 600);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const recentPastSummary = useQuery({
     queryKey: keys.summary(addDays(today, -30), addDays(today, -1)),
     queryFn: ({ signal }) => api.summary(addDays(today, -30), addDays(today, -1), signal),
-    enabled: date === today,
+    enabled: date === today && deferredReady && Boolean(day.data),
     staleTime: 5 * 60_000,
   });
   const stalePlannedDays = (recentPastSummary.data ?? []).filter((d) =>
@@ -192,8 +215,16 @@ export function Today() {
   const latestWeights = useQuery({
     queryKey: ['weights', 'latest'],
     queryFn: ({ signal }) => api.latestWeightDates(signal),
-    enabled: date === today,
+    enabled: date === today && deferredReady && Boolean(day.data),
     staleTime: 5 * 60_000,
+  });
+
+  const [pendingVoiceOpen, setPendingVoiceOpen] = useState(false);
+  const voicePending = useQuery({
+    queryKey: ['voice', 'pending'] as const,
+    queryFn: ({ signal }) => api.voicePending(signal),
+    enabled: deferredReady && Boolean(day.data),
+    staleTime: 60_000,
   });
   const weighInAlert = (() => {
     if (date !== today || dismissedWeighBanner || !latestWeights.data) return null;
@@ -444,7 +475,23 @@ export function Today() {
           </div>
         )}
 
-        {weighInAlert && (
+        {voicePending.data && voicePending.data.totalCount > 0 && (
+        <div className="border-accent/40 bg-accent-soft/40 mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
+          <span className="text-ink font-medium">
+            {voicePending.data.totalCount} voice{' '}
+            {voicePending.data.totalCount === 1 ? 'item' : 'items'} pending approval
+          </span>
+          <button
+            type="button"
+            onClick={() => setPendingVoiceOpen(true)}
+            className="text-accent shrink-0 font-semibold underline underline-offset-4"
+          >
+            Review
+          </button>
+        </div>
+      )}
+
+      {weighInAlert && (
           <div className="bg-raised border-line mb-3 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
             <span className="text-muted">{weighInAlert}</span>
             <div className="flex shrink-0 items-center gap-2">
@@ -734,7 +781,9 @@ export function Today() {
       )}
 
       {editing && (
-        <EntrySheet entry={editing} date={date} onClose={() => setEditing(null)} />
+        <Suspense fallback={null}>
+          <EntrySheet entry={editing} date={date} onClose={() => setEditing(null)} />
+        </Suspense>
       )}
 
       {confirmRepeatSlot && (
@@ -871,44 +920,63 @@ export function Today() {
       )}
 
       {copyTarget && day.data && (
-        <CopySheet
-          fromDate={date}
-          slots={copyTarget.slot ? [copyTarget.slot] : day.data.slots}
-          singleSlot={copyTarget.slot}
-          onClose={() => setCopyTarget(null)}
-        />
+        <Suspense fallback={null}>
+          <CopySheet
+            fromDate={date}
+            slots={copyTarget.slot ? [copyTarget.slot] : day.data.slots}
+            singleSlot={copyTarget.slot}
+            onClose={() => setCopyTarget(null)}
+          />
+        </Suspense>
       )}
 
       {savingFavorite && (
-        <SaveFavoriteSheet
-          slot={savingFavorite}
-          onSaved={(created) => {
-            showNotice(`Saved "${created.name}" to Favorite meals`);
-            setApplyingFavorite(created);
-          }}
-          onClose={() => setSavingFavorite(null)}
-        />
+        <Suspense fallback={null}>
+          <SaveFavoriteSheet
+            slot={savingFavorite}
+            onSaved={(created) => {
+              showNotice(`Saved "${created.name}" to Favorite meals`);
+              setApplyingFavorite(created);
+            }}
+            onClose={() => setSavingFavorite(null)}
+          />
+        </Suspense>
       )}
 
       {applyingFavorite && (
-        <ApplyFavoriteSheet
-          meal={applyingFavorite}
-          initialDate={date}
-          initialSlotId={applyingFavorite.defaultSlotId ?? undefined}
-          defaultMultiDay
-          onApplied={(res) =>
-            showNotice(
-              `Planned "${applyingFavorite.name}" across ${res.days} ${res.days === 1 ? 'day' : 'days'}`,
-            )
-          }
-          onClose={() => setApplyingFavorite(null)}
-        />
+        <Suspense fallback={null}>
+          <ApplyFavoriteSheet
+            meal={applyingFavorite}
+            initialDate={date}
+            initialSlotId={applyingFavorite.defaultSlotId ?? undefined}
+            defaultMultiDay
+            onApplied={(res) =>
+              showNotice(
+                `Planned "${applyingFavorite.name}" across ${res.days} ${res.days === 1 ? 'day' : 'days'}`,
+              )
+            }
+            onClose={() => setApplyingFavorite(null)}
+          />
+        </Suspense>
       )}
       {day.data?.slots.some((s) => s.entries.some((e) => e.food.source === 'fatsecret')) && (
         <div className="pt-2 text-center">
           <SourceCredit source="fatsecret" />
         </div>
       )}
+
+      {pendingVoiceOpen && voicePending.data && (
+        <Suspense fallback={null}>
+          <VoicePendingSheet
+            queue={voicePending.data}
+            today={today}
+            onClose={() => setPendingVoiceOpen(false)}
+            onNotice={showNotice}
+          />
+        </Suspense>
+      )}
+
+      <VoiceLogButton date={date} onLogged={showNotice} />
     </div>
   );
 }
@@ -1050,12 +1118,12 @@ function EntryTile({
           type="button"
           {...dragProps}
           onClick={onOpen}
-          className={`press active:bg-raised flex min-w-0 flex-1 items-center rounded-xl py-2 text-left select-none ${
+          className={`press active:bg-raised flex min-w-0 flex-1 items-center rounded-xl py-1.5 text-left select-none ${
             isPlanned ? 'gap-1.5 px-1.5' : 'gap-2 px-2'
           }`}
         >
           <FoodIcon
-            size={isPlanned ? 'xxs' : 'xs'}
+            size={isPlanned ? 'xs' : 'sm'}
             foodId={entry.food.id}
             hasPhoto={entry.food.hasPhoto}
             hasManualPhoto={entry.food.hasManualPhoto}

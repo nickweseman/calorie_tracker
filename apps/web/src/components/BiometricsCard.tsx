@@ -3,7 +3,6 @@ import {
   computeCaliperBodyFat,
   inToCm,
   type CaliperMethod,
-  type WeightEntryResponse,
 } from '@eats/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
@@ -39,16 +38,13 @@ function shortDateLabel(date: string): string {
  * App-only waist circumference (inches, stored cm) and caliper skinfolds
  * (raw mm per site + computed BF% via Jackson-Pollock / Siri).
  * Never exported to or imported from Apple Health.
- * Caliper BF% and scale BIA BF% are charted as separate series and never averaged.
  */
 export function BiometricsCard({
   from,
   to,
-  weights,
 }: {
   from: string;
   to: string;
-  weights: WeightEntryResponse[];
 }) {
   const qc = useQueryClient();
   const today = useToday();
@@ -143,37 +139,20 @@ export function BiometricsCard({
     [entries],
   );
 
-  // Separate series for Caliper BF% and Scale BIA BF% — NEVER averaged together.
-  const bfSeries = useMemo(() => {
-    const byDate = new Map<
-      string,
-      { date: string; label: string; caliperBf?: number; scaleBf?: number }
-    >();
-    for (const e of entries) {
-      if (e.caliperBodyFatPct !== null) {
-        byDate.set(e.measuredOn, {
+  const bfSeries = useMemo(
+    () =>
+      entries
+        .filter((e) => e.caliperBodyFatPct !== null)
+        .map((e) => ({
           date: e.measuredOn,
           label: shortDateLabel(e.measuredOn),
-          caliperBf: e.caliperBodyFatPct,
-        });
-      }
-    }
-    for (const w of weights) {
-      if (w.bodyFatPct !== null) {
-        const cur = byDate.get(w.measuredOn) ?? {
-          date: w.measuredOn,
-          label: shortDateLabel(w.measuredOn),
-        };
-        cur.scaleBf = w.bodyFatPct;
-        byDate.set(w.measuredOn, cur);
-      }
-    }
-    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
-  }, [entries, weights]);
+          caliperBf: e.caliperBodyFatPct!,
+        })),
+    [entries],
+  );
 
   const latestWaist = waistSeries.at(-1) ?? null;
   const latestCaliper = [...entries].reverse().find((e) => e.caliperBodyFatPct !== null) ?? null;
-  const latestScaleBf = [...weights].reverse().find((w) => w.bodyFatPct !== null) ?? null;
 
   return (
     <Card>
@@ -195,7 +174,7 @@ export function BiometricsCard({
       </div>
 
       {/* Latest summary strip */}
-      <dl className="figure mb-3 grid grid-cols-3 gap-2 text-center">
+      <dl className="figure mb-3 grid grid-cols-2 gap-2 text-center">
         <div className="bg-surface rounded-xl py-2">
           <dt className="text-faint text-[10px]">Waist</dt>
           <dd className="text-ink text-[14px] font-semibold">
@@ -208,12 +187,6 @@ export function BiometricsCard({
             {latestCaliper?.caliperBodyFatPct != null
               ? `${latestCaliper.caliperBodyFatPct}%`
               : '—'}
-          </dd>
-        </div>
-        <div className="bg-surface rounded-xl py-2">
-          <dt className="text-faint text-[10px]">Scale BIA BF%</dt>
-          <dd className="text-muted text-[14px] font-semibold">
-            {latestScaleBf?.bodyFatPct != null ? `${latestScaleBf.bodyFatPct}%` : '—'}
           </dd>
         </div>
       </dl>
@@ -377,15 +350,7 @@ export function BiometricsCard({
 
       {bfSeries.length >= 2 && (
         <div className="mb-3">
-          <div className="mb-1 flex items-center justify-between">
-            <p className="text-muted text-[11px] font-medium">
-              Body fat % (separate series, never averaged)
-            </p>
-            <div className="flex items-center gap-2 text-[10px]">
-              <span className="text-emerald-600 dark:text-emerald-400">● Caliper</span>
-              <span className="text-violet-500">● Scale BIA</span>
-            </div>
-          </div>
+          <p className="text-muted mb-1 text-[11px] font-medium">Caliper body fat %</p>
           <div className="h-36 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={bfSeries} margin={{ top: 6, right: 8, left: -18, bottom: 0 }}>
@@ -396,10 +361,7 @@ export function BiometricsCard({
                   tick={{ fontSize: 10, fill: 'var(--color-faint)' }}
                 />
                 <Tooltip
-                  formatter={(v, name) => [
-                    `${v}%`,
-                    name === 'caliperBf' ? 'Caliper BF%' : 'Scale BIA BF%',
-                  ]}
+                  formatter={(v) => [`${v}%`, 'Caliper BF%']}
                   contentStyle={{
                     background: 'var(--color-card)',
                     border: '1px solid var(--color-line)',
@@ -413,15 +375,6 @@ export function BiometricsCard({
                   stroke="#10b981"
                   strokeWidth={2}
                   dot={{ r: 3 }}
-                  connectNulls
-                />
-                <Line
-                  type="monotone"
-                  dataKey="scaleBf"
-                  stroke="#8b5cf6"
-                  strokeWidth={2}
-                  strokeDasharray="4 3"
-                  dot={{ r: 2.5 }}
                   connectNulls
                 />
               </LineChart>

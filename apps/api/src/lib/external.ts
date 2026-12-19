@@ -23,6 +23,8 @@ export interface ExternalFood {
   servings: { label: string; grams: number }[];
   /** Optional enriched metadata (images, tri-state allergens/preferences, categories, form, tags). */
   attributes?: FoodAttributes | null | undefined;
+  /** Optional raw ingredients string (used for sugar-alcohol factor inference). */
+  ingredients?: string | null | undefined;
 }
 
 export type { ExternalCandidate };

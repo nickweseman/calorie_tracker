@@ -45,18 +45,25 @@ export function saveMeSnapshot(user: UserResponse): void {
   }
 }
 
-export function loadMeSnapshot(): UserResponse | null {
+/** Read the cached user without flipping into offline-snapshot mode (for instant cold-start hydration). */
+export function peekMeSnapshot(): UserResponse | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(ME_KEY);
     if (!raw) return null;
     const user = JSON.parse(raw) as UserResponse;
     if (user?.id) setOfflineUser(user.id);
-    emit({ usingSnapshot: true });
     return user;
   } catch {
     return null;
   }
+}
+
+export function loadMeSnapshot(): UserResponse | null {
+  const user = peekMeSnapshot();
+  if (!user) return null;
+  emit({ usingSnapshot: true });
+  return user;
 }
 
 export function clearOfflineSnapshots(): void {
@@ -97,16 +104,23 @@ export function saveDaySnapshot(date: string, day: DayResponse): void {
   }
 }
 
-export function loadDaySnapshot(date: string): DayResponse | null {
+/** Read a cached day without flipping into offline-snapshot mode (for instant cold-start hydration). */
+export function peekDaySnapshot(date: string): DayResponse | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(`${dayPrefix()}${date}`);
     if (!raw) return null;
-    emit({ usingSnapshot: true });
     return JSON.parse(raw) as DayResponse;
   } catch {
     return null;
   }
+}
+
+export function loadDaySnapshot(date: string): DayResponse | null {
+  const day = peekDaySnapshot(date);
+  if (!day) return null;
+  emit({ usingSnapshot: true });
+  return day;
 }
 
 export function saveSummarySnapshot(
