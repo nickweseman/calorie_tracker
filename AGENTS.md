@@ -416,6 +416,20 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
        - Deterministic high-confidence auto-commit (`assessVoiceItemConfidence` + `canAutoCommit`): all-matched unambiguous notes commit immediately on Today with an 8-second **`Logged N items (XXX kcal)` + `Undo`** toast (`POST /api/log/voice/undo`); new, unmatched, ambiguous, or low-confidence items open `VoiceConfirmSheet` with per-row **Approve / Skip** for new foods (skipped items enqueue into `voice_pending_approvals`).
        - iOS Shortcut / Action Button (`POST /v1/voice/log`, `POST /v1/voice/undo`, authenticated via revocable hashed Secret phrases, setup card in Settings): commits matched existing foods atomically, never creates unapproved external foods (enqueues them into `voice_pending_approvals` grouped by voice note for Today's pending approvals banner + `VoicePendingSheet` with per-row Approve/Dismiss and Approve all), and logs nothing on failure.
        - Tests: 15 new unit & DB tests in `apps/api/test/voice.test.ts` and `apps/api/test/voice.db.test.ts`.
+- **Today long-press fixes (2026-12-19): DONE (`94821fd`, `7b65507`).**
+  - **Long-press menu on default-meal items (`Today.tsx`):** the Add another / Remove menu was disabled for
+    `fromDefault` entries, so holding one (e.g. Half & Half) only started drag-to-move and showed the
+    floating name label. Now enabled for every entry: **Add another** logs a regular extra entry;
+    **Remove** on a default item calls `materializeDefault` `action: 'delete'` (skips that item for that
+    day only, default meal unchanged) with a "Default meal item" note in the dialog. Drag label still
+    appears briefly at 350 ms before the menu at 550 ms (drag before then to move the item).
+  - **iOS callout guard (`FoodIcon.tsx`, `styles.css`, `FoodPicker.tsx`):** all `FoodIcon` `<img>`s are
+    `draggable={false}` + `pointer-events-none`, and a `.no-callout` class (`-webkit-touch-callout: none`,
+    `-webkit-user-drag: none`, `user-select: none`) is on long-press rows (Today entries, Add-screen
+    pin/unpin rows) so iOS image/text previews never steal the hold.
+  - No new migration; still **418 tests passing**, typecheck and build clean, deployed live.
+  - Note: `npx prettier` from Git Bash ignored `.prettierrc.json` (`printWidth: 88`) and reflowed whole
+    files; don't run it blind on large files.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier on
   `generativelanguage.googleapis.com`, defaulting to 3-model chain
