@@ -1355,7 +1355,7 @@ function FoodList({
                 }
                 onPick(f);
               }}
-              className={`${ROW} min-w-0 flex-1 gap-3`}
+              className={`${ROW} no-callout min-w-0 flex-1 gap-3`}
             >
               <FoodIcon
                 size="md"

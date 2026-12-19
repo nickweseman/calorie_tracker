@@ -249,3 +249,14 @@ html.dragging body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Rows that own a long-press (Today entries, pinned staples): iOS must not
+   lift its own image/text callout, which steals the touch (pointercancel)
+   before the app's hold timer fires. */
+.no-callout,
+.no-callout * {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
+}

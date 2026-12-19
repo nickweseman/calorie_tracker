@@ -1118,7 +1118,7 @@ function EntryTile({
           type="button"
           {...dragProps}
           onClick={onOpen}
-          className={`press active:bg-raised flex min-w-0 flex-1 items-center rounded-xl py-1.5 text-left select-none ${
+          className={`press no-callout active:bg-raised flex min-w-0 flex-1 items-center rounded-xl py-1.5 text-left select-none ${
             isPlanned ? 'gap-1.5 px-1.5' : 'gap-2 px-2'
           }`}
         >

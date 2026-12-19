@@ -207,11 +207,11 @@ export function FoodIcon({
       ? 'size-9 rounded-[8px]' // 36x36 compact planned meal cards
       : size === 'xs'
         ? 'size-12 rounded-[10px]' // 48x48 Today meal cards
-      : size === 'sm'
-        ? 'size-14 rounded-[12px]' // 56x56 Add/recents/search/Foods
-        : size === 'md'
-          ? 'size-16 rounded-[14px]'
-          : 'size-20 rounded-2xl';
+        : size === 'sm'
+          ? 'size-14 rounded-[12px]' // 56x56 Add/recents/search/Foods
+          : size === 'md'
+            ? 'size-16 rounded-[14px]'
+            : 'size-20 rounded-2xl';
   const glyphSize =
     size === 'xxs'
       ? 'size-6' // 24px in 36px (67%)
@@ -234,7 +234,7 @@ export function FoodIcon({
   const tileSurface =
     'border border-black/20 bg-[#CBD5E1] shadow-[inset_0_1px_2px_rgba(0,0,0,0.12)]';
   const genericImgClass =
-    'size-full object-contain drop-shadow-[0_0.5px_1px_rgba(0,0,0,0.52)] drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]';
+    'pointer-events-none size-full object-contain drop-shadow-[0_0.5px_1px_rgba(0,0,0,0.52)] drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]';
 
   // 1. Explicit manual override wins everywhere.
   if (iconOverride) {
@@ -246,6 +246,7 @@ export function FoodIcon({
             className={`${dim} ${tileSurface} ${genericPadding} grid shrink-0 place-items-center overflow-hidden`}
           >
             <img
+              draggable={false}
               src={generic.dataUrl}
               alt={name}
               className={genericImgClass}
@@ -259,11 +260,12 @@ export function FoodIcon({
           className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
         >
           <img
+            draggable={false}
             src={photoUrl}
             alt={name}
             loading="lazy"
             onError={() => setFailedUploaded(true)}
-            className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+            className="pointer-events-none size-full object-contain contrast-[1.04] saturate-[1.06]"
           />
         </span>
       );
@@ -273,11 +275,12 @@ export function FoodIcon({
           className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
         >
           <img
+            draggable={false}
             src={iconOverride.slice(4)}
             alt={name}
             loading="lazy"
             onError={() => setFailedRemote(true)}
-            className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+            className="pointer-events-none size-full object-contain contrast-[1.04] saturate-[1.06]"
           />
         </span>
       );
@@ -291,11 +294,12 @@ export function FoodIcon({
         className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
       >
         <img
+          draggable={false}
           src={photoUrl}
           alt={name}
           loading="lazy"
           onError={() => setFailedUploaded(true)}
-          className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+          className="pointer-events-none size-full object-contain contrast-[1.04] saturate-[1.06]"
         />
       </span>
     );
@@ -310,7 +314,12 @@ export function FoodIcon({
       <span
         className={`${dim} ${tileSurface} ${genericPadding} grid shrink-0 place-items-center overflow-hidden`}
       >
-        <img src={matchedGeneric.dataUrl} alt={name} className={genericImgClass} />
+        <img
+          draggable={false}
+          src={matchedGeneric.dataUrl}
+          alt={name}
+          className={genericImgClass}
+        />
       </span>
     );
   }
@@ -322,11 +331,12 @@ export function FoodIcon({
         className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
       >
         <img
+          draggable={false}
           src={photoUrl}
           alt={name}
           loading="lazy"
           onError={() => setFailedUploaded(true)}
-          className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+          className="pointer-events-none size-full object-contain contrast-[1.04] saturate-[1.06]"
         />
       </span>
     );
@@ -340,11 +350,12 @@ export function FoodIcon({
         className={`${dim} ${tilePadding} ${tileSurface} grid shrink-0 place-items-center overflow-hidden`}
       >
         <img
+          draggable={false}
           src={remoteUrl}
           alt={name}
           loading="lazy"
           onError={() => setFailedRemote(true)}
-          className="size-full object-contain contrast-[1.04] saturate-[1.06]"
+          className="pointer-events-none size-full object-contain contrast-[1.04] saturate-[1.06]"
         />
       </span>
     );
@@ -356,7 +367,12 @@ export function FoodIcon({
       <span
         className={`${dim} ${tileSurface} ${genericPadding} grid shrink-0 place-items-center overflow-hidden`}
       >
-        <img src={matchedGeneric.dataUrl} alt={name} className={genericImgClass} />
+        <img
+          draggable={false}
+          src={matchedGeneric.dataUrl}
+          alt={name}
+          className={genericImgClass}
+        />
       </span>
     );
   }
