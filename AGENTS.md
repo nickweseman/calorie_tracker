@@ -435,6 +435,14 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     failed with "Couldn't access the microphone" until the PWA was relaunched. Voice now sets
     `'play-and-record'` before `getUserMedia` (one retry on stale-capture errors) and `'auto'` after;
     the error now shows the DOMException name.
+  - **Mic tap-or-hold (2026-12-19, `VoiceLogButton.tsx`):** a press shorter than 400 ms (`TAP_MAX_MS`)
+    is a tap: recording keeps going ("Listening… tap to send") until the next press stops it; a longer
+    press is hold-to-talk as before. `startingRef` blocks a double start while `getUserMedia` is pending.
+  - **Voice meal = Settings meal times (2026-12-19, `pickVoiceFallbackSlot` in `apps/api/src/lib/voice.ts`):**
+    with no meal spoken, voice (in-app and the iOS Shortcut) picks the slot whose Settings time is
+    closest to now (`guessSlot`, same as Add), not the fixed AI windows (`guessMeal`, now only used when no
+    slot has a time). A 6:07 PM note had gone to Dinner (fixed 5:30–6:30 window) instead of Snacks (7 PM).
+    Now **420 tests passing**.
   - Note: `npx prettier` from Git Bash ignored `.prettierrc.json` (`printWidth: 88`) and reflowed whole
     files; don't run it blind on large files.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes

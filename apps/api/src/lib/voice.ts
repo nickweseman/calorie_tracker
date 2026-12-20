@@ -2,6 +2,7 @@ import {
   addDays,
   densityForFood,
   guessMeal,
+  guessSlot,
   round,
   toDateKey,
   type FoodResponse,
@@ -1005,6 +1006,20 @@ async function runAnthropicToolLoop(opts: {
 }
 
 /**
+ * The meal a voice note goes to when none is spoken: the active slot whose
+ * Settings time is closest to now (same rule as the Add screen). Only if no slot
+ * has a time set does it fall back to the fixed breakfast/lunch/dinner/snack
+ * windows. Returns null when the fixed-window meal has no matching slot.
+ */
+export function pickVoiceFallbackSlot<
+  T extends { id: string; slug: string | null; defaultTime: string | null },
+>(slots: readonly T[], now = new Date()): T | null {
+  if (slots.some((s) => s.defaultTime)) return guessSlot(slots, now) ?? null;
+  const meal = guessMeal(now);
+  return slots.find((s) => s.slug === meal) ?? null;
+}
+
+/**
  * End-to-end voice transcript parsing + local-first MCP/DB food matching.
  *
  * Never creates or inserts new foods during parsing: existing own/logged foods
@@ -1028,7 +1043,12 @@ export async function parseAndMatchVoiceTranscript(opts: {
   // Load active meal slots and top usuals/pinned foods for immediate LLM context.
   const [activeSlots, sources, freqRows] = await Promise.all([
     db
-      .select({ id: mealSlots.id, name: mealSlots.name, slug: mealSlots.slug })
+      .select({
+        id: mealSlots.id,
+        name: mealSlots.name,
+        slug: mealSlots.slug,
+        defaultTime: mealSlots.defaultTime,
+      })
       .from(mealSlots)
       .where(and(eq(mealSlots.userId, userId), sql`${mealSlots.archivedAt} is null`))
       .orderBy(mealSlots.sortOrder),
@@ -1193,8 +1213,8 @@ export async function parseAndMatchVoiceTranscript(opts: {
     parsed.date ??
     (parsed.dateOffset !== null ? addDays(today, parsed.dateOffset) : today);
 
-  // Resolve target meal slot (voice override -> explicit defaultSlotId -> time-of-day guess)
-  const fallbackMeal = guessMeal(new Date());
+  // Resolve target meal slot (voice override -> explicit defaultSlotId -> the
+  // slot whose Settings time is closest to now)
   const resolvedSlot =
     (parsed.slotHint
       ? await resolveSlot(db, userId, { meal: parsed.slotHint })
@@ -1202,7 +1222,7 @@ export async function parseAndMatchVoiceTranscript(opts: {
     (opts.defaultSlotId
       ? await resolveSlot(db, userId, { slotId: opts.defaultSlotId })
       : null) ??
-    (await resolveSlot(db, userId, { meal: fallbackMeal })) ??
+    pickVoiceFallbackSlot(activeSlots) ??
     activeSlots[0];
 
   if (!resolvedSlot) {

@@ -11,6 +11,8 @@ const VoiceConfirmSheet = lazy(() =>
 type VoiceStage = 'idle' | 'recording' | 'transcribing' | 'parsing';
 
 const MIN_HOLD_MS = 300;
+/** A press shorter than this is a tap: recording keeps going until the next tap. */
+const TAP_MAX_MS = 400;
 const MAX_RECORDING_SEC = 60;
 
 function pickAudioMime(): string {
@@ -120,6 +122,13 @@ export function VoiceLogButton({
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
   const holdingRef = useRef(false);
+  /** True while getUserMedia is still pending, so a second press can't start twice. */
+  const startingRef = useRef(false);
+  const pressStartRef = useRef(0);
+  /** Tap mode: recording continues after release and the next press stops it. */
+  const tapModeRef = useRef(false);
+  const ignoreNextUpRef = useRef(false);
+  const [tapMode, setTapMode] = useState(false);
 
   const stopTracks = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -166,7 +175,7 @@ export function VoiceLogButton({
   const processBlob = async (blob: Blob, mimeType: string) => {
     if (blob.size < 400) {
       setStage('idle');
-      flashHint('Hold to talk, release to log');
+      flashHint('Hold to talk, or tap to start and tap to stop');
       return;
     }
     try {
@@ -229,7 +238,7 @@ export function VoiceLogButton({
   };
 
   const startRecording = async () => {
-    if (stage !== 'idle') return;
+    if (stage !== 'idle' || startingRef.current) return;
     setErrorMsg(null);
     setStatusMsg(null);
     cancelledRef.current = false;
@@ -246,10 +255,14 @@ export function VoiceLogButton({
     }
 
     let stream: MediaStream;
+    startingRef.current = true;
     try {
       stream = await requestMicStream();
     } catch (err) {
+      startingRef.current = false;
       holdingRef.current = false;
+      tapModeRef.current = false;
+      setTapMode(false);
       setAudioSessionType('auto');
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -264,7 +277,8 @@ export function VoiceLogButton({
       return;
     }
 
-    // User released finger while permission prompt was open.
+    startingRef.current = false;
+    // Hold released (or tap-mode stop pressed) before the mic was ready.
     if (!holdingRef.current) {
       stream.getTracks().forEach((t) => t.stop());
       setAudioSessionType('auto');
@@ -291,10 +305,12 @@ export function VoiceLogButton({
       const finalMime = rec.mimeType || mimeType || 'audio/mp4';
       stopTracks();
       recorderRef.current = null;
+      tapModeRef.current = false;
+      setTapMode(false);
 
       if (cancelledRef.current || elapsed < MIN_HOLD_MS) {
         setStage('idle');
-        if (!cancelledRef.current) flashHint('Hold to talk, release to log');
+        if (!cancelledRef.current) flashHint('Hold to talk, or tap to start and tap to stop');
         return;
       }
       const blob = new Blob(chunks, { type: finalMime });
@@ -316,7 +332,43 @@ export function VoiceLogButton({
     cancelledRef.current = cancel;
     if (recorderRef.current && recorderRef.current.state === 'recording') {
       recorderRef.current.stop();
+    } else {
+      // Mic not ready yet: startRecording discards the stream when it arrives.
+      tapModeRef.current = false;
+      setTapMode(false);
     }
+  };
+
+  /**
+   * Hold-to-talk OR tap-to-toggle. A press starts recording; releasing after a
+   * long press stops it (hold mode), releasing quickly keeps it going (tap mode)
+   * and the next press stops it.
+   */
+  const handlePressStart = () => {
+    if (tapModeRef.current && (stage === 'recording' || startingRef.current)) {
+      ignoreNextUpRef.current = true;
+      stopRecording(false);
+      return;
+    }
+    ignoreNextUpRef.current = false;
+    tapModeRef.current = false;
+    setTapMode(false);
+    pressStartRef.current = Date.now();
+    void startRecording();
+  };
+
+  const handlePressEnd = () => {
+    if (ignoreNextUpRef.current) {
+      ignoreNextUpRef.current = false;
+      return;
+    }
+    if (!holdingRef.current) return; // start failed or already stopped
+    if (Date.now() - pressStartRef.current < TAP_MAX_MS) {
+      tapModeRef.current = true;
+      setTapMode(true);
+      return;
+    }
+    stopRecording(false);
   };
 
   const busy = stage === 'transcribing' || stage === 'parsing';
@@ -371,7 +423,7 @@ export function VoiceLogButton({
           <div className="bg-danger text-surface flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] font-medium shadow-lg">
             <span className="size-2 animate-pulse rounded-full bg-white" />
             <span className="figure">{formatTimer(elapsedSec)}</span>
-            <span>Listening… release to send</span>
+            <span>{tapMode ? 'Listening… tap to send' : 'Listening… release to send'}</span>
           </div>
         )}
 
@@ -382,25 +434,36 @@ export function VoiceLogButton({
           </div>
         )}
 
-        {/* Hold-to-talk circular mic FAB */}
+        {/* Hold-to-talk / tap-to-toggle circular mic FAB */}
         <button
           type="button"
           disabled={busy}
-          aria-label="Hold to record voice food log"
+          aria-label={
+            stage === 'recording' && tapMode
+              ? 'Stop recording and send voice food log'
+              : 'Record voice food log: hold to talk, or tap to start and tap again to stop'
+          }
           onContextMenu={(e) => e.preventDefault()}
           onPointerDown={(e) => {
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
-            void startRecording();
+            handlePressStart();
           }}
           onPointerUp={(e) => {
             e.preventDefault();
             if (e.currentTarget.hasPointerCapture(e.pointerId)) {
               e.currentTarget.releasePointerCapture(e.pointerId);
             }
-            stopRecording(false);
+            handlePressEnd();
           }}
-          onPointerCancel={() => stopRecording(true)}
+          onPointerCancel={() => {
+            // Only cancel a hold in progress; a tap-mode recording keeps going.
+            if (ignoreNextUpRef.current) {
+              ignoreNextUpRef.current = false;
+              return;
+            }
+            if (!tapModeRef.current) stopRecording(true);
+          }}
           className={`pointer-events-auto grid size-14 touch-none select-none place-items-center rounded-full shadow-lg transition-transform ${
             stage === 'recording'
               ? 'bg-danger scale-110 text-white ring-4 ring-rose-500/30'

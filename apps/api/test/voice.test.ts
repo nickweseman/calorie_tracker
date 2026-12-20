@@ -9,6 +9,7 @@ import {
   assessVoiceItemConfidence,
   createVoiceClient,
   parseRawVoiceJson,
+  pickVoiceFallbackSlot,
   resolveVoiceItemGrams,
   VoiceEmptyError,
   VoiceParseError,
@@ -377,5 +378,29 @@ describe('voice parser & unit resolution', () => {
       }).confidence,
       'high',
     );
+  });
+});
+
+describe('voice fallback meal slot', () => {
+  const at = (h: number, m: number) => new Date(2026, 11, 19, h, m);
+  const slots = [
+    { id: 'b', slug: 'breakfast', defaultTime: '11:00' },
+    { id: 'l', slug: 'lunch', defaultTime: '15:00' },
+    { id: 'd', slug: 'dinner', defaultTime: '17:00' },
+    { id: 's', slug: 'snack', defaultTime: '19:00' },
+  ];
+
+  it('uses the Settings meal time closest to now, not fixed windows', () => {
+    // 6:07 PM is inside the fixed 5:30-6:30 PM dinner window, but 19:00 Snacks is closer.
+    assert.equal(pickVoiceFallbackSlot(slots, at(18, 7))?.id, 's');
+    assert.equal(pickVoiceFallbackSlot(slots, at(17, 40))?.id, 'd');
+    assert.equal(pickVoiceFallbackSlot(slots, at(9, 0))?.id, 'b');
+    assert.equal(pickVoiceFallbackSlot(slots, at(14, 0))?.id, 'l');
+  });
+
+  it('falls back to fixed windows only when no slot has a time', () => {
+    const untimed = slots.map((s) => ({ ...s, defaultTime: null }));
+    assert.equal(pickVoiceFallbackSlot(untimed, at(18, 7))?.id, 'd');
+    assert.equal(pickVoiceFallbackSlot(untimed, at(20, 0))?.id, 's');
   });
 });
