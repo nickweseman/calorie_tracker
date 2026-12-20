@@ -40,6 +40,47 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+/**
+ * iOS WebKit's AudioSession hint. The barcode scanner and photo capture set it
+ * to 'ambient' (so music keeps playing), and it sticks for the life of the page.
+ * An 'ambient' session can't record, so getUserMedia({ audio }) then fails until
+ * the app is relaunched. Switch to 'play-and-record' while recording and back to
+ * 'auto' afterwards.
+ */
+function setAudioSessionType(type: 'play-and-record' | 'auto'): void {
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== type) nav.audioSession.type = type;
+  } catch {
+    // No AudioSession API, or the hint was rejected.
+  }
+}
+
+/** Errors that a fresh getUserMedia attempt can recover from (stale capture state). */
+const RETRYABLE_MIC_ERRORS = new Set([
+  'NotReadableError',
+  'AbortError',
+  'InvalidStateError',
+  'TrackStartError',
+  'OverconstrainedError',
+]);
+
+async function requestMicStream(): Promise<MediaStream> {
+  setAudioSessionType('play-and-record');
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') throw err;
+    // Second try after a short pause: covers capture that was still being torn
+    // down after the app came back from the background.
+    if (!RETRYABLE_MIC_ERRORS.has(name) && name !== '') throw err;
+    await new Promise((r) => window.setTimeout(r, 350));
+    setAudioSessionType('play-and-record');
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
+
 function formatTimer(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -83,6 +124,7 @@ export function VoiceLogButton({
   const stopTracks = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    setAudioSessionType('auto');
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -205,16 +247,19 @@ export function VoiceLogButton({
 
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await requestMicStream();
     } catch (err) {
       holdingRef.current = false;
+      setAudioSessionType('auto');
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setErrorMsg(
           'Microphone permission denied. Enable microphone access for Body Tracker in browser/iOS Settings.',
         );
       } else {
-        setErrorMsg("Couldn't access the microphone.");
+        setErrorMsg(
+          `Couldn't access the microphone${name ? ` (${name})` : ''}. Try again.`,
+        );
       }
       return;
     }
@@ -222,6 +267,7 @@ export function VoiceLogButton({
     // User released finger while permission prompt was open.
     if (!holdingRef.current) {
       stream.getTracks().forEach((t) => t.stop());
+      setAudioSessionType('auto');
       return;
     }
 

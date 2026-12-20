@@ -193,6 +193,11 @@ export function Today() {
   });
 
   const [longPressEntry, setLongPressEntry] = useState<LogEntryResponse | null>(null);
+  const [longPressMoving, setLongPressMoving] = useState(false);
+  const closeLongPress = () => {
+    setLongPressEntry(null);
+    setLongPressMoving(false);
+  };
   const [dismissedWeighBanner, setDismissedWeighBanner] = useState(false);
   const [dismissedStalePlanBanner, setDismissedStalePlanBanner] = useState(false);
 
@@ -243,29 +248,36 @@ export function Today() {
     return null;
   })();
 
+  /** Move an entry (or a default-meal item, for this day only) to another meal slot. */
+  const moveEntryToSlot = (entry: LogEntryResponse, targetSlotId: string) => {
+    if (entry.slotId === targetSlotId) return;
+    if (entry.fromDefault && entry.defaultItemId) {
+      materializeDefault.mutate({
+        slotId: entry.slotId,
+        date,
+        defaultItemId: entry.defaultItemId,
+        action: 'update',
+        targetSlotId,
+      });
+    } else {
+      update.mutate({ id: entry.id, grams: entry.grams, slotId: targetSlotId, loggedOn: date });
+    }
+  };
+
   const drag = useMealDrag(
     (entryId, targetSlotId) => {
       const entry = day.data?.slots
         .flatMap((s) => s.entries)
         .find((e) => e.id === entryId);
       if (!entry) return;
-      if (entry.fromDefault && entry.defaultItemId) {
-        materializeDefault.mutate({
-          slotId: entry.slotId,
-          date,
-          defaultItemId: entry.defaultItemId,
-          action: 'update',
-          targetSlotId,
-        });
-      } else {
-        update.mutate({ id: entryId, grams: entry.grams, slotId: targetSlotId, loggedOn: date });
-      }
+      moveEntryToSlot(entry, targetSlotId);
     },
     (entryId) => {
       const entry = day.data?.slots
         .flatMap((s) => s.entries)
         .find((e) => e.id === entryId);
       if (!entry) return;
+      setLongPressMoving(false);
       setLongPressEntry(entry);
     },
   );
@@ -856,7 +868,7 @@ export function Today() {
           aria-modal="true"
           aria-labelledby="entry-actions-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setLongPressEntry(null)}
+          onClick={closeLongPress}
         >
           <div
             className="bg-card border-line w-full max-w-xs space-y-4 rounded-2xl border p-5 shadow-xl"
@@ -875,60 +887,100 @@ export function Today() {
               </p>
               {longPressEntry.fromDefault && (
                 <p className="text-faint text-[12px]">
-                  Default meal item. Remove skips it for this day only.
+                  Default meal item. Move and Remove apply to this day only.
                 </p>
               )}
             </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                disabled={add.isPending}
-                onClick={() => {
-                  const target = longPressEntry;
-                  setLongPressEntry(null);
-                  add.mutate({
-                    foodId: target.food.id,
-                    grams: target.grams,
-                    slotId: target.slotId,
-                    loggedOn: date,
-                    status: target.status,
-                    ...(target.gramsEstimated ? { gramsEstimated: true } : {}),
-                  });
-                }}
-                className="bg-accent text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
-              >
-                Add another
-              </button>
-              <button
-                type="button"
-                disabled={remove.isPending || materializeDefault.isPending}
-                onClick={() => {
-                  const target = longPressEntry;
-                  setLongPressEntry(null);
-                  if (target.fromDefault && target.defaultItemId) {
-                    // Removes this default item for this day only; the default meal is unchanged.
-                    materializeDefault.mutate({
+            {longPressMoving ? (
+              <div className="space-y-2">
+                <p className="text-muted text-[13px] font-medium">Move to</p>
+                {(day.data?.slots ?? [])
+                  .filter((s) => s.id !== longPressEntry.slotId)
+                  .map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={update.isPending || materializeDefault.isPending}
+                      onClick={() => {
+                        const target = longPressEntry;
+                        closeLongPress();
+                        moveEntryToSlot(target, s.id);
+                        showNotice(`Moved ${target.food.name} to ${s.name}`);
+                      }}
+                      className="bg-accent text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
+                    >
+                      {s.name}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  onClick={() => setLongPressMoving(false)}
+                  className="border-line text-muted active:bg-surface min-h-11 w-full rounded-xl border text-sm font-medium"
+                >
+                  Back
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={add.isPending}
+                  onClick={() => {
+                    const target = longPressEntry;
+                    closeLongPress();
+                    add.mutate({
+                      foodId: target.food.id,
+                      grams: target.grams,
                       slotId: target.slotId,
-                      date,
-                      defaultItemId: target.defaultItemId,
-                      action: 'delete',
+                      loggedOn: date,
+                      status: target.status,
+                      ...(target.gramsEstimated ? { gramsEstimated: true } : {}),
                     });
-                  } else {
-                    remove.mutate(target.id);
-                  }
-                }}
-                className="bg-danger text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
-              >
-                Remove
-              </button>
-              <button
-                type="button"
-                onClick={() => setLongPressEntry(null)}
-                className="border-line text-muted active:bg-surface min-h-11 w-full rounded-xl border text-sm font-medium"
-              >
-                Cancel
-              </button>
-            </div>
+                  }}
+                  className="bg-accent text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
+                >
+                  Add another
+                </button>
+                {(day.data?.slots.length ?? 0) > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setLongPressMoving(true)}
+                    className="border-accent/50 text-accent active:bg-surface min-h-11 w-full rounded-xl border text-sm font-semibold"
+                  >
+                    Move to…
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={remove.isPending || materializeDefault.isPending}
+                  onClick={() => {
+                    const target = longPressEntry;
+                    closeLongPress();
+                    if (target.fromDefault && target.defaultItemId) {
+                      // Removes this default item for this day only; the default meal is unchanged.
+                      materializeDefault.mutate({
+                        slotId: target.slotId,
+                        date,
+                        defaultItemId: target.defaultItemId,
+                        action: 'delete',
+                      });
+                    } else {
+                      remove.mutate(target.id);
+                    }
+                  }}
+                  className="bg-danger text-surface min-h-11 w-full rounded-xl text-sm font-semibold disabled:opacity-50"
+                >
+                  Remove
+                </button>
+                <button
+                  type="button"
+                  onClick={closeLongPress}
+                  className="border-line text-muted active:bg-surface min-h-11 w-full rounded-xl border text-sm font-medium"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
