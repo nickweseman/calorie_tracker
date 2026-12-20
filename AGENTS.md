@@ -428,9 +428,9 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `-webkit-user-drag: none`, `user-select: none`) is on long-press rows (Today entries, Add-screen
     pin/unpin rows) so iOS image/text previews never steal the hold.
   - No new migration; still **418 tests passing**, typecheck and build clean, deployed live.
-  - **Move to… (2026-12-19):** the long-press menu also has **Move to…** listing the day's other meal
+  - **Move to… (2026-12-19, approved by Nick, `cd23cac`):** the long-press menu also has **Move to…** listing the day's other meal
     slots (shares `moveEntryToSlot` with drag-to-move; default items move for that day only).
-  - **Mic after scanning (2026-12-19, `VoiceLogButton.tsx`):** the scanner/photo capture set
+  - **Mic after scanning (2026-12-19, approved by Nick, `cd23cac`, `VoiceLogButton.tsx`):** the scanner/photo capture set
     `navigator.audioSession.type = 'ambient'`, which sticks for the page and blocks recording, so the mic
     failed with "Couldn't access the microphone" until the PWA was relaunched. Voice now sets
     `'play-and-record'` before `getUserMedia` (one retry on stale-capture errors) and `'auto'` after;
