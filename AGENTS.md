@@ -9,9 +9,8 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
 ## Where work picks up next
-- **Dual auth (2026-12-21) is done and verified live with Gemini** (Status → "Dual auth"). Only open item,
-  Nick's call (agents don't change Cloudflare): Cloudflare still bypasses `/oauth/authorize` (and `/v1/*`),
-  apparently via the old Phase 5 `/oauth/*` bypass. The watchdog tunnel-restart loop is fixed (Status).
+- **Dual auth (2026-12-21) is done and verified live with Gemini**, and the watchdog tunnel-restart loop
+  is fixed (Status). Nothing is open; the next task comes from Nick.
 
 ## Status (as of 2026-12-21)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
@@ -488,8 +487,8 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     Access). Completing it still requires the app's `eats_session` cookie, which only `/api/auth/login`
     issues — and that is behind the PIN — so a session proves PIN + app password. GET without a session →
     `302 /login`; POST without one → `401`; POST also needs the HMAC CSRF token and explicit Allow
-    (cookie is SameSite=Lax). The consent page now shows the redirect host. Recommended (Nick's call,
-    dashboard): drop `/oauth/authorize` from the AI bypass so it gets the PIN too, like yahoo_mcp.
+    (cookie is SameSite=Lax). The consent page now shows the redirect host. Leaving `/oauth/authorize` on the
+    Cloudflare bypass is accepted (see "Decided: do not raise again").
   - **Instant revocation (OAuth only, secret phrases untouched):** Settings → Agent access → Disconnect
     (per app), or `node --env-file=.env apps/api/src/cli/revoke-oauth.ts` (all apps; `--list` to see them;
     or pass client ids). Effective on the next request, no restart.
@@ -645,6 +644,11 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   shadows `python` in PATH, so always call `.\.venv\Scripts\python.exe` (repo-root venv; bleak and
   etekcity-esf551-ble installed from `listener\requirements.txt`).
 - Shells: Claude Code runs Git Bash (forward slashes; `&&` works). Windows PowerShell 5.1 has no `&&`; use `;`.
+
+## Decided: do not raise again
+- PIN-gating `/oauth/authorize` (removing it, and `/v1/*`, from the old Phase 5 Cloudflare Access bypass) —
+  declined 2026-12-21 — the app session (only issued behind the PIN) + CSRF + explicit consent already
+  gate it; Gemini OAuth verified working as is.
 
 ## Bluetooth findings (Phase 1, 2026-12-13)
 - `listener/scan.py` finds both scales; `read_body.py` reads the body scale; `read_food.py` decodes the
