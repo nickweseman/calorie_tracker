@@ -9,10 +9,9 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
 ## Where work picks up next
-- **Dual auth (2026-12-21) awaits Nick's live Gemini check** (steps in Status → "Dual auth"). Two open
-  items for Nick, neither changed by agents: (1) Cloudflare still bypasses `/oauth/authorize` (and
-  `/v1/*`), apparently via the old Phase 5 `/oauth/*` bypass; (2) the watchdog restarts `cloudflared`
-  every 5 minutes because its public probe (`/api/health`) is now behind the PIN — see Status.
+- **Dual auth (2026-12-21) awaits Nick's live Gemini check** (steps in Status → "Dual auth"). Open item
+  for Nick (agents don't change Cloudflare): Cloudflare still bypasses `/oauth/authorize` (and `/v1/*`),
+  apparently via the old Phase 5 `/oauth/*` bypass. The watchdog tunnel-restart loop is fixed (Status).
 
 ## Status (as of 2026-12-21)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
@@ -507,11 +506,16 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `https://<domain>/mcp` → PIN/login → consent (leave Change ticked) → ask it to read today's log and to
     log something; report pass/fail and any error text). Existing Claude/ChatGPT/Gemini `log` grants
     should keep working with no reconnect.
-  - **Found, not fixed (outside this work):** `scripts/watchdog.ps1` probes `<PUBLIC_URL>/api/health`,
-    which Cloudflare Access now answers with a `302` to the PIN page, so since 2026-12-16 12:29 it has
-    "failed" and restarted `cloudflared` every 5 minutes (1,437 restarts by 2026-12-21), briefly dropping
-    the tunnel (seen live as Cloudflare `530`/`1033`). Fix candidate: probe a bypassed origin path such as
-    `/.well-known/oauth-protected-resource` instead.
+  - **Watchdog tunnel-restart loop (fixed 2026-12-21, approved by Nick):** `scripts/watchdog.ps1` probed
+    `<PUBLIC_URL>/api/health`, which Cloudflare Access answers with a `302` to the PIN page, so from
+    2026-12-16 12:29 it "failed" and restarted `cloudflared` every 5 minutes (1,437 restarts), briefly
+    dropping the tunnel (seen live as Cloudflare `530`/`1033`). It now probes the PIN-bypassed
+    `/.well-known/oauth-protected-resource` (served by the app) with redirects off: `200` with
+    `resource == <PUBLIC_URL>/mcp` = healthy; a `302` to `cloudflareaccess.com` = path gated, logs a
+    warning and does **not** restart; anything else twice = restart `cloudflared`. Uses
+    `HttpWebRequest` because PS 5.1 `Invoke-WebRequest -MaximumRedirection 0` throws without the
+    response. Verified 2026-12-21: 200 / 302-gated / 404 classified correctly; a full watchdog run logged
+    nothing and did not restart the tunnel. The scheduled task runs the script file, so no reinstall needed.
   - **Drizzle snapshot drift fixed:** 0033/0035 were hand-written, so `db:generate` re-emitted those
     tables; `0036_oauth_dual_auth.sql` was trimmed to the OAuth changes and its snapshot now matches the
     schema (a second `db:generate` reports no changes).

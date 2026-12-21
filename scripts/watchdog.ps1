@@ -3,7 +3,7 @@
 # Checks:
 #   1. PostgreSQL service (starts it before restarting server)
 #   2. Local http://127.0.0.1:3000/api/health (restarts BodyTracker-Server if down)
-#   3. Cloudflare Tunnel service (cloudflared) + public URL health probe
+#   3. Cloudflare Tunnel service (cloudflared) + public probe of a PIN-bypassed origin path
 #   4. BodyTracker-ScaleListener running state + heartbeat freshness (<15 min)
 #   5. Newest backup age (>36 hours logged)
 
@@ -88,18 +88,60 @@ if ($cf -and $cf.Status -ne 'Running') {
     }
 }
 
+# The probe must reach the origin through the tunnel WITHOUT the Cloudflare
+# Access PIN. /api/health is PIN-gated (since 2026-12-16 the whole host is), so
+# probing it got a 302 to the Access login every time and restarted cloudflared
+# every 5 minutes. The OAuth protected-resource metadata is on the AI bypass and
+# is served by this app, so a 200 with resource == <PUBLIC_URL>/mcp proves
+# edge -> tunnel -> origin. A redirect to Access means the edge answered but
+# the path is gated: tunnel state unknown, so warn and do NOT restart.
 if ($healthy -and $publicUrl) {
+    $probeUrl = "$publicUrl/.well-known/oauth-protected-resource"
     $pubOk = $false
+    $gated = $false
+    $lastError = ''
     for ($p = 0; $p -lt 2; $p++) {
+        # HttpWebRequest with redirects off: PS 5.1's Invoke-WebRequest
+        # -MaximumRedirection 0 throws with no response, hiding the 302.
+        $resp = $null
         try {
-            $pubResp = Invoke-RestMethod -Uri "$publicUrl/api/health" -TimeoutSec 8
-            if ($pubResp.ok -eq $true) { $pubOk = $true; break }
+            $req = [System.Net.HttpWebRequest]::Create($probeUrl)
+            $req.AllowAutoRedirect = $false
+            $req.Timeout = 8000
+            try {
+                $resp = $req.GetResponse()
+            } catch [System.Net.WebException] {
+                $resp = $_.Exception.Response
+                if (-not $resp) { throw }
+            }
+            $status = [int]$resp.StatusCode
+            $location = [string]$resp.Headers['Location']
+            if ($status -eq 200) {
+                $reader = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                $body = $reader.ReadToEnd()
+                $reader.Close()
+                if (($body | ConvertFrom-Json).resource -eq "$publicUrl/mcp") {
+                    $pubOk = $true
+                    break
+                }
+                $lastError = 'HTTP 200 without the expected resource'
+            } elseif ($status -ge 300 -and $status -lt 400 -and $location -match 'cloudflareaccess\.com') {
+                $gated = $true
+                break
+            } else {
+                $lastError = "HTTP $status"
+            }
         } catch {
-            if ($p -eq 0) { Start-Sleep -Seconds 3 }
+            $lastError = $_.Exception.Message
+        } finally {
+            if ($resp) { $resp.Close() }
         }
+        if ($p -eq 0) { Start-Sleep -Seconds 3 }
     }
-    if (-not $pubOk) {
-        Write-WatchdogLog "Public health probe ($publicUrl/api/health) failed twice while local server is healthy; restarting cloudflared"
+    if ($gated) {
+        Write-WatchdogLog "Public probe ($probeUrl) is behind Cloudflare Access (PIN redirect); cannot judge the tunnel, not restarting cloudflared. Restore the AI bypass on /.well-known/oauth-*."
+    } elseif (-not $pubOk) {
+        Write-WatchdogLog "Public probe ($probeUrl) failed twice ($lastError) while local server is healthy; restarting cloudflared"
         try {
             Restart-Service -Name 'cloudflared' -Force
         } catch {
