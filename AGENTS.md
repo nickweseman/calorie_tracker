@@ -450,7 +450,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     Now **420 tests passing**.
   - Note: `npx prettier` from Git Bash ignored `.prettierrc.json` (`printWidth: 88`) and reflowed whole
     files; don't run it blind on large files.
-- **Dual auth for Gemini: secret phrase OR OAuth 2.1 (2026-12-21): DONE, awaiting Nick's live Gemini check.**
+- **Dual auth for Gemini: secret phrase OR OAuth 2.1 (2026-12-21): DONE (`0f6aff0`), awaiting Nick's live Gemini check.**
   - **Current baseline (2026-12-21):** latest migration is `0036_oauth_dual_auth.sql` (next is `0037_...`),
     **447 tests passing** against `calories_test`, `npm run typecheck` and `npm run build` clean, deployed
     live (backup + migrate + restart via `scripts/deploy.ps1`).
@@ -506,7 +506,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `https://<domain>/mcp` → PIN/login → consent (leave Change ticked) → ask it to read today's log and to
     log something; report pass/fail and any error text). Existing Claude/ChatGPT/Gemini `log` grants
     should keep working with no reconnect.
-  - **Watchdog tunnel-restart loop (fixed 2026-12-21, approved by Nick):** `scripts/watchdog.ps1` probed
+  - **Watchdog tunnel-restart loop (fixed 2026-12-21, approved by Nick, `fd7ee34`):** `scripts/watchdog.ps1` probed
     `<PUBLIC_URL>/api/health`, which Cloudflare Access answers with a `302` to the PIN page, so from
     2026-12-16 12:29 it "failed" and restarted `cloudflared` every 5 minutes (1,437 restarts), briefly
     dropping the tunnel (seen live as Cloudflare `530`/`1033`). It now probes the PIN-bypassed
@@ -515,7 +515,9 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     warning and does **not** restart; anything else twice = restart `cloudflared`. Uses
     `HttpWebRequest` because PS 5.1 `Invoke-WebRequest -MaximumRedirection 0` throws without the
     response. Verified 2026-12-21: 200 / 302-gated / 404 classified correctly; a full watchdog run logged
-    nothing and did not restart the tunnel. The scheduled task runs the script file, so no reinstall needed.
+    nothing and did not restart the tunnel, and the 12:19 PM scheduled run logged no restart. The scheduled
+    task runs the script file, so no reinstall needed. The server was not restarted for this script-only
+    change, so `/api/version` reports `0f6aff0` until the next deploy/restart.
   - **Drizzle snapshot drift fixed:** 0033/0035 were hand-written, so `db:generate` re-emitted those
     tables; `0036_oauth_dual_auth.sql` was trimmed to the OAuth changes and its snapshot now matches the
     schema (a second `db:generate` reports no changes).
