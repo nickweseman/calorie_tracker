@@ -7,9 +7,11 @@
 $ErrorActionPreference = 'Stop'
 
 $repoRoot   = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$envFile    = Join-Path $repoRoot '.env'
-$backupsDir = Join-Path $repoRoot 'backups'
-$logsDir    = Join-Path $repoRoot 'logs'
+. (Join-Path $PSScriptRoot 'RuntimePaths.ps1')
+$paths      = Resolve-BodyTrackerPaths -RepoRoot $repoRoot
+$envFile    = $paths.EnvFile
+$backupsDir = $paths.BackupsDir
+$logsDir    = $paths.LogsDir
 $logFile    = Join-Path $logsDir 'backup.log'
 
 New-Item -ItemType Directory -Path $backupsDir -Force | Out-Null
@@ -32,15 +34,8 @@ if (-not (Test-Path $envFile)) {
     exit 1
 }
 
-$databaseUrl  = $null
-$secondaryDir = $null
-foreach ($line in Get-Content -Path $envFile) {
-    if ($line -match '^\s*DATABASE_URL\s*=\s*(.+?)\s*$') {
-        $databaseUrl = $matches[1].Trim().Trim('"').Trim("'")
-    } elseif ($line -match '^\s*BACKUP_SECONDARY_DIR\s*=\s*(.+?)\s*$') {
-        $secondaryDir = $matches[1].Trim().Trim('"').Trim("'")
-    }
-}
+$databaseUrl  = Get-DotEnvValue -EnvFile $envFile -Name 'DATABASE_URL'
+$secondaryDir = $paths.BackupSecondaryDir
 
 if (-not $databaseUrl) {
     Write-Log "ERROR: DATABASE_URL not found in .env"
@@ -136,12 +131,33 @@ try {
         Write-Log "Pruned $pruned old local backup(s)"
     }
 
-    # Copy verified dump to secondary off-machine location if configured
+    # Copy (never move) verified dump to secondary off-machine location if configured.
+    # Unlink + System.IO.File.Copy ensures NTFS inherits the destination folder's ACL
+    # (critical when copying from C:\ProgramData into OneDrive) and retries brief read locks.
     if ($secondaryDir) {
         try {
             New-Item -ItemType Directory -Path $secondaryDir -Force | Out-Null
             $dest = Join-Path $secondaryDir (Split-Path -Leaf $outFile)
-            Copy-Item -Path $outFile -Destination $dest -Force
+            $copied = $false
+            $lastCopyErr = $null
+            for ($attempt = 1; $attempt -le 5; $attempt++) {
+                try {
+                    if (Test-Path $dest) {
+                        Remove-Item -Path $dest -Force
+                    }
+                    [System.IO.File]::Copy($outFile, $dest, $true)
+                    $copied = $true
+                    break
+                } catch {
+                    $lastCopyErr = $_
+                    if ($attempt -lt 5) {
+                        Start-Sleep -Seconds 1
+                    }
+                }
+            }
+            if (-not $copied) {
+                throw $lastCopyErr
+            }
             $secPruned = Prune-Dumps $secondaryDir
             Write-Log "OK: copied to secondary backup dir ($secondaryDir; pruned=$secPruned)"
         } catch {

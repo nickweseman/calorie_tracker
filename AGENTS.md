@@ -9,8 +9,9 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
 ## Where work picks up next
-- **Dual auth (2026-12-21) is done and verified live with Gemini**, and the watchdog tunnel-restart loop
-  is fixed (Status). Nothing is open; the next task comes from Nick.
+- **Runtime state moved out of OneDrive (2026-12-21) is done and verified live** (logs, scale captures/heartbeat,
+  and local Postgres dump staging now live under `C:\ProgramData\BodyTracker\`, with nightly verified copies
+  to the OneDrive `Backups\BodyTracker` folder). Nothing is open; the next task comes from Nick.
 
 ## Status (as of 2026-12-21)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
@@ -521,6 +522,24 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - **Drizzle snapshot drift fixed:** 0033/0035 were hand-written, so `db:generate` re-emitted those
     tables; `0036_oauth_dual_auth.sql` was trimmed to the OAuth changes and its snapshot now matches the
     schema (a second `db:generate` reports no changes).
+- **Runtime state moved out of OneDrive (2026-12-21): DONE, verified live.**
+  - **Current baseline (2026-12-21):** latest migration is `0036_oauth_dual_auth.sql` (next is `0037_...`),
+    **450 Node tests + 2 Python tests passing**, `npm run typecheck` and `npm run build` clean.
+  - **Code changes:** added `scripts/RuntimePaths.ps1` (`LOGS_DIR`, `CAPTURES_DIR`, `BACKUPS_DIR`,
+    `BACKUP_SECONDARY_DIR` with backward-compatible repo-relative defaults) wired into `start-server.ps1`,
+    `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, and `restore-db.ps1`; hardened
+    `backup-db.ps1` secondary copy to unlink + `[System.IO.File]::Copy` with 5-attempt retry (never
+    `Move-Item`, preserving NTFS destination ACL inheritance into OneDrive); updated
+    `listener/body_scale_service.py` (`configure_captures_dir()`), `apps/api/src/env.ts`, and
+    `apps/api/src/routes/me.ts` (`/api/ops/status` reads `BACKUPS_DIR` and `CAPTURES_DIR`); documented in
+    `.env.example`; added `apps/api/test/runtimePaths.test.ts` and `listener/test_body_scale_paths.py`.
+  - **Local PC migration & verification (2026-12-21):** created `C:\ProgramData\BodyTracker\{logs,captures,backups}`
+    (granted task user `(OI)(CI)(F)`), migrated `captures\` and 16 `backups\calories-*.dump` files, set
+    `LOGS_DIR`/`CAPTURES_DIR`/`BACKUPS_DIR`/`BACKUP_SECONDARY_DIR` in local `.env`, restarted
+    `BodyTracker-Server` and `BodyTracker-ScaleListener`, verified `/api/health`, fresh logs & 30 s
+    `scale-heartbeat.json` in `C:\ProgramData\BodyTracker\`, clean `watchdog.ps1` run, verified
+    `backup-db.ps1` dump copied to OneDrive `Backups\BodyTracker` with inherited `(I)(F)` ACL, and deleted
+    the old repo `logs\` (including locked `server-2026-12-21.err.log`), `captures\`, and `backups\` folders.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier on
   `generativelanguage.googleapis.com`, defaulting to 3-model chain
@@ -568,11 +587,12 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `lib/toastStore.ts`, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites require `TEST_DATABASE_URL` pointing to `calories_test`
     with strict `_test` suffix guard; current count in Status).
-- `scripts/`: PowerShell hosting scripts (`JobObject.ps1`, `start-server.ps1`, `restart-server.ps1`,
-  `deploy.ps1`, `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, `restore-db.ps1`,
-  `install-tasks.ps1`). Logs go to git-ignored `logs/`; nightly dumps go to git-ignored `backups/`.
+- `scripts/`: PowerShell hosting scripts (`RuntimePaths.ps1`, `JobObject.ps1`, `start-server.ps1`,
+  `restart-server.ps1`, `deploy.ps1`, `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`,
+  `restore-db.ps1`, `install-tasks.ps1`). Runtime directories default to git-ignored `logs/`, `captures/`,
+  and `backups/`, and are overridden in production `.env` to `C:\ProgramData\BodyTracker\{logs,captures,backups}`.
 - `listener/`: Python Bluetooth scripts (`scan.py`, `read_body.py`, `read_food.py` with decoded ESN00
-  protocol, and `body_scale_service.py` persistent ESF-551 service). Own `requirements.txt`.
+  protocol, `body_scale_service.py` persistent ESF-551 service, and `test_body_scale_paths.py`). Own `requirements.txt`.
 
 ## Rules from the spec (do not regress)
 - **Macro order is always calories, fat, carbs, protein** — UI, REST, MCP responses, export, everything.
@@ -634,6 +654,9 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   **Important:** `@fastify/static` registers `apps/web/dist` files once at startup (`wildcard: false`),
   so **always run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-server.ps1`
   after every `npm run build`** or new hashed JS/CSS chunks 404.
+- **Runtime paths (production):** `LOGS_DIR=C:\ProgramData\BodyTracker\logs`,
+  `CAPTURES_DIR=C:\ProgramData\BodyTracker\captures`, `BACKUPS_DIR=C:\ProgramData\BodyTracker\backups`,
+  and `BACKUP_SECONDARY_DIR` pointing to the OneDrive `Backups\BodyTracker` folder (set in git-ignored `.env`).
 - **Dev mode:** `npm run dev:api` (port 3000; stop `BodyTracker-Server` first if running dev API) and
   `npm run dev:web` (Vite on 5173, proxies `/api` to 3000). `.claude/launch.json` has both ("api", "web").
 - **Tailscale note:** Nick now uses `https://body.nickweseman.com` as his iPhone Home Screen PWA (Tailscale

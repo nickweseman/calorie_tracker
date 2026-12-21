@@ -59,6 +59,10 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   /** Directory holding the built SPA; unset means API-only (dev). */
   WEB_DIST: z.string().optional(),
+  /** Optional runtime directory overrides (default to repo-relative logs/, captures/, backups/). */
+  LOGS_DIR: optionalKey,
+  CAPTURES_DIR: optionalKey,
+  BACKUPS_DIR: optionalKey,
   /**
    * Origin this server is reached at, e.g. https://eats.example.com. OAuth
    * metadata has to state absolute URLs and an issuer, and a request's Host

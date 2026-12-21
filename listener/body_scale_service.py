@@ -14,6 +14,7 @@ Configuration via environment variables or repo-root .env:
     SCALE_API_KEY      Secret phrase from Settings -> Secret phrases
     SCALE_BLE_ADDRESS  Optional MAC address (auto-discovered and cached if unset)
     SCALE_BLE_MODEL    Optional model name (default: ESF-551 when address is set)
+    CAPTURES_DIR       Optional directory for heartbeat/device cache/queues (default: <repo>/captures)
 """
 
 from __future__ import annotations
@@ -43,6 +44,20 @@ PENDING_QUEUE = CAPTURES / "pending-readings.jsonl"
 DEAD_LETTER = CAPTURES / "dead-letter-readings.jsonl"
 HEARTBEAT_FILE = CAPTURES / "scale-heartbeat.json"
 RAW_LOG = CAPTURES / "body-readings.jsonl"
+
+
+def configure_captures_dir(captures_dir: Path | str | None = None) -> Path:
+    """Resolve and update module-level capture/state paths from arg or CAPTURES_DIR env."""
+    global CAPTURES, DEVICE_CACHE, PENDING_QUEUE, DEAD_LETTER, HEARTBEAT_FILE, RAW_LOG
+    raw = str(captures_dir).strip() if captures_dir is not None else os.environ.get("CAPTURES_DIR", "").strip()
+    target = Path(raw) if raw else (REPO_ROOT / "captures")
+    CAPTURES = target
+    DEVICE_CACHE = CAPTURES / "scale-device.json"
+    PENDING_QUEUE = CAPTURES / "pending-readings.jsonl"
+    DEAD_LETTER = CAPTURES / "dead-letter-readings.jsonl"
+    HEARTBEAT_FILE = CAPTURES / "scale-heartbeat.json"
+    RAW_LOG = CAPTURES / "body-readings.jsonl"
+    return CAPTURES
 
 KG_TO_LB = 2.2046226218
 DEFAULT_MIN_LB = 140.0
@@ -137,7 +152,7 @@ def is_duplicate(prev: LastSent | None, weight_kg: float, impedance_ohm: float |
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    CAPTURES.mkdir(exist_ok=True)
+    CAPTURES.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
@@ -185,7 +200,7 @@ def post_reading(api_url: str, api_key: str, payload: dict[str, Any]) -> tuple[b
 
 
 def append_dead_letter(payload: dict[str, Any], reason: str) -> None:
-    CAPTURES.mkdir(exist_ok=True)
+    CAPTURES.mkdir(parents=True, exist_ok=True)
     with DEAD_LETTER.open("a", encoding="utf-8") as f:
         f.write(
             json.dumps(
@@ -200,7 +215,7 @@ def append_dead_letter(payload: dict[str, Any], reason: str) -> None:
 
 
 def enqueue_pending(payload: dict[str, Any]) -> None:
-    CAPTURES.mkdir(exist_ok=True)
+    CAPTURES.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     if PENDING_QUEUE.is_file():
         lines = [ln.strip() for ln in PENDING_QUEUE.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -260,7 +275,7 @@ def load_cached_device() -> tuple[str, ScaleModel] | None:
 
 
 def save_cached_device(address: str, model: ScaleModel) -> None:
-    CAPTURES.mkdir(exist_ok=True)
+    CAPTURES.mkdir(parents=True, exist_ok=True)
     DEVICE_CACHE.write_text(
         json.dumps({"address": address, "model": model.value}, indent=2) + "\n",
         encoding="utf-8",
@@ -317,7 +332,7 @@ async def wait_or_stop(stop_event: asyncio.Event, seconds: float) -> None:
 
 
 def append_raw_capture(data: ScaleData) -> None:
-    CAPTURES.mkdir(exist_ok=True)
+    CAPTURES.mkdir(parents=True, exist_ok=True)
     with RAW_LOG.open("a", encoding="utf-8") as f:
         f.write(
             json.dumps(
@@ -335,6 +350,7 @@ def append_raw_capture(data: ScaleData) -> None:
 
 async def run_service(args: argparse.Namespace) -> int:
     load_dotenv(REPO_ROOT / ".env")
+    configure_captures_dir()
     api_url = (args.api_url or os.environ.get("SCALE_API_URL") or "http://127.0.0.1:3000").strip()
     api_key = (args.api_key or os.environ.get("SCALE_API_KEY") or "").strip()
     min_lb = float(os.environ.get("SCALE_MIN_LB", DEFAULT_MIN_LB))

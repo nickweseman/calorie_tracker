@@ -13,7 +13,9 @@ if (-not (Test-Path $pythonExe)) {
     throw "Python venv not found at $pythonExe. Create the venv and install listener\requirements.txt first."
 }
 
-$logsDir = Join-Path $repoRoot 'logs'
+. (Join-Path $PSScriptRoot 'RuntimePaths.ps1')
+$paths   = Resolve-BodyTrackerPaths -RepoRoot $repoRoot
+$logsDir = $paths.LogsDir
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 . (Join-Path $PSScriptRoot 'JobObject.ps1')
@@ -51,7 +53,7 @@ $proc = $null
 $consecutiveFailures = 0
 $restartTimestamps = New-Object System.Collections.Generic.List[datetime]
 $maxRestartsPerHour = 10
-$heartbeatFile = Join-Path $repoRoot 'captures\scale-heartbeat.json'
+$heartbeatFile = $paths.HeartbeatFile
 
 try {
     while ($true) {

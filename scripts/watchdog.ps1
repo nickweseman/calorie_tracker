@@ -10,10 +10,11 @@
 $ErrorActionPreference = 'Stop'
 
 $repoRoot      = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$envFile       = Join-Path $repoRoot '.env'
-$logsDir       = Join-Path $repoRoot 'logs'
-$backupsDir    = Join-Path $repoRoot 'backups'
-$heartbeatFile = Join-Path $repoRoot 'captures\scale-heartbeat.json'
+. (Join-Path $PSScriptRoot 'RuntimePaths.ps1')
+$paths         = Resolve-BodyTrackerPaths -RepoRoot $repoRoot
+$logsDir       = $paths.LogsDir
+$backupsDir    = $paths.BackupsDir
+$heartbeatFile = $paths.HeartbeatFile
 $watchdogLog   = Join-Path $logsDir 'watchdog.log'
 
 function Write-WatchdogLog {
@@ -29,16 +30,7 @@ if ((Test-Path $watchdogLog) -and ((Get-Item $watchdogLog).Length -gt 524288)) {
     Set-Content -Path $watchdogLog -Value $tail -Encoding UTF8
 }
 
-# Read PUBLIC_URL from .env if present
-$publicUrl = $null
-if (Test-Path $envFile) {
-    foreach ($line in Get-Content -Path $envFile) {
-        if ($line -match '^\s*PUBLIC_URL\s*=\s*(.+?)\s*$') {
-            $publicUrl = $matches[1].Trim().Trim('"').Trim("'").TrimEnd('/')
-            break
-        }
-    }
-}
+$publicUrl = $paths.PublicUrl
 
 # 1. Ensure PostgreSQL is running BEFORE checking/restarting server
 $pg = Get-Service -Name 'postgresql-17' -ErrorAction SilentlyContinue

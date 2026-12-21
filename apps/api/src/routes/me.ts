@@ -602,7 +602,7 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
     let lastBackup: { filename: string; ageHours: number; sizeKb: number } | null = null;
     try {
-      const backupsDir = resolve(repoRoot, 'backups');
+      const backupsDir = deps.env.BACKUPS_DIR ? resolve(deps.env.BACKUPS_DIR) : resolve(repoRoot, 'backups');
       if (existsSync(backupsDir)) {
         const dumps = readdirSync(backupsDir)
           .filter((f) => f.endsWith('.dump'))
@@ -630,7 +630,10 @@ export const meRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       lastError: string | null;
     } | null = null;
     try {
-      const hbPath = resolve(repoRoot, 'captures', 'scale-heartbeat.json');
+      const capturesDir = deps.env.CAPTURES_DIR
+        ? resolve(deps.env.CAPTURES_DIR)
+        : resolve(repoRoot, 'captures');
+      const hbPath = resolve(capturesDir, 'scale-heartbeat.json');
       if (existsSync(hbPath)) {
         const parsed = JSON.parse(readFileSync(hbPath, 'utf8')) as {
           updatedAt?: string;

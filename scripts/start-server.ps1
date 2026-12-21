@@ -19,7 +19,9 @@ if (-not (Test-Path $webDist)) {
     throw "Built web app not found at $webDist. Run 'npm run build' first."
 }
 
-$logsDir = Join-Path $repoRoot 'logs'
+. (Join-Path $PSScriptRoot 'RuntimePaths.ps1')
+$paths   = Resolve-BodyTrackerPaths -RepoRoot $repoRoot
+$logsDir = $paths.LogsDir
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 . (Join-Path $PSScriptRoot 'JobObject.ps1')

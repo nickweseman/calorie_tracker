@@ -20,8 +20,10 @@ if ($TargetDb -eq 'calories' -and -not $AllowProd) {
 }
 
 $repoRoot   = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$envFile    = Join-Path $repoRoot '.env'
-$backupsDir = Join-Path $repoRoot 'backups'
+. (Join-Path $PSScriptRoot 'RuntimePaths.ps1')
+$paths      = Resolve-BodyTrackerPaths -RepoRoot $repoRoot
+$envFile    = $paths.EnvFile
+$backupsDir = $paths.BackupsDir
 
 if (-not $DumpFile) {
     $latest = Get-ChildItem -Path $backupsDir -Filter 'calories-*.dump' -ErrorAction SilentlyContinue |
