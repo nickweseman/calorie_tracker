@@ -90,7 +90,12 @@ import {
 } from '../lib/sources.ts';
 import { findDuplicates, mergeFoods, type MergeFailure } from '../lib/dedupe.ts';
 import { runIdempotentKey } from '../lib/idempotency.ts';
-import { resolveAccessToken, SCOPE } from '../lib/oauth.ts';
+import {
+  hasScope,
+  RESOURCE_SCOPES,
+  resolveAccessToken,
+  scopeForTool,
+} from '../lib/oauth.ts';
 import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
 
 /**
@@ -2433,6 +2438,7 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               displayName: bearer.displayName,
               tokenId: bearer.tokenId,
               origin: originFromClientName(bearer.clientName),
+              scopes: bearer.scopes,
             }
           : await resolveToken(db, presented);
       }
@@ -2460,7 +2466,7 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
               'www-authenticate',
               `Bearer realm="eats", ` +
                 `resource_metadata="${resourceMetadataUrl}", ` +
-                `scope="${SCOPE}"`,
+                `scope="${RESOURCE_SCOPES.join(' ')}"`,
             )
             .send({ error: 'Authorization required.' })
         );
@@ -2562,7 +2568,10 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             return rpcResult(id, {});
 
           case 'tools/list':
-            return rpcResult(id, { tools: TOOLS });
+            // An OAuth token only sees the tools its scopes allow.
+            return rpcResult(id, {
+              tools: TOOLS.filter((t) => hasScope(owner, scopeForTool(t.name))),
+            });
 
           case 'tools/call': {
             const params = message.params as
@@ -2576,6 +2585,31 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
                 JSONRPC_INVALID_PARAMS,
                 `Unknown tool: ${params.name}`,
               );
+            }
+            // Enforced here, server-side, whatever tools/list showed. RFC 6750
+            // section 3.1 / MCP authorization: 403 insufficient_scope, naming
+            // the scope a client would need to ask for.
+            const needed = scopeForTool(params.name);
+            if (!hasScope(owner, needed)) {
+              req.log.warn(
+                { tool: params.name, tokenId: owner.tokenId, needed },
+                'mcp insufficient scope',
+              );
+              return reply
+                .status(403)
+                .header(
+                  'www-authenticate',
+                  `Bearer error="insufficient_scope", ` +
+                    `scope="${needed}", ` +
+                    `resource_metadata="${resourceMetadataUrl}"`,
+                )
+                .send(
+                  rpcError(
+                    id,
+                    JSONRPC_INVALID_REQUEST,
+                    `${params.name} needs the ${needed} scope, which this connection was not granted.`,
+                  ),
+                );
             }
             const result = await callTool(db, owner, params.name, params.arguments, {
               off: deps.off,

@@ -8,7 +8,13 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 (SPEC.md → "Approved decisions"). The work goes in phases (SPEC.md → Phases); do one phase at a time and
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
-## Status (as of 2026-12-19)
+## Where work picks up next
+- **Dual auth (2026-12-21) awaits Nick's live Gemini check** (steps in Status → "Dual auth"). Two open
+  items for Nick, neither changed by agents: (1) Cloudflare still bypasses `/oauth/authorize` (and
+  `/v1/*`), apparently via the old Phase 5 `/oauth/*` bypass; (2) the watchdog restarts `cloudflared`
+  every 5 minutes because its public probe (`/api/health`) is now behind the PIN — see Status.
+
+## Status (as of 2026-12-21)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
   home PC + Cloudflare Tunnel. Reasoning: `docs/phase-0-plan.md`. Label reading moved to Phase 3.
 - **Phase 1 (Bluetooth): body scale DONE (range confirmed 2026-12-14); food scale moved to Bluefy Web Bluetooth for Phase 8.**
@@ -445,6 +451,70 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     Now **420 tests passing**.
   - Note: `npx prettier` from Git Bash ignored `.prettierrc.json` (`printWidth: 88`) and reflowed whole
     files; don't run it blind on large files.
+- **Dual auth for Gemini: secret phrase OR OAuth 2.1 (2026-12-21): DONE, awaiting Nick's live Gemini check.**
+  - **Current baseline (2026-12-21):** latest migration is `0036_oauth_dual_auth.sql` (next is `0037_...`),
+    **447 tests passing** against `calories_test`, `npm run typecheck` and `npm run build` clean, deployed
+    live (backup + migrate + restart via `scripts/deploy.ps1`).
+  - **Audit finding:** most of OAuth 2.1 already existed (Phase 6: DCR, PKCE S256, RFC 8707 resource
+    binding, RFC 9728/8414 metadata, hashed opaque tokens, rotation). Gemini already connected via DCR as
+    client "Google". Gaps fixed: single coarse `log` scope; refresh reuse only refused the token (no family
+    revocation) and rotation wasn't atomic; no DCR client cap; no static-client fallback or confidential
+    clients; `GET /oauth/authorize?client_id=x` returned **500** (non-uuid reached Postgres) — now 400.
+  - **Secret phrase path unchanged:** `api_tokens` / `resolveToken` untouched; an owner from a secret
+    phrase has no `scopes` and `hasScope` always passes. Verified live 2026-12-21: the scale listener's
+    phrase gets all 23 tools on `https://<domain>/mcp` and `200` on `/v1/tools/get_goals` (x-api-key).
+  - **Scopes (`apps/api/src/lib/oauth.ts`):** `health:read`, `health:write` (+ `offline_access`). `log` is a
+    permanent **alias = read + write**: existing `log` tokens keep working and refresh keeps the stored
+    scope byte-for-byte; a client asking for `log` now gets `health:read health:write`. No scope requested
+    = read + write. Consent page lists Read and a ticked **Change (health:write)** checkbox; unticking it
+    grants read-only. `READ_TOOLS` lists the 11 read tools; **any tool not listed needs `health:write`**
+    (fails closed). Enforced server-side on `/mcp` (tools/list filtered; tools/call → `403` +
+    `WWW-Authenticate: Bearer error="insufficient_scope"`) and on `/v1/*` (tools by tool; scale reading,
+    health import, voice log/undo = write; health export = read).
+  - **Audience:** tokens are opaque; `oauth_tokens.resource` (bound at /authorize, must equal
+    `<PUBLIC_URL>/mcp`) is compared on every request with expiry and revocation (no cache). `/v1/*`
+    accepts the same tokens as part of the same protected resource.
+  - **Refresh rotation:** `oauth_tokens.family_id` (migration 0036). Rotation claims the row atomically;
+    presenting an already-rotated/revoked refresh token, or another client's, revokes the whole family.
+    Authorization codes are claimed atomically too (replay revokes that user+client's tokens).
+  - **DCR:** 20/hour/IP rate limit (existing), ≤10 redirect URIs (https or loopback, no fragment, ≤2000
+    chars), cap `DCR_MAX_CLIENTS = 50` dynamic clients (unused registrations >24 h old are pruned first,
+    else `429`). Registration grants nothing. `token_endpoint_auth_method` `none` (default) or
+    `client_secret_post`/`_basic` (secret returned once, stored SHA-256 only in `oauth_clients.client_secret_hash`).
+  - **Static client fallback (optional, off):** `OAUTH_STATIC_CLIENT_ID` / `_SECRET` / `_NAME` (default
+    "Gemini") / `_REDIRECT_URIS` in `.env` (names in `.env.example`); upserted into `oauth_clients` at boot
+    under a derived uuid. Empty redirect list accepts only `https://oauth-redirect.googleusercontent.com/{r,a}/<id>`.
+  - **Authorize gating (threat model, comment in `routes/oauth.ts`):** Cloudflare does **not** PIN-gate
+    `/oauth/authorize` on this host (live: it answers `400` from the app; `/login`, `/api/*`, `/` → `302` to
+    Access). Completing it still requires the app's `eats_session` cookie, which only `/api/auth/login`
+    issues — and that is behind the PIN — so a session proves PIN + app password. GET without a session →
+    `302 /login`; POST without one → `401`; POST also needs the HMAC CSRF token and explicit Allow
+    (cookie is SameSite=Lax). The consent page now shows the redirect host. Recommended (Nick's call,
+    dashboard): drop `/oauth/authorize` from the AI bypass so it gets the PIN too, like yahoo_mcp.
+  - **Instant revocation (OAuth only, secret phrases untouched):** Settings → Agent access → Disconnect
+    (per app), or `node --env-file=.env apps/api/src/cli/revoke-oauth.ts` (all apps; `--list` to see them;
+    or pass client ids). Effective on the next request, no restart.
+  - **Tests:** `apps/api/test/oauth.test.ts` (scope parsing/alias, tool classification, static client,
+    redirect rules, client secrets) and `apps/api/test/oauthDualAuth.db.test.ts` (14 end-to-end cases:
+    static path, 401 + metadata, full DCR→authorize→token→/mcp with hash-only storage, PKCE mismatch,
+    expired/revoked/wrong-audience, scope enforcement on /mcp and /v1, legacy `log`, authorize gating,
+    refresh rotation + family reuse revocation, code replay, DCR cap, confidential client, static client,
+    bulk revoke).
+  - **Live checks done (2026-12-21):** both RFC 9728 paths and RFC 8414 metadata `200` with issuer
+    `https://<domain>`; unauthenticated `POST /mcp` → `401` with `resource_metadata` and
+    `scope="health:read health:write"`; `/oauth/token` unknown client → `401`; `/oauth/register {}` → `400`.
+    **Not yet verified live:** a fresh Gemini connection (Nick: Gemini web → custom MCP →
+    `https://<domain>/mcp` → PIN/login → consent (leave Change ticked) → ask it to read today's log and to
+    log something; report pass/fail and any error text). Existing Claude/ChatGPT/Gemini `log` grants
+    should keep working with no reconnect.
+  - **Found, not fixed (outside this work):** `scripts/watchdog.ps1` probes `<PUBLIC_URL>/api/health`,
+    which Cloudflare Access now answers with a `302` to the PIN page, so since 2026-12-16 12:29 it has
+    "failed" and restarted `cloudflared` every 5 minutes (1,437 restarts by 2026-12-21), briefly dropping
+    the tunnel (seen live as Cloudflare `530`/`1033`). Fix candidate: probe a bypassed origin path such as
+    `/.well-known/oauth-protected-resource` instead.
+  - **Drizzle snapshot drift fixed:** 0033/0035 were hand-written, so `db:generate` re-emitted those
+    tables; `0036_oauth_dual_auth.sql` was trimmed to the OAuth changes and its snapshot now matches the
+    schema (a second `db:generate` reports no changes).
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier on
   `generativelanguage.googleapis.com`, defaulting to 3-model chain
@@ -473,10 +543,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     BF%), `expenditure.ts` (read-only 28-day adaptive maintenance), `conflicts.ts` (>15% cross-source check),
     `genericIcons.ts` (217 curated MIT + custom flat generic food icons, strict false-friend matcher & searchable aliases).
   - `apps/api/src/`: `index.ts` (entry), `app.ts` (Fastify, routes, `BOOT_VERSION`, serves the built web app
-    when `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0033_packshot_cache`),
+    when `WEB_DIST` is set), `db/schema.ts` + `db/migrations/` (Drizzle; through `0036_oauth_dual_auth`),
     `lib/` (foods, curation, icons, photoNormalize, safeImageFetch, walmart, packshot-prefetch, log, meals, meal-photo,
     apple-health, planning, weights, sources, usda, fatsecret, off, label, vision, oauth, tokens, dedupe,
-    client-ip), `cli/reset-password.ts`,
+    client-ip), `cli/reset-password.ts`, `cli/revoke-oauth.ts`,
     `routes/` (REST under `/api`, `planning.ts`, `biometrics.ts`, `health-sync.ts`, `export.ts` JSON v5 +
     `/api/export/csv`, `mcp.ts` at `/mcp`, `oauth.ts`, `rest.ts` at `/v1/*`).
   - `apps/web/`: `public/icons/food/` (217 static MIT Fluent Flat + Iconito + custom SVGs + `LICENSES.md`,
@@ -491,7 +561,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     singleton, `lib/useMealDrag.ts` drag-to-move + long-press-to-remove, `lib/offlineSnapshot.ts`,
     `lib/toastStore.ts`, `lib/labels.ts` 12-hour AM/PM formatters).
   - `apps/api/test/`: node:test (`*.db.test.ts` suites require `TEST_DATABASE_URL` pointing to `calories_test`
-    with strict `_test` suffix guard; 403 tests passing).
+    with strict `_test` suffix guard; current count in Status).
 - `scripts/`: PowerShell hosting scripts (`JobObject.ps1`, `start-server.ps1`, `restart-server.ps1`,
   `deploy.ps1`, `start-scale-listener.ps1`, `watchdog.ps1`, `backup-db.ps1`, `restore-db.ps1`,
   `install-tasks.ps1`). Logs go to git-ignored `logs/`; nightly dumps go to git-ignored `backups/`.
@@ -513,6 +583,10 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   attribution is required on every surface showing FatSecret content, and Premier behavior must degrade
   cleanly to Basic if the grant is revoked.
 - iPhone Safari has no `BarcodeDetector`; eats uses the ZXing-WASM ponyfill (keep it).
+- **Agent auth is dual:** secret phrases (full access, unchanged) OR OAuth 2.1 tokens limited to their
+  scopes. A new read-only MCP tool must be added to `READ_TOOLS` in `apps/api/src/lib/oauth.ts` or it
+  needs `health:write`. Keep `log` as the read + write alias; never accept a token whose `resource` is
+  not `<PUBLIC_URL>/mcp`.
 
 ## Working rules
 - Ask before deviating from what the user asked for in the current phase.
@@ -546,8 +620,11 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   with the PC; Docker Desktop needs to be running).
 - **Production & hosting (live):** `BodyTracker-Server` Windows Scheduled Task runs `scripts/start-server.ps1`
   (`NODE_ENV=production`, `WEB_DIST=apps/web/dist`, port 3000), exposed at `https://body.nickweseman.com`
-  via Nick's Cloudflare Tunnel (`home-pc` Windows service) + Cloudflare Access (bypasses on `/mcp`,
-  `/.well-known/*`, `/oauth/*`, `/v1/*`).
+  via Nick's Cloudflare Tunnel (`home-pc` Windows service) + Cloudflare Access. As of 2026-12-21 (Nick):
+  Nick-only PIN on the whole host, AI bypass on `/mcp`, and an AI bypass app for `/.well-known/oauth-*`,
+  `/oauth/token`, `/oauth/register`. Observed live the same day: `/oauth/authorize` and `/v1/*` are also
+  still reachable without the PIN (likely the Phase 5 `/oauth/*`, `/v1/*` bypass). Agents do not change
+  Cloudflare.
   **Important:** `@fastify/static` registers `apps/web/dist` files once at startup (`wildcard: false`),
   so **always run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-server.ps1`
   after every `npm run build`** or new hashed JS/CSS chunks 404.

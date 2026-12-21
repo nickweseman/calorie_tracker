@@ -42,6 +42,18 @@ const envSchema = z.object({
   VOICE_PROVIDER_ORDER: optionalKey,
   /** Comma-separated transcription provider order (default: "gemini,openai"). */
   VOICE_TRANSCRIBE_ORDER: optionalKey,
+  /**
+   * Optional pre-configured OAuth client, for an app whose UI asks for a
+   * client_id instead of registering itself (dynamic registration stays the
+   * primary path). Unset means no static client exists.
+   */
+  OAUTH_STATIC_CLIENT_ID: optionalKey,
+  /** Optional; when set the static client must authenticate at /oauth/token. */
+  OAUTH_STATIC_CLIENT_SECRET: optionalKey,
+  /** Shown on the consent screen and used as the write origin (default "Gemini"). */
+  OAUTH_STATIC_CLIENT_NAME: optionalKey,
+  /** Comma-separated exact redirect URIs; empty means Gemini's callback host. */
+  OAUTH_STATIC_REDIRECT_URIS: optionalKey,
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().default('127.0.0.1'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),

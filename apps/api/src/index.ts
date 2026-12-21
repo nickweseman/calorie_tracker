@@ -18,7 +18,7 @@ import { parseModelList } from './lib/vision.ts';
 import { createOffClient } from './lib/off.ts';
 import { createUsdaClient } from './lib/usda.ts';
 import { purgeExpiredSessions } from './lib/auth.ts';
-import { pruneOauth } from './lib/oauth.ts';
+import { ensureStaticClient, pruneOauth, staticClientFromEnv } from './lib/oauth.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -51,6 +51,10 @@ await purgeExpiredSessions(db);
 // Authorization codes live a minute and access tokens an hour, so these rows
 // pile up faster than sessions do. Cleared on boot, then daily below.
 await pruneOauth(db);
+// The static OAuth client (if configured in .env) gets a row so codes and
+// tokens can reference it like any registered client.
+const staticOauthClient = staticClientFromEnv(env);
+if (staticOauthClient) await ensureStaticClient(db, staticOauthClient);
 
 // In the production image the SPA is built next to the API; in dev Vite serves
 // it, and leaving WEB_DIST unset keeps this process API-only.
@@ -111,6 +115,9 @@ const app = await buildApp({
   env: { ...env, WEB_DIST: webDist },
 });
 
+app.log.info(
+  `OAuth: dynamic client registration on; static client ${staticOauthClient ? 'configured' : 'off'}`,
+);
 if (!usda) app.log.info('USDA_API_KEY not set: USDA FoodData Central is left out of search');
 if (!fatsecret) {
   app.log.info('FATSECRET_CLIENT_ID/SECRET not set: FatSecret is left out of search');

@@ -2,14 +2,22 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDeps } from '../app.ts';
 import {
+  clientSecretValid,
+  DCR_MAX_REDIRECT_URIS,
+  dcrHasRoom,
   exchangeCode,
   findClient,
   issueCode,
   OFFLINE_SCOPE,
+  parseRequestedScope,
   redirectAllowed,
+  redirectUriProblem,
   refresh,
   registerClient,
-  SCOPE,
+  RESOURCE_SCOPES,
+  SCOPE_READ,
+  SCOPE_WRITE,
+  staticClientFromEnv,
   type OAuthClient,
 } from '../lib/oauth.ts';
 
@@ -96,14 +104,43 @@ interface AuthorizeParams {
   redirectUri: string;
   state?: string;
   codeChallenge: string;
-  scope: string;
+  /** health:read / health:write, as requested (consent may drop write). */
+  resourceScopes: string[];
+  offline: boolean;
   resource: string;
+}
+
+/** Form fields the consent page adds; never echoed back as hidden inputs. */
+const CONSENT_FIELDS = new Set(['csrf', 'decision', 'grant_write']);
+
+/** client_id / client_secret from HTTP Basic (RFC 6749 section 2.3.1). */
+function basicCredentials(
+  header: string | undefined,
+): { id: string; secret: string } | null {
+  if (!header?.startsWith('Basic ')) return null;
+  let decoded: string;
+  try {
+    decoded = Buffer.from(header.slice(6).trim(), 'base64').toString('utf8');
+  } catch {
+    return null;
+  }
+  const i = decoded.indexOf(':');
+  if (i < 0) return null;
+  try {
+    return {
+      id: decodeURIComponent(decoded.slice(0, i).replace(/\+/g, ' ')),
+      secret: decodeURIComponent(decoded.slice(i + 1).replace(/\+/g, ' ')),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const { db, env } = deps;
   const issuer = env.PUBLIC_URL;
   const mcpUrl = `${issuer}/mcp`;
+  const staticClient = staticClientFromEnv(env);
 
   /* ------------------------------------------------------------ metadata --- */
 
@@ -112,7 +149,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   const protectedResource = {
     resource: mcpUrl,
     authorization_servers: [issuer],
-    scopes_supported: [SCOPE],
+    scopes_supported: [...RESOURCE_SCOPES],
     bearer_methods_supported: ['header'],
     resource_name: 'Body Tracker',
     resource_documentation: `${issuer}/settings`,
@@ -127,18 +164,24 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     );
   }
 
-  // RFC 8414. token_endpoint_auth_methods_supported must list "none": Claude
-  // registers as a public client and authenticates with PKCE, not a secret.
+  // RFC 8414. token_endpoint_auth_methods_supported lists "none" first:
+  // Claude and Gemini register as public clients and authenticate with PKCE.
+  // The secret methods are for a client that registers as confidential, and
+  // for the optional static client when it has a secret.
   const authServerMetadata = {
     issuer,
     authorization_endpoint: `${issuer}/oauth/authorize`,
     token_endpoint: `${issuer}/oauth/token`,
     registration_endpoint: `${issuer}/oauth/register`,
-    scopes_supported: [SCOPE, OFFLINE_SCOPE],
+    scopes_supported: [...RESOURCE_SCOPES, OFFLINE_SCOPE],
     response_types_supported: ['code'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: ['none'],
+    token_endpoint_auth_methods_supported: [
+      'none',
+      'client_secret_post',
+      'client_secret_basic',
+    ],
     service_documentation: `${issuer}/settings`,
   };
 
@@ -156,10 +199,12 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
   app.post(
     '/oauth/register',
     // Registration is necessarily open -- that is what makes "paste the URL"
-    // work -- so the cap is what stops the table filling with junk. Nothing
-    // is granted by registering; consent still happens in a browser.
+    // work -- so the rate limit and the client cap are what stop the table
+    // filling with junk. Nothing is granted by registering: a client still
+    // needs Nick's signed-in consent in a browser before any code exists.
     { config: { rateLimit: { max: 20, timeWindow: '1 hour' } } },
     async (req, reply) => {
+      reply.header('cache-control', 'no-store');
       const body = (req.body ?? {}) as Record<string, unknown>;
       const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
       const redirectUris = uris.filter((u): u is string => typeof u === 'string');
@@ -170,26 +215,38 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           error_description: 'redirect_uris is required.',
         });
       }
+      if (redirectUris.length > DCR_MAX_REDIRECT_URIS) {
+        return reply.status(400).send({
+          error: 'invalid_redirect_uri',
+          error_description: `At most ${DCR_MAX_REDIRECT_URIS} redirect_uris.`,
+        });
+      }
       for (const uri of redirectUris) {
-        let parsed: URL;
-        try {
-          parsed = new URL(uri);
-        } catch {
-          return reply.status(400).send({
-            error: 'invalid_redirect_uri',
-            error_description: `Not a URL: ${uri}`,
-          });
+        const problem = redirectUriProblem(uri);
+        if (problem) {
+          return reply
+            .status(400)
+            .send({ error: 'invalid_redirect_uri', error_description: problem });
         }
-        // OAuth 2.1: https everywhere except loopback, which native clients
-        // such as Claude Code need.
-        const loopback =
-          parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-        if (parsed.protocol !== 'https:' && !loopback) {
-          return reply.status(400).send({
-            error: 'invalid_redirect_uri',
-            error_description: 'Redirect URIs must use https, or be loopback.',
-          });
-        }
+      }
+
+      const method =
+        typeof body.token_endpoint_auth_method === 'string'
+          ? body.token_endpoint_auth_method
+          : 'none';
+      if (!['none', 'client_secret_post', 'client_secret_basic'].includes(method)) {
+        return reply.status(400).send({
+          error: 'invalid_client_metadata',
+          error_description: 'Unsupported token_endpoint_auth_method.',
+        });
+      }
+
+      if (!(await dcrHasRoom(db, staticClient))) {
+        req.log.warn('oauth registration refused: client cap reached');
+        return reply.status(429).send({
+          error: 'invalid_client_metadata',
+          error_description: 'Too many registered clients. Try again later.',
+        });
       }
 
       const name =
@@ -197,20 +254,23 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           ? body.client_name.trim().slice(0, 120)
           : 'Unnamed client';
 
-      const client = await registerClient(db, name, redirectUris);
+      const client = await registerClient(db, name, redirectUris, {
+        confidential: method !== 'none',
+      });
+      req.log.info({ client: client.id, name, method }, 'oauth client registered');
 
-      return reply
-        .status(201)
-        .header('cache-control', 'no-store')
-        .send({
-          client_id: client.id,
-          client_name: client.clientName,
-          redirect_uris: client.redirectUris,
-          grant_types: ['authorization_code', 'refresh_token'],
-          response_types: ['code'],
-          token_endpoint_auth_method: 'none',
-          client_id_issued_at: Math.floor(Date.now() / 1000),
-        });
+      return reply.status(201).send({
+        client_id: client.id,
+        client_name: client.clientName,
+        redirect_uris: client.redirectUris,
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: method,
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+        ...(client.secret
+          ? { client_secret: client.secret, client_secret_expires_at: 0 }
+          : {}),
+      });
     },
   );
 
@@ -237,7 +297,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       await errorPage(reply, 400, 'Missing client', 'No client_id was given.');
       return null;
     }
-    const client = await findClient(db, clientId);
+    const client = await findClient(db, clientId, staticClient);
     if (!client) {
       await errorPage(
         reply,
@@ -288,33 +348,42 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       return null;
     }
 
-    const requested = (str('scope') ?? SCOPE).split(/\s+/).filter(Boolean);
-    const unknown = requested.filter((s) => s !== SCOPE && s !== OFFLINE_SCOPE);
-    if (unknown.length > 0) {
+    const scope = parseRequestedScope(str('scope'));
+    if (!scope.ok) {
       await redirectError(
         reply,
         redirectUri,
         'invalid_scope',
         state,
-        `Unknown scope: ${unknown.join(' ')}`,
+        `Unknown scope: ${scope.unknown.join(' ')}`,
       );
       return null;
     }
-    const scope = [
-      SCOPE,
-      ...(requested.includes(OFFLINE_SCOPE) ? [OFFLINE_SCOPE] : []),
-    ];
 
     return {
       client,
       redirectUri,
       state,
       codeChallenge,
-      scope: scope.join(' '),
+      resourceScopes: scope.resource,
+      offline: scope.offline,
       resource: mcpUrl,
     };
   }
 
+  /*
+   * Who can complete /oauth/authorize (threat model, 2026-12-21):
+   * - Both GET and POST require req.user, i.e. a valid Body Tracker session
+   *   cookie. That cookie is only issued by /api/auth/login, and /login plus
+   *   /api/* sit behind the Nick-only Cloudflare Access PIN, so a session
+   *   already proves both the PIN and the app password.
+   * - Without a session, GET redirects to /login (which Cloudflare then
+   *   PIN-gates) and POST answers 401. No code is ever issued.
+   * - POST also needs the CSRF token (HMAC of the session and the client id)
+   *   and an explicit "Allow"; the session cookie is SameSite=Lax, so a
+   *   cross-site form cannot carry it anyway.
+   * - Errors before redirect_uri is verified render here and never redirect.
+   */
   app.get('/oauth/authorize', async (req, reply) => {
     const raw = (req.query ?? {}) as Record<string, unknown>;
     const params = await readParams(req, reply, raw);
@@ -333,6 +402,7 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
     const hidden = Object.entries(raw)
       .filter((e): e is [string, string] => typeof e[1] === 'string')
+      .filter(([k]) => !CONSENT_FIELDS.has(k))
       .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
       .join('');
 
@@ -341,34 +411,50 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       req.cookies.eats_session ?? '',
       params.client.id,
     );
-    const offline = params.scope.includes(OFFLINE_SCOPE);
+    const wantsRead = params.resourceScopes.includes(SCOPE_READ);
+    const wantsWrite = params.resourceScopes.includes(SCOPE_WRITE);
+    const redirectHost = new URL(params.redirectUri).host;
+
+    const readItems = `
+           <li>Search foods you and Body Tracker already know about</li>
+           <li>Read your log (today and yesterday; earlier days only if you turn
+               that on in Settings), goals, meal slots and saved meals</li>
+           <li>Read your weight trend and latest scale reading</li>`;
+    const writeItems = `
+           <li>Log food, whole meals and your body weight</li>
+           <li>Move or remove entries, set day notes, goals and portions</li>`;
 
     return reply.type('text/html; charset=utf-8').send(
       page(
         'Connect',
         `<h1>Connect ${esc(params.client.clientName)}?</h1>
-         <p>Signed in as ${esc(req.user.email)}. This will let it:</p>
-         <ul>
-           <li>Search foods you and Body Tracker already know about</li>
-           <li>Add food to a meal on your log</li>
-           <li>Read back today and yesterday</li>
-           <li>Move or remove entries on those two days</li>
-           <li>Log whole meals and your body weight, and read your weight trend</li>
-           <li>Read and edit earlier days, only if you turn that on in Settings</li>
-         </ul>
-         <p>Unless you turn on earlier days in Settings, it cannot change
-            food entries before yesterday. It cannot change your account.</p>
+         <p>Signed in as ${esc(req.user.email)}. After you approve, it returns to
+            <span class="who">${esc(redirectHost)}</span>.</p>
          <form method="post" action="/oauth/authorize">
            ${hidden}
            <input type="hidden" name="csrf" value="${esc(csrf)}">
+           ${
+             wantsRead
+               ? `<p><span class="who">Read</span> (health:read)</p><ul>${readItems}</ul>`
+               : ''
+           }
+           ${
+             wantsWrite
+               ? `<p><label><input type="checkbox" name="grant_write" value="1" checked>
+                  <span class="who">Change</span> (health:write)</label></p>
+                  <ul>${writeItems}</ul>`
+               : ''
+           }
+           <p>Unless you turn on earlier days in Settings, it cannot change
+              food entries before yesterday. It cannot change your account.</p>
            <div class="row">
              <button class="deny" name="decision" value="deny" type="submit">Cancel</button>
              <button class="approve" name="decision" value="allow" type="submit">Allow</button>
            </div>
          </form>
          <p class="note">${
-           offline
-             ? 'Access stays valid until you revoke it in Settings.'
+           params.offline
+             ? 'Access stays valid until you disconnect it in Settings.'
              : 'Access expires in an hour.'
          }</p>`,
       ),
@@ -406,17 +492,33 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         return redirectError(reply, params.redirectUri, 'access_denied', params.state);
       }
 
+      // Only what was both requested and left ticked is granted: unticking
+      // "Change" turns a read + write request into a read-only grant.
+      const granted = params.resourceScopes.filter(
+        (s) => s !== SCOPE_WRITE || raw.grant_write === '1',
+      );
+      if (granted.length === 0) {
+        return redirectError(
+          reply,
+          params.redirectUri,
+          'access_denied',
+          params.state,
+          'No access was approved.',
+        );
+      }
+      const scope = [...granted, ...(params.offline ? [OFFLINE_SCOPE] : [])].join(' ');
+
       const code = await issueCode(db, {
         clientId: params.client.id,
         userId: req.user.id,
         redirectUri: params.redirectUri,
         codeChallenge: params.codeChallenge,
-        scope: params.scope,
+        scope,
         resource: params.resource,
       });
 
       req.log.info(
-        { client: params.client.id, user: req.user.id },
+        { client: params.client.id, user: req.user.id, scope },
         'oauth consent granted',
       );
 
@@ -441,11 +543,35 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
 
       const fail = (error: string, description?: string) =>
         reply.status(400).send({ error, error_description: description });
+      const badClient = (description: string) =>
+        reply
+          .status(401)
+          .header('www-authenticate', 'Basic realm="Body Tracker"')
+          .send({ error: 'invalid_client', error_description: description });
 
-      const clientId = str('client_id');
+      // Public clients send client_id in the body; confidential ones may use
+      // HTTP Basic (client_secret_basic) or the body (client_secret_post).
+      const basic = basicCredentials(req.headers.authorization);
+      const clientId = basic?.id ?? str('client_id');
       if (!clientId) return fail('invalid_client', 'client_id is required.');
+      const client = await findClient(db, clientId, staticClient);
+      if (!client) return badClient('Unknown client.');
+      if (!clientSecretValid(client, basic?.secret ?? str('client_secret'))) {
+        return badClient('Client authentication failed.');
+      }
 
       const grant = str('grant_type');
+
+      const send = (result: Awaited<ReturnType<typeof refresh>>) => {
+        if (typeof result === 'string') return fail(result);
+        return reply.send({
+          access_token: result.accessToken,
+          token_type: 'Bearer',
+          expires_in: result.expiresIn,
+          scope: result.scope,
+          ...(result.refreshToken ? { refresh_token: result.refreshToken } : {}),
+        });
+      };
 
       if (grant === 'authorization_code') {
         const code = str('code');
@@ -457,34 +583,20 @@ export const oauthRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
             'code, redirect_uri and code_verifier are required.',
           );
         }
-        const result = await exchangeCode(db, {
-          code,
-          clientId,
-          redirectUri,
-          codeVerifier: verifier,
-        });
-        if (typeof result === 'string') return fail(result);
-        return reply.send({
-          access_token: result.accessToken,
-          token_type: 'Bearer',
-          expires_in: result.expiresIn,
-          scope: result.scope,
-          ...(result.refreshToken ? { refresh_token: result.refreshToken } : {}),
-        });
+        return send(
+          await exchangeCode(db, {
+            code,
+            clientId: client.id,
+            redirectUri,
+            codeVerifier: verifier,
+          }),
+        );
       }
 
       if (grant === 'refresh_token') {
         const token = str('refresh_token');
         if (!token) return fail('invalid_request', 'refresh_token is required.');
-        const result = await refresh(db, { refreshToken: token, clientId });
-        if (typeof result === 'string') return fail(result);
-        return reply.send({
-          access_token: result.accessToken,
-          token_type: 'Bearer',
-          expires_in: result.expiresIn,
-          scope: result.scope,
-          ...(result.refreshToken ? { refresh_token: result.refreshToken } : {}),
-        });
+        return send(await refresh(db, { refreshToken: token, clientId: client.id }));
       }
 
       return fail('unsupported_grant_type');

@@ -12,6 +12,11 @@ export interface TokenOwner {
   tokenId: string;
   /** Who is writing, from the OAuth client's name or the token's name. */
   origin: Origin;
+  /**
+   * OAuth tokens only: the resource scopes granted (health:read and/or
+   * health:write). Undefined for a secret phrase, which has full access.
+   */
+  scopes?: ReadonlySet<string>;
 }
 
 /**

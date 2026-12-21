@@ -726,6 +726,12 @@ export const oauthClients = pgTable('oauth_clients', {
   clientName: text('client_name').notNull(),
   /** Matched exactly at /authorize, per OAuth 2.1. */
   redirectUris: text('redirect_uris').array().notNull(),
+  /**
+   * SHA-256 of the client secret, for a client that registered with
+   * client_secret_post / client_secret_basic. Null for a public (PKCE-only)
+   * client, which is what Claude and Gemini register as.
+   */
+  clientSecretHash: text('client_secret_hash'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -766,6 +772,11 @@ export const oauthTokens = pgTable(
     accessTokenHash: text('access_token_hash').notNull().unique(),
     /** Rotated on every refresh, so a stolen one is usable at most once. */
     refreshTokenHash: text('refresh_token_hash').unique(),
+    /**
+     * Every token descended from one consent shares a family. Presenting a
+     * refresh token that was already rotated revokes the whole family.
+     */
+    familyId: uuid('family_id').notNull().defaultRandom(),
     scope: text('scope').notNull(),
     resource: text('resource').notNull(),
     accessExpiresAt: timestamp('access_expires_at', { withTimezone: true }).notNull(),
@@ -774,7 +785,10 @@ export const oauthTokens = pgTable(
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('oauth_tokens_user_idx').on(t.userId)],
+  (t) => [
+    index('oauth_tokens_user_idx').on(t.userId),
+    index('oauth_tokens_family_idx').on(t.familyId),
+  ],
 );
 
 /**

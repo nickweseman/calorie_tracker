@@ -10,14 +10,20 @@ import {
   voiceUndoBody,
 } from '@eats/shared';
 import { and, eq, inArray } from 'drizzle-orm';
-import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDeps } from '../app.ts';
 import { foods, logEntries, users } from '../db/schema.ts';
 import { buildHealthExport, importHealthData } from '../lib/apple-health.ts';
 import { AttemptLimiter } from '../lib/attempts.ts';
 import { clientIp } from '../lib/client-ip.ts';
 import { snapshotFor } from '../lib/log.ts';
-import { resolveAccessToken } from '../lib/oauth.ts';
+import {
+  hasScope,
+  resolveAccessToken,
+  SCOPE_READ,
+  SCOPE_WRITE,
+  scopeForTool,
+} from '../lib/oauth.ts';
 import { resolveSlot } from '../lib/planning.ts';
 import { resolveToken, type TokenOwner } from '../lib/tokens.ts';
 import {
@@ -61,10 +67,22 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         displayName: oauth.displayName,
         tokenId: oauth.tokenId,
         origin: originFromClientName(oauth.clientName),
+        scopes: oauth.scopes,
       };
     }
     return resolveToken(db, presented);
   }
+
+  /**
+   * An OAuth token used here is held to the same scopes as on /mcp (these
+   * routes are the same protected resource, and the token's audience is still
+   * checked against it). A secret phrase has no scopes and is never refused.
+   */
+  const insufficientScope = (reply: FastifyReply, scope: string) =>
+    reply
+      .status(403)
+      .header('www-authenticate', `Bearer error="insufficient_scope", scope="${scope}"`)
+      .send({ error: 'insufficient_scope', scope });
 
   const spec = {
     openapi: '3.1.0',
@@ -236,6 +254,9 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       if (!TOOLS.some((t) => t.name === tool)) {
         return reply.status(404).send({ error: `Unknown tool: ${tool}` });
       }
+      if (!hasScope(owner, scopeForTool(tool))) {
+        return insufficientScope(reply, scopeForTool(tool));
+      }
       const result = await callTool(db, owner, tool, req.body ?? {}, {
         off: deps.off,
         usda: deps.usda,
@@ -263,6 +284,7 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         req.log.warn({ ip }, 'scale ingest auth failed');
         return reply.status(401).send({ error: 'Missing or invalid API key.' });
       }
+      if (!hasScope(owner, SCOPE_WRITE)) return insufficientScope(reply, SCOPE_WRITE);
 
       const parsed = scaleReadingBody.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -317,6 +339,7 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         req.log.warn({ ip }, 'health export auth failed');
         return reply.status(401).send({ error: 'Missing or invalid API key.' });
       }
+      if (!hasScope(owner, SCOPE_READ)) return insufficientScope(reply, SCOPE_READ);
 
       const q = (req.query ?? {}) as Record<string, unknown>;
       const today = toDateKey();
@@ -366,6 +389,7 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         req.log.warn({ ip }, 'health import auth failed');
         return reply.status(401).send({ error: 'Missing or invalid API key.' });
       }
+      if (!hasScope(owner, SCOPE_WRITE)) return insufficientScope(reply, SCOPE_WRITE);
 
       const parsed = healthImportBody.safeParse(req.body ?? {});
       if (!parsed.success) {
@@ -410,6 +434,7 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         req.log.warn({ ip }, 'voice shortcut auth failed');
         return reply.status(401).send({ error: 'Missing or invalid API key.' });
       }
+      if (!hasScope(owner, SCOPE_WRITE)) return insufficientScope(reply, SCOPE_WRITE);
 
       if (!deps.voiceClient) {
         return reply
@@ -670,6 +695,7 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
         attempts.fail(ip);
         return reply.status(401).send({ error: 'Missing or invalid API key.' });
       }
+      if (!hasScope(owner, SCOPE_WRITE)) return insufficientScope(reply, SCOPE_WRITE);
       const parsed = voiceUndoBody.safeParse(req.body ?? {});
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Provide entryIds to undo.' });
