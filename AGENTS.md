@@ -9,8 +9,8 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
 ## Where work picks up next
-- **Dual auth (2026-12-21) awaits Nick's live Gemini check** (steps in Status → "Dual auth"). Open item
-  for Nick (agents don't change Cloudflare): Cloudflare still bypasses `/oauth/authorize` (and `/v1/*`),
+- **Dual auth (2026-12-21) is done and verified live with Gemini** (Status → "Dual auth"). Only open item,
+  Nick's call (agents don't change Cloudflare): Cloudflare still bypasses `/oauth/authorize` (and `/v1/*`),
   apparently via the old Phase 5 `/oauth/*` bypass. The watchdog tunnel-restart loop is fixed (Status).
 
 ## Status (as of 2026-12-21)
@@ -450,7 +450,7 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     Now **420 tests passing**.
   - Note: `npx prettier` from Git Bash ignored `.prettierrc.json` (`printWidth: 88`) and reflowed whole
     files; don't run it blind on large files.
-- **Dual auth for Gemini: secret phrase OR OAuth 2.1 (2026-12-21): DONE (`0f6aff0`), awaiting Nick's live Gemini check.**
+- **Dual auth for Gemini: secret phrase OR OAuth 2.1 (2026-12-21): DONE (`0f6aff0`), Gemini verified live by Nick 2026-12-21.**
   - **Current baseline (2026-12-21):** latest migration is `0036_oauth_dual_auth.sql` (next is `0037_...`),
     **447 tests passing** against `calories_test`, `npm run typecheck` and `npm run build` clean, deployed
     live (backup + migrate + restart via `scripts/deploy.ps1`).
@@ -502,10 +502,11 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
   - **Live checks done (2026-12-21):** both RFC 9728 paths and RFC 8414 metadata `200` with issuer
     `https://<domain>`; unauthenticated `POST /mcp` → `401` with `resource_metadata` and
     `scope="health:read health:write"`; `/oauth/token` unknown client → `401`; `/oauth/register {}` → `400`.
-    **Not yet verified live:** a fresh Gemini connection (Nick: Gemini web → custom MCP →
-    `https://<domain>/mcp` → PIN/login → consent (leave Change ticked) → ask it to read today's log and to
-    log something; report pass/fail and any error text). Existing Claude/ChatGPT/Gemini `log` grants
-    should keep working with no reconnect.
+    **Gemini verified live by Nick (2026-12-21, PASS):** Gemini web custom MCP → `https://<domain>/mcp`
+    → PIN/login → consent → read and log worked; the DB shows a new "Google" grant with
+    `health:read health:write offline_access` issued 12:22 PM and used 12:23 PM. Legacy grant also seen
+    live: Claude's existing `log offline_access` grant refreshed at 12:17 PM and was used at 12:19 PM
+    with no reconnect (ChatGPT not separately observed).
   - **Watchdog tunnel-restart loop (fixed 2026-12-21, approved by Nick, `fd7ee34`):** `scripts/watchdog.ps1` probed
     `<PUBLIC_URL>/api/health`, which Cloudflare Access answers with a `302` to the PIN page, so from
     2026-12-16 12:29 it "failed" and restarted `cloudflared` every 5 minutes (1,437 restarts), briefly
