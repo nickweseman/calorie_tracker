@@ -1,14 +1,17 @@
 import { type ComponentType, lazy, Suspense, useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ErrorToast } from './components/ErrorToast.tsx';
 import { UndoToast } from './components/UndoToast.tsx';
 import { UpdatePrompt } from './components/UpdatePrompt.tsx';
 import { TabBar } from './components/TabBar.tsx';
+import { VoiceLogButton } from './components/VoiceLogButton.tsx';
 import { Button, Spinner } from './components/ui.tsx';
 import { accessReauthUrl, ApiError } from './lib/api.ts';
 import { useOfflineSnapshotState } from './lib/offlineSnapshot.ts';
+import { showToast } from './lib/toastStore.ts';
 import { useBottomInsets } from './lib/useBottomInsets.ts';
+import { useToday } from './lib/useToday.ts';
 import { useMe, useWarmCache } from './lib/queries.ts';
 import { Login } from './routes/Login.tsx';
 import { Today } from './routes/Today.tsx';
@@ -111,8 +114,29 @@ function Shell() {
   useWarmCache(true);
   useBottomInsets();
   usePreloadedRoutes();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  const today = useToday();
   const section = pathname.split('/')[1] === 'day' ? '' : pathname.split('/')[1];
+  const activeDate = (() => {
+    const pathMatch = /^\/(?:day|week)\/(\d{4}-\d{2}-\d{2})(?:\/|$)/.exec(pathname);
+    if (pathMatch) return pathMatch[1]!;
+    if (pathname === '/add') {
+      const d = new URLSearchParams(search).get('date');
+      if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+    }
+    return today;
+  })();
+
+  const openScanner = () => {
+    if (pathname === '/add') {
+      const next = new URLSearchParams(search);
+      next.set('scan', '1');
+      navigate(`/add?${next.toString()}`, { replace: true });
+    } else {
+      navigate(`/add?date=${activeDate}&scan=1`);
+    }
+  };
 
   return (
     <>
@@ -160,6 +184,34 @@ function Shell() {
         </ErrorBoundary>
       </div>
       <TabBar />
+      {/* Pinned bottom-left barcode scanner FAB, mirroring VoiceLogButton on bottom-right */}
+      <div className="pointer-events-none fixed bottom-24 left-4 z-20">
+        <button
+          type="button"
+          onClick={openScanner}
+          aria-label="Scan a barcode"
+          title="Scan a barcode"
+          className="bg-accent text-surface pointer-events-auto grid size-14 select-none place-items-center rounded-full shadow-lg transition-transform active:scale-95"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className="size-6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden
+          >
+            <path
+              d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M11 8v8M15 8v8"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      </div>
+      <VoiceLogButton
+        date={activeDate}
+        onLogged={(msg) => showToast(msg, { tone: 'info', durationMs: 3000 })}
+      />
       <UndoToast />
       <ErrorToast />
       <UpdatePrompt />
