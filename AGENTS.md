@@ -9,9 +9,7 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
 ## Where work picks up next
-- **Runtime state moved out of OneDrive (2026-12-21) is done and verified live** (logs, scale captures/heartbeat,
-  and local Postgres dump staging now live under `C:\ProgramData\BodyTracker\`, with nightly verified copies
-  to the OneDrive `Backups\BodyTracker` folder). Nothing is open; the next task comes from Nick.
+- **Today screen barcode scanner FAB (2026-12-21) is done and deployed.** Nothing is open; the next task comes from Nick.
 
 ## Status (as of 2026-12-21)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
@@ -540,6 +538,9 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
     `scale-heartbeat.json` in `C:\ProgramData\BodyTracker\`, clean `watchdog.ps1` run, verified
     `backup-db.ps1` dump copied to OneDrive `Backups\BodyTracker` with inherited `(I)(F)` ACL, and deleted
     the old repo `logs\` (including locked `server-2026-12-21.err.log`), `captures\`, and `backups\` folders.
+- **Today screen barcode scanner FAB (2026-12-21): DONE.**
+  - Added a pinned bottom-left barcode scanner FAB (`fixed bottom-24 left-4 z-20`, `bg-accent text-surface size-14 rounded-full`) on `apps/web/src/routes/Today.tsx`, mirroring `VoiceLogButton` on the bottom-right and using the same barcode icon as Add's top-right scanner button.
+  - Tapping it navigates to `/add?date=<date>&scan=1`; `apps/web/src/routes/Add.tsx` reads `scan=1` to open the barcode scanner immediately and strips `scan` from the URL (`replace: true`).
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier on
   `generativelanguage.googleapis.com`, defaulting to 3-model chain

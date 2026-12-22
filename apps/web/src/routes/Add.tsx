@@ -1,6 +1,6 @@
 import { addDays, guessSlot, type SavedMealResponse } from '@eats/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { ApplyFavoriteSheet } from '../components/FavoriteMealSheets.tsx';
 import { FoodPicker } from '../components/FoodPicker.tsx';
@@ -40,7 +40,20 @@ export function Add() {
       : undefined) ??
     guessSlot(slots);
 
-  const [scanning, setScanning] = useState(false);
+  const scanParam = params.get('scan');
+  const [scanning, setScanning] = useState(() => scanParam === '1');
+  useEffect(() => {
+    if (scanParam !== '1') return;
+    setScanning(true);
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        p.delete('scan');
+        return p;
+      },
+      { replace: true },
+    );
+  }, [scanParam, setParams]);
   const [photoScanning, setPhotoScanning] = useState(false);
   const [quickAdding, setQuickAdding] = useState(false);
   const [favoritesOpen, setFavoritesOpen] = useState(false);

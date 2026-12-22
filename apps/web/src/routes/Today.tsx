@@ -1042,6 +1042,31 @@ export function Today() {
         </Suspense>
       )}
 
+      {/* Pinned bottom-left barcode scanner FAB, mirroring VoiceLogButton on bottom-right */}
+      <div className="pointer-events-none fixed bottom-24 left-4 z-20">
+        <button
+          type="button"
+          onClick={() => navigate(`/add?date=${date}&scan=1`)}
+          aria-label="Scan a barcode"
+          title="Scan a barcode"
+          className="bg-accent text-surface pointer-events-auto grid size-14 select-none place-items-center rounded-full shadow-lg transition-transform active:scale-95"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            className="size-6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden
+          >
+            <path
+              d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M11 8v8M15 8v8"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      </div>
+
       <VoiceLogButton date={date} onLogged={showNotice} />
     </div>
   );
