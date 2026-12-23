@@ -8,6 +8,9 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 (SPEC.md → "Approved decisions"). The work goes in phases (SPEC.md → Phases); do one phase at a time and
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
+**Pending (2026-12-23):** Today/Add speed changes wait on the branch `today-add-speed`, not fully tested or
+deployed. Read `docs/today-add-speed.md` before touching it.
+
 ## Where work picks up next
 - **Global barcode scanner + voice mic FABs across all tabs (2026-12-21) is done and deployed.** Nothing is open; the next task comes from Nick.
 
