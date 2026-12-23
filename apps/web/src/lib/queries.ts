@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { api, ApiError } from './api.ts';
 import {
   clearOfflineSnapshots,
+  peekAddSnapshot,
   peekDaySnapshot,
   peekMeSnapshot,
 } from './offlineSnapshot.ts';
@@ -113,6 +114,10 @@ export const useMealSlots = (includeArchived = false) =>
   useQuery({
     queryKey: keys.mealSlots(includeArchived),
     queryFn: () => api.mealSlots(includeArchived),
+    // Last known slots on the first frame; age 0 so they are always refetched.
+    initialData: () =>
+      includeArchived ? undefined : (peekAddSnapshot('slots') ?? undefined),
+    initialDataUpdatedAt: 0,
     staleTime: 60_000,
   });
 
@@ -138,6 +143,8 @@ export const useUsuals = () =>
   useQuery({
     queryKey: keys.usuals,
     queryFn: api.usuals,
+    initialData: () => peekAddSnapshot('usuals') ?? undefined,
+    initialDataUpdatedAt: 0,
   });
 
 /**
@@ -227,6 +234,7 @@ export function useWarmCache(enabled: boolean): void {
         queryKey: keys.mealSlots(false),
         queryFn: () => api.mealSlots(false),
       });
+      void qc.prefetchQuery({ queryKey: keys.usuals, queryFn: api.usuals });
       void qc.prefetchQuery({ queryKey: keys.goals, queryFn: api.goals });
     }, 800);
     return () => window.clearTimeout(timer);

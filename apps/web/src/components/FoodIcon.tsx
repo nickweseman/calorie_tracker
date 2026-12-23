@@ -225,10 +225,13 @@ export function FoodIcon({
   const tilePadding = 'p-0.5';
   const genericPadding = size === 'xxs' ? 'p-0.5' : 'p-1';
 
+  // 3x the largest tile that shares it, so every size up to 64px reuses one
+  // cached file and still looks sharp on a phone.
+  const photoWidth = size === 'lg' ? 240 : 192;
   const effectiveVersion = cacheBust ?? photoVersion;
   const photoUrl =
     foodId && !failedUploaded
-      ? `/api/foods/${foodId}/photo${effectiveVersion ? `?v=${effectiveVersion}` : ''}`
+      ? `/api/foods/${foodId}/photo?w=${photoWidth}${effectiveVersion ? `&v=${effectiveVersion}` : ''}`
       : null;
 
   const tileSurface =

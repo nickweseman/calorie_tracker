@@ -104,6 +104,7 @@ export function FoodPicker({
   const qc = useQueryClient();
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
+  const [searchTouched, setSearchTouched] = useState(false);
   const [picked, setPicked] = useState<{
     food: FoodResponse;
     barcode?: string;
@@ -364,7 +365,13 @@ export function FoodPicker({
   const debounced = useDebounced(query, 200).trim();
   // Not while the field has moved on: these are answers to what is in it.
   const asking = typed.length >= 2 && debounced === typed;
-  const mine = useQuery({ queryKey: keys.myFoods, queryFn: api.myFoods });
+  // The whole food list is only for searching, so it waits its turn behind the
+  // usuals -- unless you are already on your way to the search box.
+  const mine = useQuery({
+    queryKey: keys.myFoods,
+    queryFn: api.myFoods,
+    enabled: searchTouched || query !== '' || !usualsQuery.isFetching,
+  });
   const profile = useProfile();
   // On until known to be off.
   const useOff = profile.data?.useOff ?? true;
@@ -538,6 +545,7 @@ export function FoodPicker({
         <input
           ref={searchRef}
           value={query}
+          onFocus={() => setSearchTouched(true)}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && typedBarcode) {

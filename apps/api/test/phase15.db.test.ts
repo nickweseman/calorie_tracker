@@ -107,6 +107,11 @@ describe('Phase 15 audit DB end-to-end: non-destructive originals, remote pick, 
     assert.equal(Buffer.compare(origAfter1.rawPayload, originalBuf), 0, 'original must match uploaded original');
 
     const master1 = (await call('GET', `/api/foods/${f.id}/photo`)).rawPayload;
+    // What FoodIcon asks for: a small copy, cached for good once versioned.
+    const small = await call('GET', `/api/foods/${f.id}/photo?w=192&v=1`);
+    assert.equal(small.statusCode, 200);
+    assert.equal((await sharp(small.rawPayload).metadata()).width, 192);
+    assert.match(String(small.headers['cache-control']), /immutable/);
 
     // 2. Re-crop #2 with keepExistingOriginal: true
     const save2 = await call('PATCH', `/api/foods/${f.id}/prefs`, {

@@ -69,6 +69,7 @@ import {
   loadDaySnapshot,
   loadMeSnapshot,
   loadSummarySnapshot,
+  saveAddSnapshot,
   saveDaySnapshot,
   saveMeSnapshot,
   saveSummarySnapshot,
@@ -386,10 +387,13 @@ export const api = {
   materializeDefaultItem: (body: MaterializeDefaultItemBody) =>
     sendIdempotent<{ ok: boolean; entryId: string | null }>('POST', '/log/defaults/materialize', body),
 
-  mealSlots: (includeArchived = false) =>
-    get<MealSlotResponse[]>(
+  mealSlots: async (includeArchived = false) => {
+    const slots = await get<MealSlotResponse[]>(
       `/meal-slots${includeArchived ? '?includeArchived=true' : ''}`,
-    ),
+    );
+    if (!includeArchived) saveAddSnapshot('slots', slots);
+    return slots;
+  },
   createMealSlot: (body: CreateMealSlotBody) =>
     send<MealSlotResponse>('POST', '/meal-slots', body),
   updateMealSlot: (id: string, body: UpdateMealSlotBody) =>
@@ -422,7 +426,11 @@ export const api = {
     ),
   recentFoods: (slotId?: string) =>
     get<FoodResponse[]>(`/foods/recent${slotId ? `?slotId=${slotId}` : ''}`),
-  usuals: () => get<UsualsResponse>('/foods/usuals'),
+  usuals: async () => {
+    const usuals = await get<UsualsResponse>('/foods/usuals');
+    saveAddSnapshot('usuals', usuals);
+    return usuals;
+  },
   reorderPinnedFoods: (foodIds: string[]) =>
     send<{ ok: true }>('PUT', '/foods/pinned/reorder', { foodIds }),
   curationQueue: () => get<CurationQueueResponse>('/foods/curation-queue'),

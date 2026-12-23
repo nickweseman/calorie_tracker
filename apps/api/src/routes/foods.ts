@@ -1236,14 +1236,23 @@ export const foodRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
     },
     async (req, reply) => {
       await requireUser(req);
+      const wantOriginal = req.query.original === '1' || req.query.original === 'true';
+      // The original can be megabytes of base64; only read it when asked for.
       const [photo] = await db
-        .select()
+        .select({
+          mime: foodPhotos.mime,
+          dataBase64: foodPhotos.dataBase64,
+          updatedAt: foodPhotos.updatedAt,
+          originalMime: wantOriginal ? foodPhotos.originalMime : sql<string | null>`null`,
+          originalDataBase64: wantOriginal
+            ? foodPhotos.originalDataBase64
+            : sql<string | null>`null`,
+        })
         .from(foodPhotos)
         .where(eq(foodPhotos.foodId, req.params.id))
         .limit(1);
       if (!photo) return reply.status(404).send({ error: 'No photo for this food.' });
 
-      const wantOriginal = req.query.original === '1' || req.query.original === 'true';
       const wantWidth = !wantOriginal ? req.query.w : undefined;
       const etag = `"fp-${photo.updatedAt.getTime()}${wantOriginal ? '-orig' : ''}${wantWidth ? `-w${wantWidth}` : ''}"`;
       if (req.headers['if-none-match'] === etag) {

@@ -167,6 +167,17 @@ describe('Phase 15 generic icon set, fruit coverage & false-friend matcher', () 
     assert.equal(matchCuratedGenericIcon('Chunk Light Tuna')?.slug, 'tuna');
   });
 
+  it('matches whole words only, and gives the same answer when asked again', () => {
+    assert.equal(matchCuratedGenericIcon('Pineapple')?.slug, 'pineapple');
+    assert.equal(matchCuratedGenericIcon('Grapple'), null);
+    // The first occurrence is inside another word; the second one counts.
+    assert.equal(matchCuratedGenericIcon('Snapple Apple')?.slug, 'apple');
+    // Brand and categories are part of what is remembered, not just the name.
+    assert.equal(matchCuratedGenericIcon('Item 12'), null);
+    assert.equal(matchCuratedGenericIcon('Item 12', null, { categories: ['Banana'] })?.slug, 'banana');
+    assert.equal(matchCuratedGenericIcon('Item 12'), null);
+  });
+
   it('keeps every pre-Phase-15 generic:<slug> override resolving', () => {
     const legacySlugs = [
       'banana', 'apple', 'berries', 'orange', 'grapes', 'avocado', 'egg',

@@ -1,4 +1,10 @@
-import type { DayResponse, DaySummaryResponse, UserResponse } from '@eats/shared';
+import type {
+  DayResponse,
+  DaySummaryResponse,
+  MealSlotResponse,
+  UserResponse,
+  UsualsResponse,
+} from '@eats/shared';
 import { useSyncExternalStore } from 'react';
 
 const SNAP_PREFIX = 'bt:snap:';
@@ -121,6 +127,37 @@ export function loadDaySnapshot(date: string): DayResponse | null {
   if (!day) return null;
   emit({ usingSnapshot: true });
   return day;
+}
+
+/** What the Add screen needs to draw its first frame. */
+interface AddSnapshots {
+  slots: MealSlotResponse[];
+  usuals: UsualsResponse;
+}
+
+export function saveAddSnapshot<K extends keyof AddSnapshots>(
+  key: K,
+  data: AddSnapshots[K],
+): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(`${SNAP_PREFIX}${activeUserId}:${key}`, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+/** Read a cached Add list without flipping into offline-snapshot mode. */
+export function peekAddSnapshot<K extends keyof AddSnapshots>(
+  key: K,
+): AddSnapshots[K] | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${SNAP_PREFIX}${activeUserId}:${key}`);
+    return raw ? (JSON.parse(raw) as AddSnapshots[K]) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function saveSummarySnapshot(

@@ -1623,16 +1623,22 @@ export function getCuratedGenericIcon(slug: string): CuratedGenericIcon | null {
   return mapped ? (BY_SLUG.get(mapped) ?? null) : null;
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** ASCII a-z / 0-9; false past either end of the string. */
+function isWordCharAt(s: string, i: number): boolean {
+  const c = s.charCodeAt(i);
+  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
 }
 
-function wordBoundaryRegex(term: string): RegExp {
-  return new RegExp(`(^|[^a-z0-9])${escapeRegex(term)}([^a-z0-9]|$)`);
-}
-
+/**
+ * Whole-word containment on lowercase text. Plain string search rather than a
+ * RegExp per term: this runs thousands of times per food row, and compiling
+ * the patterns was most of the cost of drawing Today and Add.
+ */
 function hasWord(hay: string, term: string): boolean {
-  return wordBoundaryRegex(term).test(hay);
+  for (let i = hay.indexOf(term); i !== -1; i = hay.indexOf(term, i + 1)) {
+    if (!isWordCharAt(hay, i - 1) && !isWordCharAt(hay, i + term.length)) return true;
+  }
+  return false;
 }
 
 /**
@@ -1670,6 +1676,24 @@ export function searchCuratedGenericIcons(query: string): readonly CuratedGeneri
  *  - When unsure, returns null so the light-tile category glyph is shown instead of a wrong icon.
  */
 export function matchCuratedGenericIcon(
+  name: string,
+  brand?: string | null,
+  attributes?: FoodAttributes | null,
+): CuratedGenericIcon | null {
+  const key = JSON.stringify([name, brand ?? '', attributes?.categories ?? []]);
+  const cached = matchCache.get(key);
+  if (cached !== undefined) return cached;
+  const match = findCuratedGenericIcon(name, brand, attributes);
+  if (matchCache.size >= MATCH_CACHE_MAX) matchCache.clear();
+  matchCache.set(key, match);
+  return match;
+}
+
+/** The match depends only on these inputs, so rows redrawn on every keystroke reuse it. */
+const matchCache = new Map<string, CuratedGenericIcon | null>();
+const MATCH_CACHE_MAX = 2000;
+
+function findCuratedGenericIcon(
   name: string,
   brand?: string | null,
   attributes?: FoodAttributes | null,

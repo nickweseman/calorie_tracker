@@ -9,7 +9,7 @@ The spec is `SPEC.md`: read all of it before starting work, and record approved 
 stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged with its history.
 
 ## Where work picks up next
-- **Global barcode scanner + voice mic FABs across all tabs (2026-12-21) is done and deployed.** Nothing is open; the next task comes from Nick.
+- **Today/Add load speed (2026-12-23) is written but not tested or deployed** (see the last Status entry): run the checks on the home PC, then deploy.
 
 ## Status (as of 2026-12-21)
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
@@ -541,6 +541,16 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 - **Global barcode scanner + voice mic FABs across all tabs (2026-12-21): DONE.**
   - Moved both pinned bottom FABs (bottom-left barcode scanner `fixed bottom-24 left-4 z-20` and bottom-right `VoiceLogButton` `fixed right-4 bottom-24 z-20`, both `bg-accent text-surface size-14 rounded-full`) from `Today.tsx` into `Shell` in `apps/web/src/App.tsx` so they stay visible across all tabs.
   - Both FABs resolve the active date from `/day/:date`, `/week/:date`, or `/add?date=...` (falling back to `useToday()`). Tapping the scanner navigates to `/add?date=<date>&scan=1` (preserving existing `slot`/`at` params if already on `/add`); `apps/web/src/routes/Add.tsx` reads `scan=1` to open the barcode scanner immediately and strips `scan` from the URL (`replace: true`). Voice log confirmations use global `showToast(..., { tone: 'info' })`.
+- **Today/Add load speed (2026-12-23): CODE WRITTEN, NOT YET TESTED OR DEPLOYED.** Written on Nick's laptop (no
+  Node/Postgres there), so on the home PC still run `npm test`, `npm run typecheck`, `npm run build`, then deploy.
+  - **Icon matching (`genericIcons.ts`):** `hasWord` is a plain string search (no RegExp per term) and
+    `matchCuratedGenericIcon` remembers results by name + brand + categories. Same matches on 5,082 names.
+  - **Add opens from a saved copy (`offlineSnapshot.ts`, `api.ts`, `queries.ts`):** active meal slots and usuals are
+    kept per user in `localStorage` (cleared on logout), shown on the first frame and always refetched;
+    `useWarmCache` also loads usuals after Today opens.
+  - **`/api/foods/mine` waits (`FoodPicker.tsx`)** until usuals finish loading or the search box is used.
+  - **Photos:** `FoodIcon` asks for `?w=192` (`240` for `lg`); the photo route reads the stored original only for
+    `?original=1`.
 - **API keys:** USDA FDC, FatSecret (Premier Free active via `FATSECRET_PREMIER=true`, scopes
   `basic premier barcode`, with automatic fallback to `basic`), and `GEMINI_API_KEY` (free tier on
   `generativelanguage.googleapis.com`, defaulting to 3-model chain
