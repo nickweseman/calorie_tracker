@@ -12,7 +12,7 @@ import {
   type MealSlotResponse,
 } from '@eats/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api.ts';
 import { keys } from '../lib/queries.ts';
 import { prepareLabelPhoto } from '../lib/scanner.ts';
@@ -126,6 +126,7 @@ function toReviewItems(detected: MealPhotoDetectedItem[]): ReviewItem[] {
 
 export function MealPhotoSheet({
   open,
+  photo,
   onClose,
   date,
   slot,
@@ -133,6 +134,8 @@ export function MealPhotoSheet({
   onDone,
 }: {
   open: boolean;
+  /** Already taken elsewhere: read at once. */
+  photo?: File | null;
   onClose: () => void;
   date: string;
   slot: MealSlotResponse;
@@ -248,6 +251,14 @@ export function MealPhotoSheet({
     setLocalError(null);
     scanMutation.mutate(file);
   };
+
+  const given = useRef<File | null>(null);
+  useEffect(() => {
+    if (!photo) given.current = null;
+    if (!open || !photo || given.current === photo) return;
+    given.current = photo;
+    onFileSelected(photo);
+  });
 
   const updateItem = (id: string, patch: Partial<ReviewItem>) => {
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));

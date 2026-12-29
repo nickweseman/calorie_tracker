@@ -35,6 +35,8 @@ export interface NativeBridge {
   /** Resolves when the scanner is closed; codes arrive one by one. Rejects when there is no camera. */
   scan(options: { continuous: boolean }, onCode: (code: string) => void): Promise<void>;
   open(screen: NativeScreen): void;
+  /** The oldest photo shared to the app and not looked at yet, once; null when there is none. */
+  sharedPhoto(): Promise<File | null>;
   haptic(kind: 'success' | 'warning'): void;
   status(): NativeStatus | null;
   onStatus(fn: () => void): () => void;

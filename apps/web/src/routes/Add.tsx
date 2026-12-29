@@ -12,6 +12,7 @@ import { Sheet } from '../components/Sheet.tsx';
 import { Button, Empty, Spinner } from '../components/ui.tsx';
 import { api } from '../lib/api.ts';
 import { humanDate } from '../lib/labels.ts';
+import { native } from '../lib/native.ts';
 import { keys, useMealSlots, useSavedMeals } from '../lib/queries.ts';
 import { useToday } from '../lib/useToday.ts';
 
@@ -55,6 +56,25 @@ export function Add() {
     );
   }, [scanParam, setParams]);
   const [photoScanning, setPhotoScanning] = useState(false);
+  const [sharedPhoto, setSharedPhoto] = useState<File | null>(null);
+  const photoParam = params.get('photo');
+  useEffect(() => {
+    // The iPhone app, after a photo was shared to it.
+    if (photoParam !== '1' || !native) return;
+    setParams(
+      (prev) => {
+        const p = new URLSearchParams(prev);
+        p.delete('photo');
+        return p;
+      },
+      { replace: true },
+    );
+    void native.sharedPhoto().then((file) => {
+      if (!file) return;
+      setSharedPhoto(file);
+      setPhotoScanning(true);
+    });
+  }, [photoParam, setParams]);
   const [quickAdding, setQuickAdding] = useState(false);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [applyingFavorite, setApplyingFavorite] = useState<SavedMealResponse | null>(null);
@@ -303,12 +323,17 @@ export function Add() {
           />
           <MealPhotoSheet
             open={photoScanning}
-            onClose={() => setPhotoScanning(false)}
+            photo={sharedPhoto}
+            onClose={() => {
+              setPhotoScanning(false);
+              setSharedPhoto(null);
+            }}
             date={date}
             slot={activeSlot}
             eatenAt={eatenAt}
             onDone={() => {
               setPhotoScanning(false);
+              setSharedPhoto(null);
               navigate(date === today ? '/' : `/day/${date}`);
             }}
           />
