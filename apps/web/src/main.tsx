@@ -37,6 +37,9 @@ const queryClient = new QueryClient({
   },
 });
 
+// The iPhone app logged something outside these screens (widget, Watch, scale).
+window.addEventListener('bodytracker:changed', () => void queryClient.invalidateQueries());
+
 const root = document.getElementById('root');
 if (!root) throw new Error('#root missing from index.html');
 
