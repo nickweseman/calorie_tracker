@@ -1,3 +1,4 @@
+import type { FoodInputUnit } from '@eats/shared';
 import {
   addDays,
   adjustedKcalPer100g,
@@ -62,6 +63,7 @@ export function EntrySheet({
   // Start paused when editing an existing entry so a bowl already on the scale
   // never silently overwrites a saved weight; tapping "Use scale" enables live sync.
   const [scaleSynced, setScaleSynced] = useState(false);
+  const [scaleUnit, setScaleUnit] = useState<FoodInputUnit>('g');
   const changeGrams = (next: string, fromScale = false) => {
     if (!fromScale) setScaleSynced(false);
     userEditedGramsRef.current = true;
@@ -411,6 +413,7 @@ export function EntrySheet({
           />
         ) : (
           <AmountUnitInput
+            onUnit={setScaleUnit}
             grams={grams}
             onChangeGrams={(next) => changeGrams(next)}
             invalid={grams !== '' && !valid}
@@ -419,6 +422,7 @@ export function EntrySheet({
 
         {!byServing && (
           <FoodScalePanel
+            unit={scaleUnit}
             synced={scaleSynced}
             onResumeSync={() => setScaleSynced(true)}
             onUseGrams={(g) => changeGrams(String(g), true)}

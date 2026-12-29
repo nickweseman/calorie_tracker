@@ -589,6 +589,11 @@ export const api = {
   deleteWeight: (date: string) => send<{ ok: boolean }>('DELETE', `/weights/${date}`),
   deleteWeightById: (id: string) => send<{ ok: boolean }>('DELETE', `/weights/id/${id}`),
 
+  nativeDevices: () =>
+    get<{ devices: { id: string; name: string; lastSeenAt: string | null }[] }>('/native/status'),
+  nativePairing: () => send<{ link: string; expiresAt: string }>('POST', '/native/pairings', {}),
+  nativeForget: (id: string) => send<{ ok: boolean }>('DELETE', `/native/devices/${id}`),
+
   healthSyncStatus: () => get<HealthSyncStatusResponse>('/health-sync/status'),
   opsStatus: () =>
     get<{

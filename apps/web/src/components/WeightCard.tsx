@@ -400,6 +400,8 @@ function WeightHistoryList({
           </p>
           <ul className="divide-line max-h-72 divide-y overflow-y-auto text-xs">
             {rows.map((r) => {
+              const thatDay = rows.filter((x) => x.measuredOn === r.measuredOn).length;
+              const hour = new Date(r.measuredAt).getHours();
               const id = r.id ?? `${r.measuredOn}:${r.measuredAt}`;
               const isArmed = armedId === id;
               return (
@@ -423,6 +425,8 @@ function WeightHistoryList({
                     </div>
                     <p className="figure text-faint text-[11px]">
                       {humanDate(r.measuredOn, today)} · {formatWeightTime(r.measuredAt)}
+                      {hour >= 5 && hour < 9 ? ' · Fasted window' : ''}
+                      {r.isCanonical && thatDay > 1 ? ` · Lowest of ${thatDay} that day` : ''}
                     </p>
                   </div>
                   {r.id && (

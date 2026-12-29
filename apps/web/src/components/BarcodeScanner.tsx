@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Sheet } from './Sheet.tsx';
 import { Button, ErrorNote } from './ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
+import { native } from '../lib/native.ts';
 import { keys } from '../lib/queries.ts';
 import {
   detectBarcodeFromFile,
@@ -221,9 +222,24 @@ export function BarcodeScanner({
     [qc, soundOn],
   );
 
+  // The iPhone app has a faster scanner of its own, shown over this sheet.
+  // Closing it without a code leaves the sheet, to type the digits or use a photo.
+  const [nativeRun, setNativeRun] = useState(0);
+  const onNativeCode = useRef<(code: string) => void>(() => {});
+  onNativeCode.current = (code) => (continuous ? handleContinuousHit(code) : onFound(code));
+  useEffect(() => {
+    if (!native) return;
+    void native.scan({ continuous }, (code) => onNativeCode.current(code)).catch(() => {
+      setError("The camera couldn't be started. Type the digits below.");
+    });
+    // Reopened by the button, not by the continuous switch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeRun]);
+
   // Start the camera once while the sheet is open.
   const [cameraReady, setCameraReady] = useState(false);
   useEffect(() => {
+    if (native) return;
     const video = videoRef.current;
     if (!video) return;
     let cancelled = false;
@@ -325,9 +341,14 @@ export function BarcodeScanner({
   return (
     <Sheet title="Scan a barcode" onClose={onClose}>
       <div className="space-y-4">
+        {native && (
+          <Button className="w-full" onClick={() => setNativeRun((n) => n + 1)}>
+            Open the scanner
+          </Button>
+        )}
         {error ? (
           <ErrorNote>{error}</ErrorNote>
-        ) : (
+        ) : native ? null : (
           <div className="space-y-2">
             <div className="relative overflow-hidden rounded-xl bg-black">
               <video

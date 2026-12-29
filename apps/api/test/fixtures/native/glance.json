@@ -1,0 +1,496 @@
+[
+ {
+  "name": "empty Sunday",
+  "date": "2026-12-27",
+  "days": [],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2026-12-27",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": 2800,
+   "kcalLeftBeforePlanned": 2800,
+   "hasPlanned": false,
+   "proteinLeft": 180,
+   "proteinLeftBeforePlanned": 180,
+   "fatLeft": 75,
+   "netCarbsLeft": 350,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 0
+  }
+ },
+ {
+  "name": "planned day",
+  "date": "2026-12-27",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 950,
+     "proteinG": 60,
+     "fatG": 20,
+     "netCarbsG": 110
+    },
+    "planned": {
+     "kcal": 610,
+     "proteinG": 45,
+     "fatG": 18,
+     "netCarbsG": 60
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2026-12-27",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": 1240,
+   "kcalLeftBeforePlanned": 1850,
+   "hasPlanned": true,
+   "proteinLeft": 75,
+   "proteinLeftBeforePlanned": 120,
+   "fatLeft": 37,
+   "netCarbsLeft": 180,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 1560
+  }
+ },
+ {
+  "name": "two heavy days",
+  "date": "2026-12-29",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 3200,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   },
+   {
+    "date": "2026-12-28",
+    "eaten": {
+     "kcal": 2900,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 300,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   },
+   {
+    "date": "2026-12-29",
+    "eaten": {
+     "kcal": 400,
+     "proteinG": 30,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2026-12-29",
+   "guideKcal": 2640,
+   "weekSpent": false,
+   "kcalLeft": 2240,
+   "kcalLeftBeforePlanned": 2240,
+   "hasPlanned": false,
+   "proteinLeft": 150,
+   "proteinLeftBeforePlanned": 150,
+   "fatLeft": 75,
+   "netCarbsLeft": 350,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 6800
+  }
+ },
+ {
+  "name": "light days stay at the cap",
+  "date": "2026-12-30",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 1500,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   },
+   {
+    "date": "2026-12-28",
+    "eaten": {
+     "kcal": 1500,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2026-12-30",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": 2800,
+   "kcalLeftBeforePlanned": 2800,
+   "hasPlanned": false,
+   "proteinLeft": 180,
+   "proteinLeftBeforePlanned": 180,
+   "fatLeft": 75,
+   "netCarbsLeft": 350,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 3000
+  }
+ },
+ {
+  "name": "blown week on Saturday",
+  "date": "2027-01-02",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 9000,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   },
+   {
+    "date": "2026-12-29",
+    "eaten": {
+     "kcal": 11000,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   },
+   {
+    "date": "2027-01-02",
+    "eaten": {
+     "kcal": 700,
+     "proteinG": 50,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2027-01-02",
+   "guideKcal": 2400,
+   "weekSpent": true,
+   "kcalLeft": 1700,
+   "kcalLeftBeforePlanned": 1700,
+   "hasPlanned": false,
+   "proteinLeft": 130,
+   "proteinLeftBeforePlanned": 130,
+   "fatLeft": 75,
+   "netCarbsLeft": 350,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 20700
+  }
+ },
+ {
+  "name": "Sunday after a blown week",
+  "date": "2027-01-03",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 20000,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   },
+   {
+    "date": "2027-01-03",
+    "eaten": {
+     "kcal": 100,
+     "proteinG": 10,
+     "fatG": 5,
+     "netCarbsG": 3
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2027-01-03",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": 2700,
+   "kcalLeftBeforePlanned": 2700,
+   "hasPlanned": false,
+   "proteinLeft": 170,
+   "proteinLeftBeforePlanned": 170,
+   "fatLeft": 70,
+   "netCarbsLeft": 347,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 100
+  }
+ },
+ {
+  "name": "over for the day",
+  "date": "2026-12-27",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 3000.4,
+     "proteinG": 200.6,
+     "fatG": 90.2,
+     "netCarbsG": 400.5
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2026-12-27",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": -200,
+   "kcalLeftBeforePlanned": -200,
+   "hasPlanned": false,
+   "proteinLeft": 0,
+   "proteinLeftBeforePlanned": 0,
+   "fatLeft": -15,
+   "netCarbsLeft": -50,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 3000
+  }
+ },
+ {
+  "name": "no fat or carb goal",
+  "date": "2026-12-27",
+  "days": [
+   {
+    "date": "2026-12-27",
+    "eaten": {
+     "kcal": 500,
+     "proteinG": 40,
+     "fatG": 10,
+     "netCarbsG": 10
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": null,
+   "netCarbsMaxG": null
+  },
+  "expected": {
+   "date": "2026-12-27",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": 2300,
+   "kcalLeftBeforePlanned": 2300,
+   "hasPlanned": false,
+   "proteinLeft": 140,
+   "proteinLeftBeforePlanned": 140,
+   "fatLeft": null,
+   "netCarbsLeft": null,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 500
+  }
+ },
+ {
+  "name": "spring clock change week",
+  "date": "2027-03-14",
+  "days": [
+   {
+    "date": "2027-03-14",
+    "eaten": {
+     "kcal": 1000,
+     "proteinG": 80,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2027-03-14",
+   "guideKcal": 2800,
+   "weekSpent": false,
+   "kcalLeft": 1800,
+   "kcalLeftBeforePlanned": 1800,
+   "hasPlanned": false,
+   "proteinLeft": 100,
+   "proteinLeftBeforePlanned": 100,
+   "fatLeft": 75,
+   "netCarbsLeft": 350,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 1000
+  }
+ },
+ {
+  "name": "autumn clock change week",
+  "date": "2027-11-08",
+  "days": [
+   {
+    "date": "2027-11-07",
+    "eaten": {
+     "kcal": 3100,
+     "proteinG": 80,
+     "fatG": 0,
+     "netCarbsG": 0
+    },
+    "planned": {
+     "kcal": 0,
+     "proteinG": 0,
+     "fatG": 0,
+     "netCarbsG": 0
+    }
+   }
+  ],
+  "targets": {
+   "kcalMin": 2400,
+   "kcalMax": 2800,
+   "proteinG": 180,
+   "fatMaxG": 75,
+   "netCarbsMaxG": 350
+  },
+  "expected": {
+   "date": "2027-11-08",
+   "guideKcal": 2750,
+   "weekSpent": false,
+   "kcalLeft": 2750,
+   "kcalLeftBeforePlanned": 2750,
+   "hasPlanned": false,
+   "proteinLeft": 180,
+   "proteinLeftBeforePlanned": 180,
+   "fatLeft": 75,
+   "netCarbsLeft": 350,
+   "weekTargetKcal": 19600,
+   "weekSpentKcal": 3100
+  }
+ }
+]

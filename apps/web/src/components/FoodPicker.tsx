@@ -1,3 +1,4 @@
+import type { FoodInputUnit } from '@eats/shared';
 import {
   FOOD_STATE_LABELS,
   inferFoodState,
@@ -1488,6 +1489,7 @@ function QuantitySheet({
     return { id: food.servings[0].id, count: '1' };
   });
   const [scaleSynced, setScaleSynced] = useState(true);
+  const [scaleUnit, setScaleUnit] = useState<FoodInputUnit>('g');
   const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState('');
   const serving = food.servings.find((s) => s.id === portion?.id);
@@ -1682,6 +1684,7 @@ function QuantitySheet({
           />
         ) : (
           <AmountUnitInput
+            onUnit={setScaleUnit}
             grams={grams}
             foodId={food.id}
             foodName={food.name}
@@ -1696,6 +1699,7 @@ function QuantitySheet({
 
         {!byServing && (
           <FoodScalePanel
+            unit={scaleUnit}
             synced={scaleSynced}
             onResumeSync={() => setScaleSynced(true)}
             onUseGrams={(g) => {

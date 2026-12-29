@@ -11,6 +11,26 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 **Pending (2026-12-23):** Today/Add speed changes wait on the branch `today-add-speed`, not fully tested or
 deployed. Read `docs/today-add-speed.md` before touching it.
 
+## iPhone app backend (branch `native-backend`, 2026-12-29, NOT deployed)
+
+Server side of the native iPhone/Watch companion (repo `body_tracker_native`, spec there, section 9).
+Off unless `NATIVE_ENABLED=true`: with it off there are no native routes and nothing behaves differently.
+Merge and deploy only at Nick's end check (steps in `body_tracker_native/docs/end-check.md`).
+
+- **Schema:** migration `0037_native_companion`. Additive: revision and capture-source columns, native tables,
+  and triggers that queue HealthKit work for *every* write path (web, MCP, tools, SQL). They do nothing for an
+  account without a paired phone that has Health writes on. Undo with `npm run db:rollback:native` in
+  `apps/api` (drops only what 0037 added; tested out and back in with data in `nativeMigration.db.test.ts`).
+- **Code:** `apps/api/src/lib/native/*`, `apps/api/src/routes/native.ts`, rules and wire schemas in
+  `packages/shared/src/native.ts`, web hooks in `apps/web/src/lib/native.ts` and `components/NativeCards.tsx`.
+- **Two tokens per phone, hashed:** `btd_` (events, snapshot, Health queue) and `btu_` (the bundled screens, via
+  `/v1/native/api/*`, with a route allowlist: no goals, tokens, connections, account). Neither works on MCP,
+  `/v1/tools` or with the session cookie routes. Revoke in Settings, "iPhone app".
+- **Quarantine:** with the flag on and a paired phone, scale readings outside the recent median ±7 lb (or more than
+  3 lb under the week) are held, also from the PC listener. Out-of-band ones are deleted after 7 days.
+- **Decided:** native entries keep origin `web` (a new enum value could not be rolled back); where they came from
+  is in `native_applied_ops`.
+
 ## Where work picks up next
 - **Global barcode scanner + voice mic FABs across all tabs (2026-12-21) is done and deployed.** Nothing is open; the next task comes from Nick.
 

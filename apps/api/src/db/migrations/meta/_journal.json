@@ -260,6 +260,13 @@
       "when": 1797876425725,
       "tag": "0036_oauth_dual_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798567056078,
+      "tag": "0037_native_companion",
+      "breakpoints": true
     }
   ]
 }

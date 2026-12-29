@@ -18,6 +18,8 @@ import { parseModelList } from './lib/vision.ts';
 import { createOffClient } from './lib/off.ts';
 import { createUsdaClient } from './lib/usda.ts';
 import { purgeExpiredSessions } from './lib/auth.ts';
+import { pruneNativePairings } from './lib/native/auth.ts';
+import { purgeExpiredQuarantine } from './lib/native/scale.ts';
 import { ensureStaticClient, pruneOauth, staticClientFromEnv } from './lib/oauth.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -154,6 +156,17 @@ const oauthSweep = setInterval(
 );
 // Do not hold the process open for a timer that only does housekeeping.
 oauthSweep.unref();
+
+// Held scale readings nobody claimed are deleted after a week, whether or not
+// the phone ever asks about them again.
+if (env.NATIVE_ENABLED) {
+  const sweep = () =>
+    void Promise.all([purgeExpiredQuarantine(db), pruneNativePairings(db)]).catch((err) =>
+      app.log.error({ err }, 'native prune failed'),
+    );
+  sweep();
+  setInterval(sweep, 60 * 60_000).unref();
+}
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {

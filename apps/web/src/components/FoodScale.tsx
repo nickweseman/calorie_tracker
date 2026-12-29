@@ -1,6 +1,7 @@
-import { round } from '@eats/shared';
+import { GRAMS_PER_OUNCE, round, type FoodInputUnit } from '@eats/shared';
 import { useEffect, useRef, useState } from 'react';
-import { useFoodScale } from '../lib/foodScale.ts';
+import { netGrams, setContainer, useFoodScale } from '../lib/foodScale.ts';
+import { native } from '../lib/native.ts';
 import { ErrorNote } from './ui.tsx';
 
 export function ScaleIcon({ className = 'size-5' }: { className?: string }) {
@@ -89,10 +90,13 @@ export function FoodScalePanel({
   synced,
   onResumeSync,
   onUseGrams,
+  unit = 'g',
 }: {
   synced: boolean;
   onResumeSync: () => void;
   onUseGrams: (grams: number) => void;
+  /** The unit the amount is being typed in. */
+  unit?: FoodInputUnit;
 }) {
   const scale = useFoodScale();
   const onUseGramsRef = useRef(onUseGrams);
@@ -106,7 +110,11 @@ export function FoodScalePanel({
     reading.grams > 0
       ? round(reading.grams, 1)
       : null;
-  const autoFillGrams = scale.status === 'connected' ? scale.stableGrams : null;
+  const container = scale.containerGrams;
+  const stableNet =
+    scale.stableGrams === null ? null : netGrams(scale.stableGrams, container);
+  const autoFillGrams =
+    scale.status === 'connected' && stableNet !== null && stableNet > 0 ? stableNet : null;
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -124,6 +132,19 @@ export function FoodScalePanel({
   }, [synced, autoFillGrams]);
 
   if (!scale.supported) return null;
+
+  if (native) {
+    return (
+      <NativeFoodScalePanel
+        scale={scale}
+        unit={unit}
+        synced={synced}
+        ageSec={ageSec}
+        onResumeSync={onResumeSync}
+        onUseGrams={onUseGrams}
+      />
+    );
+  }
 
   if (scale.status === 'connecting') {
     return (
@@ -227,6 +248,137 @@ export function FoodScalePanel({
           ×
         </button>
       </div>
+    </div>
+  );
+}
+
+/** The amount as it is being entered: ounces for an entry in ounces, else grams. */
+function scaleText(grams: number, unit: FoodInputUnit): string {
+  return unit === 'oz' || unit === 'lb_oz'
+    ? `${round(grams / GRAMS_PER_OUNCE, 2)} oz`
+    : `${round(grams, 1)} g`;
+}
+
+/** The iPhone app's version: container, negative weights, and a held reading. */
+function NativeFoodScalePanel({
+  scale,
+  unit,
+  synced,
+  ageSec,
+  onResumeSync,
+  onUseGrams,
+}: {
+  scale: ReturnType<typeof useFoodScale>;
+  unit: FoodInputUnit;
+  synced: boolean;
+  ageSec: number | null;
+  onResumeSync: () => void;
+  onUseGrams: (grams: number) => void;
+}) {
+  const container = scale.containerGrams;
+  const gross = scale.reading?.grams ?? null;
+  const net = gross === null ? null : netGrams(gross, container);
+  const held = scale.heldGrams === null ? null : netGrams(scale.heldGrams, container);
+  const live = scale.status === 'connected';
+  const settled = scale.reading?.settled ?? false;
+  const usable = live ? net : held;
+
+  return (
+    <div
+      className={`bg-surface space-y-2 rounded-xl border px-3 py-2.5 ${
+        live && settled ? 'border-accent/50' : 'border-line border-dashed'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          {live ? (
+            net !== null ? (
+              <>
+                <p className={`nums text-xl font-semibold ${settled ? 'text-ink' : 'text-muted'}`}>
+                  {scaleText(net, unit)}
+                </p>
+                <p className={`text-[12px] font-medium ${settled ? 'text-accent' : 'text-muted'}`}>
+                  {settled ? 'Steady' : 'Settling…'}
+                  {ageSec !== null && ageSec >= 3 ? ` · ${ageSec}s ago` : ''}
+                </p>
+              </>
+            ) : (
+              <p className="text-muted text-[13px]">
+                {scale.reading
+                  ? `${round(scale.reading.value, 1)} ${scale.reading.unit}. Switch the scale to g.`
+                  : 'Place food on the scale'}
+              </p>
+            )
+          ) : (
+            <>
+              <p className="text-ink text-[13px] font-medium">
+                {scale.status === 'connecting' ? 'Looking for the food scale…' : 'Food scale not connected'}
+              </p>
+              {held !== null && (
+                <p className="text-muted text-[12px]">Last steady: {scaleText(held, unit)}</p>
+              )}
+            </>
+          )}
+        </div>
+        {!live ? (
+          scale.status === 'disconnected' && (
+            <button
+              type="button"
+              onClick={() => {
+                // Reconnecting mid-cook must not start overwriting a typed amount.
+                if (held === null) onResumeSync();
+                void scale.connect();
+              }}
+              className="text-accent min-h-11 shrink-0 px-2 text-[13px] font-medium"
+            >
+              {scale.canReconnect ? 'Reconnect' : 'Connect'}
+            </button>
+          )
+        ) : synced ? (
+          <span className="bg-accent-soft text-accent rounded-full px-2.5 py-1 text-[12px] font-medium">
+            Filling in
+          </span>
+        ) : (
+          <button
+            type="button"
+            disabled={usable === null || usable <= 0}
+            onClick={() => {
+              onResumeSync();
+              if (usable !== null && usable > 0) onUseGrams(usable);
+            }}
+            className="bg-accent text-surface press min-h-11 rounded-full px-3.5 text-[13px] font-medium disabled:opacity-40"
+          >
+            Use this
+          </button>
+        )}
+      </div>
+      {(live || container !== null) && (
+        <div className="border-line flex items-center justify-between gap-2 border-t pt-1 text-[13px]">
+          <span className="text-muted nums">
+            {container === null ? 'No container' : `Container ${scaleText(container, unit)}`}
+          </span>
+          <span className="flex">
+            {container !== null && (
+              <button
+                type="button"
+                onClick={() => setContainer(null)}
+                className="text-muted min-h-11 px-2 font-medium"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!live || !settled || gross === null || gross <= 0}
+              onClick={() => gross !== null && setContainer(gross)}
+              className="text-accent min-h-11 px-2 font-medium disabled:opacity-40"
+            >
+              Zero with container
+            </button>
+          </span>
+        </div>
+      )}
+      {scale.error && <ErrorNote>{scale.error}</ErrorNote>}
     </div>
   );
 }

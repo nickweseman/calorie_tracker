@@ -42,6 +42,8 @@ import {
 } from '../components/ui.tsx';
 import { api, ApiError } from '../lib/api.ts';
 import { useFoodScale } from '../lib/foodScale.ts';
+import { native } from '../lib/native.ts';
+import { NativeCard, PairPhoneCard } from '../components/NativeCards.tsx';
 import { formatTime12h } from '../lib/labels.ts';
 import { buildDate, commit, version } from '../lib/version.ts';
 import { keys, useGoals, useMe, useMealSlots, useProfile } from '../lib/queries.ts';
@@ -62,27 +64,35 @@ export function Settings() {
     <>
       <h1 className="text-ink mb-4 text-lg font-medium">Settings</h1>
       <div className="space-y-6">
-        <GoalsCard />
+        <NativeCard />
+        {/* The phone's token cannot change goals or account access, so in the
+            iPhone app those cards are left out rather than shown failing. */}
+        {!native && <GoalsCard />}
         <MealSlotsCard />
-        <ProfileCard />
+        {!native && <ProfileCard />}
 
-        <AgentAccessCard />
+        <PairPhoneCard />
+        {!native && <AgentAccessCard />}
 
         <FoodScaleCard />
 
-        <AppleHealthCard />
+        {!native && (
+          <>
+            <AppleHealthCard />
 
-        <VoiceShortcutCard />
+            <VoiceShortcutCard />
 
-        <FoodSourcesCard />
+            <FoodSourcesCard />
 
-        <ExportCard />
+            <ExportCard />
 
-        <OpsStatusCard />
+            <OpsStatusCard />
+          </>
+        )}
 
         <VersionCard />
 
-        <Card>
+        {!native && <Card>
           <p className="text-muted mb-3 text-[13px]">
             Signed in as <span className="text-ink">{me.data?.email}</span>
           </p>
@@ -97,7 +107,7 @@ export function Settings() {
           >
             Sign out
           </Button>
-        </Card>
+        </Card>}
       </div>
     </>
   );
@@ -2059,7 +2069,7 @@ function FoodScaleCard() {
     <Disclosure
       title="Food scale"
       hint={hint}
-      description="Stream live grams from an Etekcity Nutrition Scale directly into the logging screen via Web Bluetooth."
+      description="Stream live grams from an Etekcity Nutrition Scale directly into the logging screen."
     >
       {!scale.supported ? (
         <p className="text-muted text-[13px]">

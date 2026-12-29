@@ -14,6 +14,7 @@ import {
   integer,
   jsonb,
   pgEnum,
+  pgSequence,
   pgTable,
   primaryKey,
   real,
@@ -539,6 +540,17 @@ export const logEntries = pgTable(
     defaultMealId: uuid('default_meal_id').references(() => defaultMeals.id, { onDelete: 'set null' }),
     /** Stamped true if edited after its loggedOn date (Phase 13 WS4). */
     editedAfterDay: boolean('edited_after_day').notNull().default(false),
+    /**
+     * Counts edits (native companion, migration 0037). Bumped by a database
+     * trigger, never by application code, so no mutation path can forget it.
+     * It is the HealthKit sync version.
+     */
+    revision: integer('revision').notNull().default(1),
+    /**
+     * eatenAt was not recorded: the entry went planned -> eaten without a time,
+     * so its slot's default time stands in. Maintained by the same trigger.
+     */
+    eatenAtInferred: boolean('eaten_at_inferred').notNull().default(false),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -639,6 +651,10 @@ export const weights = pgTable(
     bodyComposition: jsonb('body_composition').$type<Record<string, number>>(),
     /** Optional external identifier (Apple Health UUID or VeSync timestamp key) for deduplication. */
     externalId: text('external_id'),
+    /** Which device heard it: phone, watch, pc or manual. Null before 0037. */
+    captureSource: text('capture_source'),
+    /** Counts edits; bumped by a trigger (see log_entries.revision). */
+    revision: integer('revision').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -920,3 +936,227 @@ export const packshotCache = pgTable(
   },
   (t) => [index('packshot_cache_expires_idx').on(t.expiresAt)],
 );
+
+/* --------------------------------------------------- native companion app --- */
+/*
+ * Migration 0037. Everything below is inert until NATIVE_ENABLED is set and a
+ * phone is paired: the triggers on log_entries and weights look for a
+ * native_accounts row before queueing anything. Rollback:
+ * src/db/rollback/0037_native_companion.down.sql.
+ */
+
+/** Per-user state of the native companion. A row appears at first pairing. */
+export const nativeAccounts = pgTable('native_accounts', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  /** Entries and weigh-ins from this day on go to HealthKit. Null: writes off. */
+  healthFrom: date('health_from'),
+  /** One-writer diagnostic: unknown | writers_found | none_found | cannot_see. */
+  writerState: text('writer_state').notNull().default('unknown'),
+  /** The other sources the phone saw, as it named them. */
+  writers: jsonb('writers').$type<NativeWriter[]>().notNull().default([]),
+  /** Nick accepted what the diagnostic said (including not being able to see). */
+  writerAcceptedAt: timestamp('writer_accepted_at', { withTimezone: true }),
+  /** VeSync switches ticked off at cutover. */
+  checklist: jsonb('checklist').$type<Record<string, string>>().notNull().default({}),
+  /** Opt-in HealthKit types, all off by default: waist, sugar, sodium. */
+  optionalWrites: jsonb('optional_writes').$type<string[]>().notNull().default([]),
+  /** Health types Nick vetoed for upload; an empty list uploads them all. */
+  uploadVeto: jsonb('upload_veto').$type<string[]>().notNull().default([]),
+  /** Half-width of the plausibility band around the recent median, in lb. */
+  bandLb: real('band_lb').notNull().default(7),
+  /** Readings outside the outer household band, which are never stored. */
+  outOfBandCount: integer('out_of_band_count').notNull().default(0),
+  outOfBandAt: timestamp('out_of_band_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export interface NativeWriter {
+  name: string;
+  bundleId: string;
+  types: string[];
+}
+
+/** One-time pairing codes. Only the hash is kept. */
+export const nativePairings = pgTable(
+  'native_pairings',
+  {
+    codeHash: text('code_hash').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('native_pairings_user_idx').on(t.userId)],
+);
+
+/**
+ * A paired phone and its two credentials, hashed. The device token is the
+ * least-privilege one the widget and share extensions share; the UI token
+ * stays in the app and carries the bundled web screens.
+ */
+export const nativeDevices = pgTable(
+  'native_devices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    deviceTokenHash: text('device_token_hash').notNull().unique(),
+    uiTokenHash: text('ui_token_hash').notNull().unique(),
+    appVersion: text('app_version'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('native_devices_user_idx').on(t.userId)],
+);
+
+/** Every outbox event ever answered, so a retry gets the same answer. */
+export const nativeAppliedOps = pgTable(
+  'native_applied_ops',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    eventId: uuid('event_id').notNull(),
+    deviceId: uuid('device_id').references(() => nativeDevices.id, { onDelete: 'set null' }),
+    kind: text('kind').notNull(),
+    /** applied | conflict | rejected | cancelled */
+    status: text('status').notNull(),
+    result: jsonb('result').$type<Record<string, unknown>>().notNull().default({}),
+    /** Kept for scale readings only: the raw event behind a deduplicated row. */
+    payload: jsonb('payload').$type<Record<string, unknown>>(),
+    capturedAt: timestamp('captured_at', { withTimezone: true }).notNull(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.eventId] }),
+    index('native_applied_ops_applied_idx').on(t.userId, t.appliedAt),
+  ],
+);
+
+/**
+ * Readings held back from the log: outside the plausibility band (deleted
+ * after 7 days unclaimed) or implausibly low (kept until confirmed).
+ */
+export const scaleQuarantine = pgTable(
+  'scale_quarantine',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** out_of_band | low_guard */
+    reason: text('reason').notNull(),
+    weightKg: real('weight_kg').notNull(),
+    impedanceOhm: real('impedance_ohm'),
+    measuredOn: date('measured_on').notNull(),
+    measuredAt: timestamp('measured_at', { withTimezone: true }).notNull(),
+    captureSource: text('capture_source'),
+    /** Null never expires. */
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('scale_quarantine_user_idx').on(t.userId, t.measuredAt),
+    index('scale_quarantine_expires_idx').on(t.expiresAt),
+  ],
+);
+
+/** Imported weights that were deleted, so a re-scan of Health skips them. */
+export const weightTombstones = pgTable(
+  'weight_tombstones',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    externalId: text('external_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.externalId] })],
+);
+
+/**
+ * What HealthKit still has to be told. One row per entry: a later change
+ * replaces an earlier one, since only the newest revision matters.
+ */
+export const healthkitOps = pgTable(
+  'healthkit_ops',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** entry | weight | default (a default meal eaten without rows of its own) | waist */
+    entityKind: text('entity_kind').notNull(),
+    entityId: uuid('entity_id').notNull(),
+    revision: integer('revision').notNull(),
+    /** write | delete */
+    op: text('op').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    queuedAt: timestamp('queued_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.entityKind, t.entityId] }),
+    index('healthkit_ops_queue_idx').on(t.userId, t.queuedAt),
+  ],
+);
+
+/** What HealthKit was last known to hold for each entry. */
+export const healthkitLedger = pgTable(
+  'healthkit_ledger',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    entityKind: text('entity_kind').notNull(),
+    entityId: uuid('entity_id').notNull(),
+    revision: integer('revision').notNull(),
+    /** written | deleted | deleted_externally */
+    state: text('state').notNull(),
+    types: jsonb('types').$type<string[]>().notNull().default([]),
+    /** Nutrients the entry does not know, so Health is short of them. */
+    partial: jsonb('partial').$type<string[]>().notNull().default([]),
+    measuredOn: date('measured_on'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.entityKind, t.entityId] }),
+    index('healthkit_ledger_day_idx').on(t.userId, t.measuredOn),
+  ],
+);
+
+/**
+ * Things HealthKit should hold that no trigger watches, versioned here by
+ * comparing what they say now with what they said last time: default meals
+ * counted as eaten (which have no log_entries row) and, when opted in, waist.
+ */
+export const healthkitDerived = pgTable(
+  'healthkit_derived',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** default | waist */
+    entityKind: text('entity_kind').notNull(),
+    entityId: uuid('entity_id').notNull(),
+    date: date('date').notNull(),
+    revision: integer('revision').notNull().default(1),
+    /** Null once it no longer counts. */
+    snapshot: jsonb('snapshot').$type<Record<string, number | string | null> | null>(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.entityKind, t.entityId] }),
+    index('healthkit_derived_day_idx').on(t.userId, t.date),
+  ],
+);
+
+/** Orders snapshots by the server's own count, never by a clock. */
+export const nativeCursor = pgSequence('native_cursor_seq');

@@ -7,6 +7,7 @@ import {
   type DaySlotResponse,
   type LogEntryResponse,
 } from '@eats/shared';
+import { NativeStrip } from '../components/NativeCards.tsx';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
@@ -359,6 +360,7 @@ export function Today() {
         </div>
       )}
 
+      <NativeStrip />
       <div ref={swipeRef}>
         <div className="mb-2 flex items-center justify-between gap-2">
           <div

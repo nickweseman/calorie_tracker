@@ -9,12 +9,14 @@ import {
   upsertBiometricBody,
   type BiometricEntryResponse,
   type CaliperMethod,
+  type UpsertBiometricBody,
 } from '@eats/shared';
 import { and, asc, between, eq } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { type AppDeps, requireUser } from '../app.ts';
+import type { Database } from '../db/client.ts';
 import { biometrics, users } from '../db/schema.ts';
 import { MAX_SUMMARY_DAYS, normalizeNote } from '../lib/log.ts';
 
@@ -58,6 +60,104 @@ function toBiometricResponse(
     note: row.note ?? null,
     origin: row.origin,
   };
+}
+
+/** Save a day's waist or caliper reading, keeping what was not sent. */
+export async function saveBiometric(
+  db: Database,
+  userId: string,
+  b: UpsertBiometricBody,
+): Promise<BiometricEntryResponse> {
+  const [[profile], [existing]] = await Promise.all([
+    db
+      .select({ birthDate: users.birthDate })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1),
+    db
+      .select()
+      .from(biometrics)
+      .where(
+        and(
+          eq(biometrics.userId, userId),
+          eq(biometrics.measuredOn, b.measuredOn),
+        ),
+      )
+      .limit(1),
+  ]);
+
+  const birthDate = profile?.birthDate ?? null;
+  const waistCm = b.waistCm !== undefined ? b.waistCm : (existing?.waistCm ?? null);
+  const caliperMethod =
+    b.caliperMethod !== undefined
+      ? b.caliperMethod
+      : ((existing?.caliperMethod as CaliperMethod | null) ?? null);
+  const caliperSuprailiacMm =
+    b.caliperSuprailiacMm !== undefined
+      ? b.caliperSuprailiacMm
+      : (existing?.caliperSuprailiacMm ?? null);
+  const caliperChestMm =
+    b.caliperChestMm !== undefined
+      ? b.caliperChestMm
+      : (existing?.caliperChestMm ?? null);
+  const caliperAbdomenMm =
+    b.caliperAbdomenMm !== undefined
+      ? b.caliperAbdomenMm
+      : (existing?.caliperAbdomenMm ?? null);
+  const caliperThighMm =
+    b.caliperThighMm !== undefined
+      ? b.caliperThighMm
+      : (existing?.caliperThighMm ?? null);
+  const note =
+    b.note !== undefined ? normalizeNote(b.note) : (existing?.note ?? null);
+
+  const caliperBodyFatPct =
+    caliperMethod !== null
+      ? computeCaliperBodyFat({
+          method: caliperMethod,
+          ageYears: ageOnDate(birthDate, b.measuredOn),
+          suprailiacMm: caliperSuprailiacMm,
+          chestMm: caliperChestMm,
+          abdomenMm: caliperAbdomenMm,
+          thighMm: caliperThighMm,
+        })
+      : null;
+
+  const now = new Date();
+  const [row] = await db
+    .insert(biometrics)
+    .values({
+      userId: userId,
+      measuredOn: b.measuredOn,
+      measuredAt: now,
+      waistCm,
+      caliperMethod,
+      caliperSuprailiacMm,
+      caliperChestMm,
+      caliperAbdomenMm,
+      caliperThighMm,
+      caliperBodyFatPct,
+      note,
+      origin: 'web',
+    })
+    .onConflictDoUpdate({
+      target: [biometrics.userId, biometrics.measuredOn],
+      set: {
+        measuredAt: now,
+        waistCm,
+        caliperMethod,
+        caliperSuprailiacMm,
+        caliperChestMm,
+        caliperAbdomenMm,
+        caliperThighMm,
+        caliperBodyFatPct,
+        note,
+        origin: 'web',
+      },
+    })
+    .returning();
+  if (!row) throw new Error('biometric upsert returned no row');
+  return toBiometricResponse(row, birthDate);
 }
 
 /**
@@ -124,97 +224,7 @@ export const biometricsRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) =
     },
     async (req) => {
       const user = await requireUser(req);
-      const b = req.body;
-      const [[profile], [existing]] = await Promise.all([
-        db
-          .select({ birthDate: users.birthDate })
-          .from(users)
-          .where(eq(users.id, user.id))
-          .limit(1),
-        db
-          .select()
-          .from(biometrics)
-          .where(
-            and(
-              eq(biometrics.userId, user.id),
-              eq(biometrics.measuredOn, b.measuredOn),
-            ),
-          )
-          .limit(1),
-      ]);
-
-      const birthDate = profile?.birthDate ?? null;
-      const waistCm = b.waistCm !== undefined ? b.waistCm : (existing?.waistCm ?? null);
-      const caliperMethod =
-        b.caliperMethod !== undefined
-          ? b.caliperMethod
-          : ((existing?.caliperMethod as CaliperMethod | null) ?? null);
-      const caliperSuprailiacMm =
-        b.caliperSuprailiacMm !== undefined
-          ? b.caliperSuprailiacMm
-          : (existing?.caliperSuprailiacMm ?? null);
-      const caliperChestMm =
-        b.caliperChestMm !== undefined
-          ? b.caliperChestMm
-          : (existing?.caliperChestMm ?? null);
-      const caliperAbdomenMm =
-        b.caliperAbdomenMm !== undefined
-          ? b.caliperAbdomenMm
-          : (existing?.caliperAbdomenMm ?? null);
-      const caliperThighMm =
-        b.caliperThighMm !== undefined
-          ? b.caliperThighMm
-          : (existing?.caliperThighMm ?? null);
-      const note =
-        b.note !== undefined ? normalizeNote(b.note) : (existing?.note ?? null);
-
-      const caliperBodyFatPct =
-        caliperMethod !== null
-          ? computeCaliperBodyFat({
-              method: caliperMethod,
-              ageYears: ageOnDate(birthDate, b.measuredOn),
-              suprailiacMm: caliperSuprailiacMm,
-              chestMm: caliperChestMm,
-              abdomenMm: caliperAbdomenMm,
-              thighMm: caliperThighMm,
-            })
-          : null;
-
-      const now = new Date();
-      const [row] = await db
-        .insert(biometrics)
-        .values({
-          userId: user.id,
-          measuredOn: b.measuredOn,
-          measuredAt: now,
-          waistCm,
-          caliperMethod,
-          caliperSuprailiacMm,
-          caliperChestMm,
-          caliperAbdomenMm,
-          caliperThighMm,
-          caliperBodyFatPct,
-          note,
-          origin: 'web',
-        })
-        .onConflictDoUpdate({
-          target: [biometrics.userId, biometrics.measuredOn],
-          set: {
-            measuredAt: now,
-            waistCm,
-            caliperMethod,
-            caliperSuprailiacMm,
-            caliperChestMm,
-            caliperAbdomenMm,
-            caliperThighMm,
-            caliperBodyFatPct,
-            note,
-            origin: 'web',
-          },
-        })
-        .returning();
-      if (!row) throw new Error('biometric upsert returned no row');
-      return toBiometricResponse(row, birthDate);
+      return saveBiometric(db, user.id, req.body);
     },
   );
 

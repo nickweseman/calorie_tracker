@@ -32,6 +32,12 @@ import { foodRoutes } from './routes/foods.ts';
 import { healthSyncRoutes } from './routes/health-sync.ts';
 import { logRoutes } from './routes/log.ts';
 import { mcpRoutes } from './routes/mcp.ts';
+import {
+  authenticateUi,
+  isNativeUiRequest,
+  nativeRoutes,
+  rewriteNativeUrl,
+} from './routes/native.ts';
 import { oauthRoutes } from './routes/oauth.ts';
 import { meRoutes } from './routes/me.ts';
 import { planningRoutes } from './routes/planning.ts';
@@ -136,6 +142,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     },
     trustProxy: 'loopback',
     bodyLimit: 1024 * 1024,
+    // Off, /v1/native/* is not rewritten and answers 404 like any unknown path.
+    ...(env.NATIVE_ENABLED ? { rewriteUrl: rewriteNativeUrl } : {}),
   }).withTypeProvider<ZodTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);
@@ -155,7 +163,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // Resolve the session once per request so routes can just read req.user.
   // Skip static asset paths so JS/CSS/font/SVG icon requests never hit PostgreSQL.
-  app.addHook('onRequest', async (req) => {
+  app.addHook('onRequest', async (req, reply) => {
+    if (isNativeUiRequest(req)) {
+      req.user = await authenticateUi(deps.db, req, reply);
+      return reply.sent ? reply : undefined;
+    }
     const url = req.url;
     if (
       url.startsWith('/assets/') ||
@@ -214,6 +226,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(oauthRoutes, { ...deps });
   // API-key REST twin of the MCP tools (OpenAPI at /v1/openapi.json).
   await app.register(restRoutes, { ...deps });
+  // The iPhone/Watch companion. Not registered at all unless switched on.
+  if (env.NATIVE_ENABLED) await app.register(nativeRoutes, { ...deps });
 
   // In production the same process serves the built SPA. Unknown non-API paths
   // fall through to index.html so client-side routes survive a hard refresh.

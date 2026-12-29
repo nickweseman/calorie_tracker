@@ -1152,6 +1152,8 @@ export const scaleReadingBody = z
     scaleModel: z.string().max(80).optional(),
     hwVersion: z.string().max(60).optional(),
     swVersion: z.string().max(60).optional(),
+    /** Which device heard it; the listener on the PC when left out. */
+    source: z.enum(['pc', 'phone', 'watch', 'manual']).optional(),
   })
   .refine(
     (b) => b.weightKg !== undefined || b.weightLb !== undefined,

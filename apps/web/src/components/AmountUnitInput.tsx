@@ -46,12 +46,15 @@ export function AmountUnitInput({
   invalid,
   foodId,
   foodName,
+  onUnit,
 }: {
   grams: string;
   onChangeGrams: (nextGrams: string) => void;
   invalid?: boolean;
   foodId?: string;
   foodName?: string;
+  /** Told which unit is showing, so the scale can show the same one. */
+  onUnit?: (unit: FoodInputUnit) => void;
 }) {
   const density = densityForFood(foodName);
   const [unit, setUnit] = useState<FoodInputUnit>(() => loadRememberedUnit(foodId));
@@ -68,6 +71,7 @@ export function AmountUnitInput({
     return Number.isFinite(g) && g > 0 ? String(gramsToInputUnit(g, initialUnit, density).secondaryOz) : '0';
   });
   const lastEmittedGrams = useRef(grams);
+  useEffect(() => onUnit?.(unit), [onUnit, unit]);
 
   // Sync display inputs when grams is updated externally (e.g. food scale or serving chip).
   useEffect(() => {

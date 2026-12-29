@@ -33,6 +33,7 @@ import {
   VoiceUnavailableError,
 } from '../lib/voice.ts';
 import { enqueuePendingVoiceItems } from '../lib/voicePending.ts';
+import { ingestScaleReading } from '../lib/native/scale.ts';
 import { recordScaleReading } from '../lib/weights.ts';
 import { callTool, TOOLS } from './mcp.ts';
 
@@ -298,7 +299,9 @@ export const restRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
           .send({ error: 'Only final, stable scale readings can be recorded.' });
       }
 
-      const result = await recordScaleReading(db, owner.id, parsed.data);
+      const result = env.NATIVE_ENABLED
+        ? await ingestScaleReading(db, owner.id, parsed.data)
+        : await recordScaleReading(db, owner.id, parsed.data);
       req.log.info(
         {
           tokenId: owner.tokenId,

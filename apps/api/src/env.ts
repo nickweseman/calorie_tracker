@@ -54,6 +54,13 @@ const envSchema = z.object({
   OAUTH_STATIC_CLIENT_NAME: optionalKey,
   /** Comma-separated exact redirect URIs; empty means Gemini's callback host. */
   OAUTH_STATIC_REDIRECT_URIS: optionalKey,
+  /**
+   * Native iPhone/Watch companion (/v1/native/*). Off unless "true" or "1":
+   * its routes then do not exist, and nothing it adds to the database runs.
+   */
+  NATIVE_ENABLED: z
+    .preprocess((v) => v === true || v === 'true' || v === '1', z.boolean())
+    .optional(),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   HOST: z.string().default('127.0.0.1'),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),

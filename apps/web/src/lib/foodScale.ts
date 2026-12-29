@@ -7,6 +7,7 @@ import {
   type Esn00Measurement,
 } from '@eats/shared';
 import { useSyncExternalStore } from 'react';
+import { native, type NativeFoodScaleEvent } from './native.ts';
 
 /** Minimal structural types for Web Bluetooth (Chrome, Edge, Bluefy on iOS). */
 interface WebBluetoothCharacteristic extends EventTarget {
@@ -55,6 +56,10 @@ export interface FoodScaleSnapshot {
   updatedAt: number | null;
   error: string | null;
   canReconnect: boolean;
+  /** iPhone app: the last steady weight, kept when the scale goes to sleep. */
+  heldGrams: number | null;
+  /** iPhone app: what the empty container weighed, until the app is closed. */
+  containerGrams: number | null;
 }
 
 function getBluetooth(): WebBluetooth | null {
@@ -64,7 +69,7 @@ function getBluetooth(): WebBluetooth | null {
 }
 
 export function isFoodScaleSupported(): boolean {
-  return getBluetooth() !== null;
+  return native !== null || getBluetooth() !== null;
 }
 
 function isUserCancelError(err: unknown): boolean {
@@ -101,6 +106,8 @@ let snapshot: FoodScaleSnapshot = {
   updatedAt: null,
   error: null,
   canReconnect: false,
+  heldGrams: null,
+  containerGrams: null,
 };
 
 function clearStabilityTimer() {
@@ -141,7 +148,11 @@ function handleNotification(event: Event) {
   const events = decodeEsn00Notification(view);
   for (const ev of events) {
     if (ev.kind !== 'measurement') continue;
-    const m = ev.measurement;
+    applyMeasurement(ev.measurement);
+  }
+}
+
+function applyMeasurement(m: Esn00Measurement) {
     const prev = snapshot.reading;
     if (
       prev &&
@@ -149,7 +160,7 @@ function handleNotification(event: Event) {
       prev.unitCode === m.unitCode &&
       prev.settled === m.settled
     ) {
-      continue;
+      return;
     }
     emit({ reading: m, updatedAt: Date.now(), error: null });
     if (m.settled && m.grams !== null && m.grams > 0) {
@@ -160,7 +171,7 @@ function handleNotification(event: Event) {
         stabilityTimer = setTimeout(() => {
           stabilityTimer = null;
           if (snapshot.status === 'connected' && snapshot.reading?.settled) {
-            emit({ stableGrams: g });
+            emit({ stableGrams: g, ...(native ? { heldGrams: g } : {}) });
           }
         }, STABLE_MS);
       }
@@ -170,7 +181,6 @@ function handleNotification(event: Event) {
         emit({ stableGrams: null });
       }
     }
-  }
 }
 
 function handleDisconnected() {
@@ -284,11 +294,57 @@ async function attachAndListen(device: WebBluetoothDevice): Promise<void> {
   });
 }
 
+/* The iPhone app: its own Bluetooth instead of the browser's. */
+
+let nativeListening = false;
+
+function onNativeEvent(event: NativeFoodScaleEvent) {
+  if (event.kind === 'measurement') {
+    applyMeasurement(event.measurement);
+    return;
+  }
+  if (event.status !== 'connected') clearStabilityTimer();
+  emit({
+    status: event.status,
+    ...(event.name ? { deviceName: event.name } : {}),
+    // A reading from before the scale slept is not a live one; what it said
+    // last stays in heldGrams, and an amount already filled in is left alone.
+    ...(event.status === 'connected' ? {} : { reading: null, stableGrams: null, updatedAt: null }),
+    error: event.error ?? null,
+    canReconnect: true,
+  });
+}
+
+async function connectNative(): Promise<void> {
+  if (!nativeListening) {
+    nativeListening = true;
+    native!.foodScale.listen(onNativeEvent);
+  }
+  emit({ status: 'connecting', error: null });
+  try {
+    await native!.foodScale.start();
+  } catch (err) {
+    emit({ status: 'disconnected', error: formatConnectError(err) });
+  }
+}
+
+/** Zero with the bowl on: what is on the scale now is the container. */
+export function setContainer(grams: number | null): void {
+  emit({ containerGrams: grams, stableGrams: null, heldGrams: null });
+  candidateGrams = null;
+}
+
+/** Net of the container. Below zero when the container is lifted off, and shown so. */
+export function netGrams(grams: number, containerGrams: number | null): number {
+  return Math.round((grams - (containerGrams ?? 0)) * 10) / 10 || 0;
+}
+
 /**
  * Connect to the Etekcity Nutrition Scale via Web Bluetooth.
  * Must be triggered from a user gesture (button tap).
  */
 export function connectFoodScale(opts?: { preferReconnect?: boolean }): Promise<void> {
+  if (native) return connectNative();
   if (connectInFlight) return connectInFlight;
   const bt = getBluetooth();
   if (!bt) {
@@ -340,6 +396,12 @@ export function connectFoodScale(opts?: { preferReconnect?: boolean }): Promise<
 }
 
 export function disconnectFoodScale(): void {
+  if (native) {
+    clearStabilityTimer();
+    void native.foodScale.stop();
+    emit({ status: 'disconnected', reading: null, stableGrams: null, heldGrams: null, error: null });
+    return;
+  }
   clearStabilityTimer();
   const char = activeChar;
   const device = activeDevice;

@@ -150,6 +150,7 @@ export async function upsertWeight(
     impedanceOhm?: number | null | undefined;
     bodyFatPct?: number | null | undefined;
     bodyComposition?: Record<string, number> | null | undefined;
+    captureSource?: string | null | undefined;
   },
   origin: Origin = 'web',
 ): Promise<WeightEntryResponse> {
@@ -182,6 +183,7 @@ export async function upsertWeight(
       impedanceOhm,
       bodyFatPct,
       bodyComposition,
+      captureSource: input.captureSource ?? null,
     })
     .returning();
   if (!row) throw new Error('weight insert returned no row');
