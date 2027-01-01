@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import Fastify from 'fastify';
 import { AttemptLimiter } from '../src/lib/attempts.ts';
 import { WORD_COUNT } from '../src/lib/passphrase.ts';
 import {
@@ -11,6 +12,7 @@ import {
   isReadableDay,
   sameName,
   logArgs,
+  mcpRoutes,
   moveArgs,
   portionArgs,
   refuseDish,
@@ -502,5 +504,33 @@ describe('a one-off dish', () => {
   it('needs every macro', () => {
     const { fatG: _, ...rest } = burger;
     assert.equal(dishArgs.safeParse(rest).success, false);
+  });
+});
+
+describe('POST /mcp unauthenticated probes', () => {
+  it('never burns the passphrase-guessing budget or returns 429 when no credentials are sent', async () => {
+    const app = Fastify();
+    await app.register(mcpRoutes, {
+      db: {} as never,
+      env: { PUBLIC_URL: 'https://body.example.test' } as never,
+      off: {} as never,
+    });
+    try {
+      // More than AttemptLimiter's PER_IP (10) from the same IP must all get 401 + Bearer challenge.
+      for (let i = 0; i < 15; i++) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/mcp',
+          headers: { 'cf-connecting-ip': '2a06:98c0:3600::103' },
+        });
+        assert.equal(res.statusCode, 401, `probe #${i + 1} returned ${res.statusCode}`);
+        assert.match(
+          String(res.headers['www-authenticate'] ?? ''),
+          /^Bearer\b.*resource_metadata="https:\/\/body\.example\.test\/\.well-known\/oauth-protected-resource"/,
+        );
+      }
+    } finally {
+      await app.close();
+    }
   });
 });

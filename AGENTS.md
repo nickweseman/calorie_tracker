@@ -12,9 +12,19 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 deployed. Read `docs/today-add-speed.md` before touching it.
 
 ## Where work picks up next
-- **Global barcode scanner + voice mic FABs across all tabs (2026-12-21) is done and deployed.** Nothing is open; the next task comes from Nick.
+- **Unauthenticated `POST /mcp` rate-limit fix (2027-01-01) committed and pushed, awaiting pull + server restart on the home PC.** Once restarted, verify Index (`https://index.nickweseman.com/`) shows Body Tracker MCP green.
+- **Global barcode scanner + voice mic FABs across all tabs (2026-12-21) is done and deployed.**
 
-## Status (as of 2026-12-21)
+## Status (as of 2027-01-01)
+- **Fix: unauthenticated `POST /mcp` probes no longer trip 429 (2027-01-01):** `apps/api/src/routes/mcp.ts`
+  previously ran `if (!looksLikeOAuthToken(presented)) attempts.fail(ip)` even when `presented` was empty
+  (no `Authorization` header), so Index (`index.nickweseman.com`) and the Index Watchdog Worker probing
+  `POST /mcp` from Cloudflare's egress IP hit `AttemptLimiter`'s 10/hr per-IP cap and got `429` (red on
+  Index) while authenticated MCP clients (Claude) kept working. Gated `attempts.blocked(ip)` and
+  `attempts.fail(ip)` behind `if (presented)` so unauthenticated discovery/health probes always return `401`
+  with `WWW-Authenticate` without burning the passphrase-guessing budget. Regression test added in
+  `apps/api/test/mcp.test.ts` (55/55 pass, `npm run typecheck` clean; DB test suites skipped on laptop
+  without local Postgres; live deploy/restart pending on home PC).
 - **Phase 0 (Plan): DONE, approved.** Fork eats, port pieces of nutrition-mcp, native PostgreSQL 17,
   home PC + Cloudflare Tunnel. Reasoning: `docs/phase-0-plan.md`. Label reading moved to Phase 3.
 - **Phase 1 (Bluetooth): body scale DONE (range confirmed 2026-12-14); food scale moved to Bluefy Web Bluetooth for Phase 8.**

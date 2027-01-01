@@ -2444,18 +2444,23 @@ export const mcpRoutes: FastifyPluginAsync<AppDeps> = async (app, deps) => {
       }
 
       if (!owner) {
-        const ip = clientIp(req);
-        if (attempts.blocked(ip)) {
-          return reply
-            .status(429)
-            .header('retry-after', String(attempts.retryAfter(ip)))
-            .send({ error: 'Too many failed attempts. Try again later.' });
+        // Unauthenticated POST /mcp probes (RFC 9728 OAuth discovery, Index /
+        // Watchdog health checks) present no credentials and must never burn
+        // the passphrase-guessing budget or get locked out with 429.
+        if (presented) {
+          const ip = clientIp(req);
+          if (attempts.blocked(ip)) {
+            return reply
+              .status(429)
+              .header('retry-after', String(attempts.retryAfter(ip)))
+              .send({ error: 'Too many failed attempts. Try again later.' });
+          }
+          // Only a wrong phrase counts against the guessing budget. An expired
+          // access token is an ordinary event -- Claude refreshes reactively on
+          // a 401 -- and must never push anyone towards a lockout.
+          if (!looksLikeOAuthToken(presented)) attempts.fail(ip);
+          req.log.warn({ ip }, 'mcp auth failed');
         }
-        // Only a wrong phrase counts against the guessing budget. An expired
-        // access token is an ordinary event -- Claude refreshes reactively on
-        // a 401 -- and must never push anyone towards a lockout.
-        if (!looksLikeOAuthToken(presented)) attempts.fail(ip);
-        req.log.warn({ ip }, 'mcp auth failed');
         return (
           reply
             .status(401)
