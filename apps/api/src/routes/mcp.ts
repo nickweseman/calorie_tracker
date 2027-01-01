@@ -89,6 +89,7 @@ import {
   type SourceClients,
 } from '../lib/sources.ts';
 import { findDuplicates, mergeFoods, type MergeFailure } from '../lib/dedupe.ts';
+import { searchFoodLog } from '../lib/foodLogSearch.ts';
 import { runIdempotentKey } from '../lib/idempotency.ts';
 import {
   hasScope,
@@ -350,6 +351,13 @@ export const dayArgs = z.object({ date: dayArg });
 export const daysArgs = z.object({
   from: dayArg.unwrap(),
   to: dayArg,
+});
+
+export const foodLogArgs = z.object({
+  query: z.string().trim().min(1).max(300),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  after: dayArg,
+  before: dayArg,
 });
 
 export const moveArgs = z.object({
@@ -990,6 +998,25 @@ export const TOOLS = [
         to: { type: 'string', description: 'Last day, YYYY-MM-DD. Today if omitted.' },
       },
       required: ['from'],
+    },
+  },
+  {
+    name: 'search_food_log',
+    title: 'Search what was eaten',
+    description:
+      'Find when something was eaten: searches logged entries by food, brand, meal ' +
+      'or note, and the day notes. Any word may match; best matches first, then ' +
+      'newest. To find a food to log, use search_foods instead. Days before ' +
+      'yesterday are included only if the user has allowed it in Settings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Words from a food, brand, meal or note' },
+        limit: { type: 'number', description: 'How many results, 1 to 50. 20 if omitted.' },
+        after: { type: 'string', description: 'Only this day and later, YYYY-MM-DD' },
+        before: { type: 'string', description: 'Only days before this one, YYYY-MM-DD' },
+      },
+      required: ['query'],
     },
   },
   {
@@ -2119,6 +2146,27 @@ export async function callTool(
       (day.note ? `\nDay note: ${day.note}` : '');
 
     return text(`${summary}\n\n${byMeal.join('\n')}`);
+  }
+
+  if (name === 'search_food_log') {
+    const parsed = foodLogArgs.safeParse(args ?? {});
+    if (!parsed.success)
+      return text(`Invalid arguments: ${parsed.error.message}`, true);
+    const { query, limit, after, before } = parsed.data;
+    // The same days get_day may read: yesterday on, or all with the owner's switch on.
+    const history = await readsHistory(db, owner.id);
+    const oldest = history ? undefined : addDays(toDateKey(), -1);
+    const from = oldest && (!after || after < oldest) ? oldest : after;
+    const found = await searchFoodLog(db, owner.id, { query, limit, from, before });
+    return text(
+      JSON.stringify({
+        query,
+        ...found,
+        ...(history
+          ? {}
+          : { note: `Only ${oldest} and later: earlier days are off for assistants in Settings.` }),
+      }),
+    );
   }
 
   if (name === 'get_days') {

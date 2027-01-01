@@ -12,6 +12,11 @@ stop for the user's check. The app is a fork of eats (johnste/eats, MIT), merged
 deployed. Read `docs/today-add-speed.md` before touching it.
 
 ## Where work picks up next
+- **`search_food_log` MCP tool (2027-01-01, requested by the user) is pushed, awaiting pull + server restart on the home PC.** It
+  searches logged entries and day notes by words (`apps/api/src/lib/foodLogSearch.ts`, `health:read`). Days before yesterday
+  are included only when "earlier days" is on in Settings, as for `get_day`. The index site's `search_all` reads its
+  `{query, count, results: [{id, type, title, date, status, text}]}`, so keep those names. Its database test ran on the laptop
+  against an in-memory Postgres (PGlite), not yet against PostgreSQL 17.
 - **Unauthenticated `POST /mcp` rate-limit fix (2027-01-01) committed and pushed, awaiting pull + server restart on the home PC.** Once restarted, verify Index (`https://index.nickweseman.com/`) shows Body Tracker MCP green.
 - **Global barcode scanner + voice mic FABs across all tabs (2026-12-21) is done and deployed.**
 

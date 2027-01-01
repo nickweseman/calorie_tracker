@@ -77,6 +77,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'list_saved_meals',
   'get_day',
   'get_days',
+  'search_food_log',
   'get_goals',
   'find_duplicates',
   'get_weight_trend',
